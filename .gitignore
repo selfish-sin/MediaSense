@@ -120,10 +120,6 @@ backend/uvicorn.err
 workspace.yaml
 _index.md
 
-backend/services/downloader_v2_temp.py
-backend/routers/books.py.deleted
-backend/data/checkpoints/
-
 # 数据文件
 backend/data/subtitles/
 backend/data/uploads/
