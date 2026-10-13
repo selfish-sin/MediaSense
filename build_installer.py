@@ -58,9 +58,12 @@ def assemble():
         shutil.rmtree(backend_dst)
     # 注意排除 config.py：它是开发者本机配置（gitignore 同理），
     # 安装包必须只带 config.example.py，由下方复制为默认 config.py
+    # *.log 同理必须排除：backend/uvicorn.log 与 uvicorn.err.log 是开发机运行日志
+    # （绝对路径、私有中转域名、接口请求历史），2026-10-13 构建 v1.2.0 时才发现它们
+    # 会随载荷打进公开安装包（当时手工清理后重编才没带出去）
     shutil.copytree(PROJECT / 'backend', backend_dst, ignore=shutil.ignore_patterns(
         '__pycache__', '*.pyc', '.pytest-tmp', '.coverage',
-        'data', 'venv', '.venv', '*.bak*', 'tests', 'config.py'
+        'data', 'venv', '.venv', '*.bak*', 'tests', 'config.py', '*.log'
     ))
     # Ensure static dir exists (frontend build output)
     static_src = PROJECT / 'backend' / 'static'
