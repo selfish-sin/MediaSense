@@ -149,4 +149,50 @@ describe('contextTrimLabel（上下文精简提示行）', () => {
     expect(label).toContain('已省略较早的 1 轮对话')
     expect(label).not.toContain('字符')
   })
+
+  // ★ 材料取样（2026-10-14）：长视频转录不再全量进提示词，用户必须能看出
+  //   "模型只看到了片段"，否则答错时分不清是模型不行还是它没看到那段。
+  it('转录被取样时说明实际给了多少字符、选中几段', () => {
+    const label = contextTrimLabel({
+      omitted_turns: 0,
+      truncated_messages: 0,
+      material_transcript: {
+        mode: 'excerpt', sent_chars: 24997, total_chars: 112960,
+        chunks_picked: 6, chunks_total: 96,
+      },
+    })
+    expect(label).toContain('约 25k/113k 字符')
+    expect(label).toContain('按问题选中 6 段')
+    expect(label).toContain('换一个更具体的问题再问')
+  })
+
+  it('转录全量给了（mode=full）不显示节选提示', () => {
+    const label = contextTrimLabel({
+      omitted_turns: 0, truncated_messages: 0,
+      material_transcript: { mode: 'full', sent_chars: 500, total_chars: 500 },
+    })
+    expect(label).toBe('')
+  })
+
+  it('对话精简与材料节选同时出现时两句话都在', () => {
+    const label = contextTrimLabel({
+      budget: 24000, omitted_turns: 3, truncated_messages: 0,
+      material_transcript: {
+        mode: 'excerpt', sent_chars: 20000, total_chars: 100000,
+        chunks_picked: 12, chunks_total: 80,
+      },
+    })
+    expect(label).toContain('已省略较早的 3 轮对话')
+    expect(label).toContain('按问题选中 12 段')
+  })
+
+  it('材料 meta 缺字段时不显示 NaN/undefined', () => {
+    const label = contextTrimLabel({
+      omitted_turns: 0, truncated_messages: 0,
+      material_transcript: { mode: 'excerpt' },
+    })
+    expect(label).not.toContain('NaN')
+    expect(label).not.toContain('undefined')
+    expect(label).toContain('按问题选中 0 段')
+  })
 })

@@ -934,6 +934,9 @@ function setContextTrim(assistant, ev) {
     omitted_chars: ev.omitted_chars || 0,
     truncated_messages: ev.truncated_messages || 0,
     budget: ev.budget || 0,
+    // 材料取料信息（2026-10-14）：只转述后端给的 meta，不在前端重算任何口径
+    material_transcript: ev.material_transcript || null,
+    material_result: ev.material_result || null,
   }
   const live = messages.value.find((m) => m.id === assistant.id)
   if (live) live.contextTrim = state

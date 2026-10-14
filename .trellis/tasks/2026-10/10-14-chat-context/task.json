@@ -1,0 +1,37 @@
+{
+  "id": "chat-context",
+  "name": "chat-context",
+  "title": "追问长视频材料取料",
+  "description": "追问原先只把转录的头 12000 + 尾 4000 字喂给模型，中段整段丢弃；改为短材料全量、长材料按提问相关性挑片段 + 保留头尾骨架",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "dev",
+  "assignee": "dev",
+  "createdAt": "2026-10-14",
+  "completedAt": "2026-10-14",
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "backend/services/ctx_select.py",
+    "backend/routers/chat.py",
+    "backend/tests/test_chat_context.py",
+    "frontend/src/utils/chatExport.js",
+    "frontend/src/components/ChatPanel.vue",
+    "frontend/src/__tests__/chatExport.test.js",
+    "CONTEXT.md"
+  ],
+  "notes": "M1。材料侧改动，未触碰提示词正文（9 维模板与 strict/broad 口径均未动）。",
+  "meta": {
+    "risk_level": "M1",
+    "verification": "pytest 1324+23 passed / vitest 352+5 passed / ruff All checks passed / verify all ALL CHECKS PASSED"
+  }
+}

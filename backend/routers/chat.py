@@ -10,6 +10,8 @@ YouTube Tool V2 - 追问聊天路由（SSE 流式）
       strict 严格依据材料——单次检索问题本身，回答严格基于转录原文+AI结果+检索资料并编号引用
       broad  广泛收集——并行两路检索（问题本身 + 视频标题+问题）合并去重，回答围绕问题放开材料约束
   - 编辑 / 重生成 / 中断残回答 均落库
+  - 材料取料：`services/ctx_select` 单点（转录按提问相关性挑片段 + 头尾骨架，
+    总结头尾取料），短材料全量给；取料结果经 SSE `context` 事件的 material_* 字段如实告知
 """
 import asyncio
 import json
@@ -28,6 +30,7 @@ from db.database import get_connection
 from db.job_repo import get_job
 from db.model_repo import get_model_by_key
 from services.web_search import web_search_collect, fmt_sources, SearchOutcome
+from services.ctx_select import select_transcript_context, select_result_context
 from services.httpx_errors import describe_http_response
 from config import DEFAULT_MODEL
 
@@ -905,11 +908,12 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
         except Exception:
             original_text = ""
 
-    original_ctx = _truncate(original_text, 12000, tail=4000)
-    result_ctx = _truncate(result_text, 16000)
     question = (msg.content or "").strip()
     if not question and not msg.regenerate:
         return JSONResponse(status_code=400, content={"detail": "追问内容不能为空"})
+    # ★ 材料取料**不在这里做**：转录按"本轮提问"挑相关片段，而重生成中间轮时
+    #   本轮提问是 `target["question"]`（要等 event_generator 里解析完才知道）。
+    #   在提问定稿前切好，等于永远用错问题去选片段。
 
     async def event_generator():
         thinking_text: List[str] = []
@@ -963,16 +967,38 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
                 finally:
                     conn.close()
 
+            # ============ 材料取料（必须在 ask 定稿之后） ============
+            # 提问为空时（存量空提问行的重生成）与联网检索同一口径回退：取历史里最近一条用户消息
+            material_query = ask
+            if not material_query:
+                material_query = next(
+                    (h["content"] for h in reversed(history) if h.get("role") == "user"), "")
+            original_ctx, transcript_meta = select_transcript_context(
+                original_text, material_query)
+            result_ctx, result_meta = select_result_context(result_text)
+            material_meta = {"material_transcript": transcript_meta,
+                             "material_result": result_meta}
+            if transcript_meta.get("mode") == "excerpt":
+                logger.info(
+                    f"[chat] 转录取料 {job_id}/{session_id}: "
+                    f"{transcript_meta['sent_chars']}/{transcript_meta['total_chars']} 字符"
+                    f"（命中 {transcript_meta['chunks_picked']}/{transcript_meta['chunks_total']} 段, "
+                    f"{transcript_meta['reason']}）"
+                )
+
             search_mode = _resolve_search_mode(msg)
             search_text = ""
-            # 上下文被精简过就如实告知（不是错误，是"模型看不到的那部分"的说明）
-            if history_meta.get("omitted_turns") or history_meta.get("truncated_messages"):
+            # 上下文被精简过就如实告知（不是错误，是"模型看不到的那部分"的说明）；
+            # 材料被取样同样要告知——否则用户以为模型读完了整段视频
+            if (history_meta.get("omitted_turns") or history_meta.get("truncated_messages")
+                    or transcript_meta.get("mode") == "excerpt"
+                    or result_meta.get("mode") == "excerpt"):
                 logger.info(
                     f"[chat] 上下文精简 {job_id}/{session_id}: "
                     f"省略 {history_meta['omitted_turns']} 轮 / {history_meta['omitted_chars']} 字符, "
                     f"单条截断 {history_meta['truncated_messages']} 条"
                 )
-                yield _sse({"type": "context", **history_meta})
+                yield _sse({"type": "context", **history_meta, **material_meta})
             if search_mode != "off":
                 # 检索词 = 本轮提问（重生成中间轮时即该轮提问）；
                 # 仅存量空提问行才回退用历史里最近一条用户消息

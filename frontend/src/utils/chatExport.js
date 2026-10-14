@@ -63,19 +63,41 @@ export function searchStateLabel(state) {
 /**
  * 上下文精简提示文案（SSE `context` 事件）。
  * 不是错误：模型这次看不到被省略的旧对话，用户得知道，否则会以为"它忘了"。
- * @param {null|{omitted_turns?:number, omitted_chars?:number, truncated_messages?:number, budget?:number}} info
+ *
+ * 材料被取样同样要告知（2026-10-14）：长视频转录不再全量进提示词，而是按提问挑片段，
+ * 用户若不知道，会以为模型读完了整段视频，答错时无从判断是"模型不行"还是"它没看到"。
+ * 纯对话精简与材料节选是两件事，文案分开说，别混成一句。
+ * @param {null|{
+ *   omitted_turns?:number, omitted_chars?:number, truncated_messages?:number, budget?:number,
+ *   material_transcript?:{mode?:string, sent_chars?:number, total_chars?:number,
+ *                        chunks_picked?:number, chunks_total?:number}
+ * }} info
  */
 export function contextTrimLabel(info) {
   if (!info) return ''
   const turns = info.omitted_turns || 0
   const truncated = info.truncated_messages || 0
-  if (!turns && !truncated) return ''
+  const mat = info.material_transcript
+  const sampled = mat && mat.mode === 'excerpt'
+  if (!turns && !truncated && !sampled) return ''
+
   const budget = info.budget ? `${Math.round(info.budget / 1000)}k 字符` : ''
   const parts = []
   if (turns) parts.push(`已省略较早的 ${turns} 轮对话`)
   if (truncated) parts.push(`${truncated} 条过长消息已精简`)
-  const reason = budget ? `（超出上下文预算 ${budget}）` : ''
-  return `${parts.join('、')}${reason}，仅最新轮次完整参与提问`
+
+  const historyPart = parts.length
+    ? `${parts.join('、')}${budget ? `（超出上下文预算 ${budget}）` : ''}，仅最新轮次完整参与提问`
+    : ''
+  if (!sampled) return historyPart
+
+  const sent = Math.round((mat.sent_chars || 0) / 1000)
+  const total = Math.round((mat.total_chars || 0) / 1000)
+  const picked = mat.chunks_picked || 0
+  const materialPart =
+    `视频转录只提供了约 ${sent}k/${total}k 字符（按问题选中 ${picked} 段，其余已省略），`
+    + '回答如与视频中段不符，请换一个更具体的问题再问'
+  return historyPart ? `${historyPart}；${materialPart}` : materialPart
 }
 
 function sourceLine(source, index) {
