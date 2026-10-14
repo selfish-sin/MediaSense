@@ -829,6 +829,13 @@ async function onSend(overrideContent) {
           }
           if (ev.assistant_id != null) assistant.id = ev.assistant_id
           if (ev.token_usage) assistant.token_usage = ev.token_usage
+        } else if (ev.type === 'fallback') {
+          // 首选模型一字未吐就失败 → 后端自动换兜底环下一个候选（2026-10-14）
+          // 换模型只发生在吐字之前，所以这段提示必然是正文首段，不会和上一个模型的输出混血
+          assistant.content =
+            (assistant.content || '') +
+            `\n\n> 首选模型不可用，已自动换用「${ev.to_name || ev.to}」重试（${ev.index}/${ev.total}）` +
+            (ev.reason ? `\n>\n> 原因：${ev.reason}` : '')
         } else if (ev.type === 'error') {
           assistant.content = (assistant.content || '') + '\n\n**[错误]** ' + (ev.message || '生成出错')
         }
@@ -1043,6 +1050,12 @@ async function onRegenerate(userMsg) {
               token_usage: answer.token_usage, created_at: new Date().toISOString() },
           ]
           markDuration(answer, Date.now() - startedAt)
+        } else if (ev.type === 'fallback') {
+          // 同 onSend：重新生成也可能撞上首选模型不可用，换候选要让用户看得见
+          answer.content =
+            (answer.content || '') +
+            `\n\n> 首选模型不可用，已自动换用「${ev.to_name || ev.to}」重试（${ev.index}/${ev.total}）` +
+            (ev.reason ? `\n>\n> 原因：${ev.reason}` : '')
         } else if (ev.type === 'error') {
           answer.content = (answer.content || '') + '\n\n**[错误]** ' + (ev.message || '生成出错')
         }

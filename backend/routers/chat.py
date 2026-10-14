@@ -1018,50 +1018,149 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
                 search_mode=search_mode,
             )
 
-            payload = build_stream_payload(model_cfg, model_key, messages)
-            headers = {"Content-Type": "application/json"}
-            if model_cfg.get("auth_type") != "none":
-                headers["Authorization"] = f"Bearer {model_cfg.get('api_key', '')}"
+            # ★ 追问兜底环（2026-10-14）：与总结/校正/打标签/思维导图对齐——
+            #   首选模型「一字未吐就失败」时顺次换环内下一个候选。此前追问没有兜底，
+            #   单个模型服务端改了参数规则（商汤 kimi-k3 只收 temperature=1）就能让
+            #   追问全线 400，点「重新生成」只是再撞一次同一个 400。
+            #   候选顺序走 model_repo.resolve_ai_candidates 单点：环未启用 = 只有首选，
+            #   行为与改动前完全一致（失败即失败，不擅自改语义）。
+            from db.model_repo import resolve_ai_candidates
 
-            async with httpx.AsyncClient(timeout=HTTPX_TIMEOUT,
-                                     verify=not bool(model_cfg.get('skip_ssl_verify'))) as client:
-                async with client.stream("POST", endpoint, json=payload, headers=headers) as resp:
-                    if resp.status_code != 200:
-                        # ★ 流式响应必须先读完整 body 才能读取 response.text 透出真实原因，
-                        #   否则 describe_http_response 访问未读流会抛 ResponseNotRead
-                        await resp.aread()
-                        yield _sse({"type": "error", "message": f"模型调用失败 {describe_http_response(resp)}"})
-                        return
-                    async for line in resp.aiter_lines():
-                        if await request.is_disconnected():
-                            disconnected = True
-                            break
-                        if not line or not line.startswith("data:"):
-                            continue
-                        data = line[5:].strip()
-                        if data == "[DONE]":
-                            break
-                        try:
-                            chunk = json.loads(data)
-                        except Exception:
-                            continue
-                        if chunk.get("error"):
-                            yield _sse({"type": "error", "message": str(chunk["error"])[:300]})
-                            return
-                        choice = (chunk.get("choices") or [{}])[0]
-                        delta = choice.get("delta", {})
-                        reasoning = delta.get("reasoning_content") or delta.get("thinking") or ""
-                        content = delta.get("content") or ""
-                        if reasoning:
-                            thinking_text.append(reasoning)
-                            yield _sse({"type": "thinking", "delta": reasoning})
-                        if content:
-                            content_text.append(content)
-                            yield _sse({"type": "content", "delta": content})
-                        usage = chunk.get("usage")
-                        if usage and isinstance(usage, dict):
-                            in_tok = usage.get("prompt_tokens", in_tok)
-                            out_tok = usage.get("completion_tokens", out_tok)
+            candidates = resolve_ai_candidates(model_key)
+            if len(candidates) > 1:
+                logger.info(f"[chat] 兜底环生效，候选顺序: {candidates}")
+
+            async def _stream_one(cand_cfg: dict, cand_key: str, sink: dict):
+                """推流单个候选，结果写回 sink（async generator 拿不到 return 值）。
+
+                只管「发请求 + 解析 + 推 SSE」，不决定换不换模型——换模型由外层
+                按「是否已吐过字」判定（混血文档比直接失败更难判断，见调用处）。
+                """
+                nonlocal disconnected
+                cand_endpoint = cand_cfg.get("endpoint")
+                payload = build_stream_payload(cand_cfg, cand_key, messages)
+                headers = {"Content-Type": "application/json"}
+                if cand_cfg.get("auth_type") != "none":
+                    headers["Authorization"] = f"Bearer {cand_cfg.get('api_key', '')}"
+                local_in = local_out = 0
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=HTTPX_TIMEOUT,
+                        verify=not bool(cand_cfg.get('skip_ssl_verify')),
+                    ) as client:
+                        async with client.stream("POST", cand_endpoint, json=payload,
+                                                 headers=headers) as resp:
+                            if resp.status_code != 200:
+                                # ★ 流式响应必须先读完整 body 才能读取 response.text 透出真实原因，
+                                #   否则 describe_http_response 访问未读流会抛 ResponseNotRead
+                                await resp.aread()
+                                # 只存**原始原因**：外层统一加「模型调用失败」前缀，
+                                # 否则多个候选串起来会变成「模型调用失败 模型调用失败 …」
+                                sink.update(ok=False, reason=describe_http_response(resp))
+                                return
+                            async for line in resp.aiter_lines():
+                                if await request.is_disconnected():
+                                    disconnected = True
+                                    break
+                                if not line or not line.startswith("data:"):
+                                    continue
+                                data = line[5:].strip()
+                                if data == "[DONE]":
+                                    break
+                                try:
+                                    chunk = json.loads(data)
+                                except Exception:
+                                    continue
+                                if chunk.get("error"):
+                                    sink.update(ok=False, reason=str(chunk["error"])[:300])
+                                    return
+                                choice = (chunk.get("choices") or [{}])[0]
+                                delta = choice.get("delta", {})
+                                reasoning = delta.get("reasoning_content") or delta.get("thinking") or ""
+                                content = delta.get("content") or ""
+                                if reasoning:
+                                    thinking_text.append(reasoning)
+                                    yield _sse({"type": "thinking", "delta": reasoning})
+                                if content:
+                                    content_text.append(content)
+                                    yield _sse({"type": "content", "delta": content})
+                                usage = chunk.get("usage")
+                                if usage and isinstance(usage, dict):
+                                    local_in = usage.get("prompt_tokens", local_in)
+                                    local_out = usage.get("completion_tokens", local_out)
+                except (httpx.TimeoutException, asyncio.TimeoutError):
+                    # 超时交外层统一出可行动文案；**不换模型**——首选已等满超时，
+                    # 再换一个候选重等一遍对用户是净伤害（对齐 ai_processor 总超时不重试）
+                    raise
+                except Exception as e:
+                    # 连接层故障也允许换候选（换厂商常常能绕开单个端点的问题），
+                    # 但**原异常要留底**：全部候选都这样失败时，外层必须按既有契约
+                    # 「异常 → 落库 + done」收尾，而不是退化成"什么都没发生"。
+                    sink.update(ok=False, reason=str(e)[:300], exc=e)
+                    return
+                sink.update(ok=True, reason="", in_tok=local_in, out_tok=local_out)
+
+            ok = False
+            used_model = model_key
+            last_reason = ""
+            last_exc = None
+            for idx, cand in enumerate(candidates):
+                cand_cfg = get_model_by_key(cand)
+                if not cand_cfg or not cand_cfg.get("endpoint"):
+                    last_reason = f"模型 {cand} 未配置 endpoint"
+                    logger.warning(f"[chat] 候选不可用，跳过: {cand}（{last_reason}）")
+                    continue
+                if idx > 0:
+                    logger.info(
+                        f"[chat] 换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand}"
+                        f"（上一候选: {last_reason}）"
+                    )
+                    yield _sse({
+                        "type": "fallback",
+                        "from": candidates[idx - 1],
+                        "to": cand,
+                        "to_name": cand_cfg.get("name") or cand,
+                        "index": idx + 1,
+                        "total": len(candidates),
+                        "reason": last_reason,
+                    })
+                sink: dict = {"ok": False, "reason": "", "in_tok": 0, "out_tok": 0}
+                async for ev in _stream_one(cand_cfg, cand, sink):
+                    yield ev
+                # ★ 跨候选累计 token（对齐 ai_processor 2026-10-13 口径）：
+                #   换模型重跑是真的又烧了一次，只记最后一个候选会系统性少记。
+                in_tok += sink.get("in_tok", 0)
+                out_tok += sink.get("out_tok", 0)
+                if disconnected:
+                    break
+                if sink.get("ok"):
+                    ok = True
+                    used_model = cand
+                    break
+                last_reason = sink.get("reason") or "未知原因"
+                last_exc = sink.get("exc")
+                if content_text or thinking_text:
+                    # 已吐出正文/思考过程 → 绝不换模型：换过去会变成
+                    #「A 的半截 + B 的完整」混血，比直接失败更难判断
+                    break
+
+            if not ok and not disconnected:
+                logger.warning(
+                    f"[chat] 全部候选失败 job={job_id} session={session_id} "
+                    f"候选={candidates}: {last_reason}"
+                )
+                if last_exc is not None:
+                    # ★ 连接层故障：抛给外层统一兜底分支，保持改动前的既有契约
+                    #   （落一条「(生成出错)」并照常发 done——用户能看见这轮失败过、
+                    #   可删除/重生成）。只有 HTTP 非 200 才是「不落库 + error」。
+                    raise last_exc
+                yield _sse({"type": "error", "message": f"模型调用失败 {last_reason}"})
+                return
+
+            logger.info(
+                f"[chat] 回答生成完成 job={job_id} session={session_id} "
+                f"model={used_model}（候选 {len(candidates)} 个）"
+            )
 
             assistant_id = _insert_chat(
                 job_id, session_id, "assistant", "".join(content_text),
