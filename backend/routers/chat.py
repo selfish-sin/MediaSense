@@ -1115,11 +1115,14 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
                         f"[chat] 换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand}"
                         f"（上一候选: {last_reason}）"
                     )
+                    # ★ 只发模型 key，**不在这里拼显示名**（2026-10-14）：
+                    #   「引擎-名称」的拼法由前端 utils/modelDisplay.js 单点维护，
+                    #   后端自己取 name 会缺引擎前缀，和模型下拉里看到的名字对不上。
+                    #   key 是唯一稳定标识，显示名查 modelStore 即可。
                     yield _sse({
                         "type": "fallback",
                         "from": candidates[idx - 1],
                         "to": cand,
-                        "to_name": cand_cfg.get("name") or cand,
                         "index": idx + 1,
                         "total": len(candidates),
                         "reason": last_reason,

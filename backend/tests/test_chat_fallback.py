@@ -178,6 +178,9 @@ class TestZeroOutputFallback:
         assert '"type": "fallback"' in resp.text
         assert '"to": "m2"' in resp.text
         assert '"total": 2' in resp.text
+        # ★ 只给 key：显示名（引擎-名称）是前端 modelDisplayName 的单点职责，
+        #   后端自己取 name 会缺引擎前缀，和模型下拉里看到的名字对不上
+        assert '"to_name"' not in resp.text
         # 真实原因透出：让用户知道首选为什么被跳过
         assert "field Temperature invalid" in resp.text
         assert "来自备用模型的答案" in resp.text
