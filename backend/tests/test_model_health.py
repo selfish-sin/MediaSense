@@ -150,6 +150,24 @@ class TestProbeModel:
         await _probe_model({'key': 'm1', 'api_key': 'sk-x', 'endpoint': 'https://x/v1/chat/completions'})
         assert client.calls[0]['payload']['max_tokens'] == 16
 
+    async def test_probe_uses_configured_temperature(self, monkeypatch):
+        """★ 探测必须沿用模型配置的 temperature（2026-10-14）：此前硬编码 0.3，
+        遇到「只允许 temperature=1」的模型（商汤 kimi-k3）会被 400 拒，
+        但真实调用走的是同一份配置——两处口径不一致等于体检说谎"""
+        client = _patch_client(monkeypatch, [_OK])
+        await _probe_model({'key': 'm1', 'api_key': 'sk-x',
+                            'endpoint': 'https://x/v1/chat/completions',
+                            'temperature': 1.0})
+        assert client.calls[0]['payload']['temperature'] == 1.0
+
+    async def test_probe_temperature_null_falls_back(self, monkeypatch):
+        """配置列为 NULL（历史行/迁移遗留）时回落 0.3，绝不发出 "temperature": null"""
+        client = _patch_client(monkeypatch, [_OK])
+        await _probe_model({'key': 'm1', 'api_key': 'sk-x',
+                            'endpoint': 'https://x/v1/chat/completions',
+                            'temperature': None})
+        assert client.calls[0]['payload']['temperature'] == 0.3
+
     async def test_skip_ssl_verify_persisted_only_when_bypass_succeeds(self, monkeypatch, db_path):
         """自签名：关校验后通了才写标记"""
         monkeypatch.setattr("db.model_repo.get_connection", lambda: _conn(db_path))

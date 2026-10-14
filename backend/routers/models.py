@@ -286,13 +286,19 @@ async def _probe_model(model_cfg: dict, *, timeout: float = 30.0,
     elif auth_type == 'direct':
         headers["Authorization"] = model_cfg.get('api_key') or ''
 
+    # ★ temperature 必须取模型自身配置（2026-10-14）：此前硬编码 0.3，遇到
+    #   商汤 kimi-k3 这类「只允许 temperature=1」的模型会被 400 拒，表现为
+    #   「测试连接/一键体检不通」——但真实调用走的是同一份配置，两处口径不一致
+    #   最难排查（探测失败不代表模型不可用）。NULL 回落 0.3，与
+    #   chat.build_stream_payload / ai_processor 的守卫同口径。
+    temperature = model_cfg.get("temperature")
     payload = {
         "model": model_cfg.get('model_id') or key,
         "messages": [{"role": "user", "content": prompt}],
         # 体检默认 16 token 足够——避免推理型模型把额度耗在探测上；
         # 单模型「测试连接」传 64，让用户看到真实回复片段
         "max_tokens": max_tokens,
-        "temperature": 0.3,
+        "temperature": 0.3 if temperature is None else temperature,
     }
     start_time = time.time()
 
