@@ -1,4 +1,4 @@
-@echo off
+﻿@echo off
 chcp 65001 >nul
 echo ========================================
 echo   YouTube Tool V2 - 启动服务
@@ -51,10 +51,9 @@ if errorlevel 1 (
 set PORT=7001
 for /f "delims=" %%P in ('%PYTHON% -c "from config import SERVER_PORT; print(SERVER_PORT)" 2^>nul') do set PORT=%%P
 
-rem 启动前清理端口占用（与 restart.bat 一致）
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":%PORT%" ^| findstr "LISTENING"') do (
-    taskkill /F /PID %%a >nul 2>&1 && echo [!] 端口 %PORT% 被占用，已终止旧进程 PID %%a
-)
+rem 启动前终止旧进程，与 restart.bat 共用同一个单点脚本 kill_backend.py
+rem ★ 不用 netstat+taskkill：netstat 行尾带 CR 会让 taskkill 静默失败（"杀掉了"其实没杀掉）
+"%PYTHON%" kill_backend.py %PORT%
 
 echo [3] 启动后端服务 (端口 %PORT%)...
 echo    Swagger UI: http://localhost:%PORT%/docs

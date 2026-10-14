@@ -94,6 +94,7 @@ URL/文件 -> downloader -> subtitle 优先或 Whisper
 | `frontend/scripts/run-vitest.mjs` | **vitest 启动包装**：把 frontend 根目录盘符规范化为大写后再 spawn vitest（`npm test`/`test:watch`/`test:coverage` 都走它）。修的坑：从小写盘符（`cd d:\projects\...`）直接跑 vitest 时 16 个套件全部在 `describe()` 崩 `Cannot read properties of undefined (reading 'config')` | 排查"前端测试全崩/套件全部 Failed Suites"时读它；**不要绕过它直接 `npx vitest run`** |
 | `frontend/eslint.config.js` | ESLint flat config（js recommended + vue essential，`npm run lint`；verify.py 已纳入门禁） | 改前端规范或 lint 规则时 |
 | `frontend/`、`static/` | 页面和同源静态资源 | 改 UI |
+| `backend/kill_backend.py` | **杀占端口的旧后端进程**（`restart.bat` / `backend/start.bat` 共用单点）：psutil 直连系统连接表、netstat 兜底 | 改重启流程、或排查「改了代码没生效」时 |
 
 ## 服务与任务
 
@@ -105,6 +106,8 @@ python main.py
 # 或 uvicorn main:socket_app --host 0.0.0.0 --port 7001
 ```
 
+**改完后端代码必须重启，`uvicorn` 没开 `--reload`**。重启走根目录 `restart.bat`（**被 `.gitignore` 忽略，属本地文件，`git status` 永远看不到它**）：杀旧进程 → 清 `__pycache__` → 拉起新 `uvicorn`。杀进程统一走 `backend/kill_backend.py`，**批处理里不要再自己写 `netstat | findstr | taskkill`**——netstat 行尾带 CR 会让 `taskkill` 静默失败，脚本照常往下走，"重启成功"了但跑的还是旧代码（这个坑排查了很久）。**重启后核对 `Get-Process python` 的 StartTime 是否变化，这是唯一可靠的判据**（端口通只能说明有进程在，不能说明是新的）。
+
 配置默认：`data/youtube_tool.db`、`data/downloads/`、Whisper `base`，模型目录在项目同级 `models/`；可用 `YT_TEST_DATA_DIR` 覆盖测试数据目录。CORS 正则只允许 localhost/127.0.0.1 任意端口，不能扩成任意来源。
 
 ## 清理与风险
@@ -112,6 +115,8 @@ python main.py
 存储清理默认 dry-run；应用删除需要脚本的 `--apply --confirm DELETE`。staged 默认 72 小时、orphan 14 天、export/media 7 天、quarantine 30 天，具体阈值可由环境变量覆盖。不要把数据库、下载媒体、日志、模型或 API key 写入文档/Git。
 
 ## 当前状态
+
+- **重启脚本杀旧进程（2026-10-14，S，手工端到端验收）**：`restart.bat` 原来的 `netstat -ano | findstr ":7001"` + `for /f "tokens=5"` + `taskkill` **从来没真正杀过进程**——netstat 行尾带 CR，取到的 PID 是 `27600<CR>`，`taskkill` 静默失败，脚本继续"启动"，于是「显示重启成功、实际跑旧代码」，改完后端不生效。修法：新建 `backend/kill_backend.py`（**psutil 直连系统连接表**→netstat 文本解析兜底；`taskkill /F /PID`；失败打印原因并返回非 0），`restart.bat` 与 `backend/start.bat` 都改为调用它。**同时踩到三个批处理坑**：①`.bat` 必须是 **CRLF** 行尾，LF 会让 cmd 把 REM/命令拆成碎片（报 `'art' 不是内部或外部命令`）；②`if not exist "…python.exe" (` 这种带点号引号路径的括号块在本机直接报「此时不应有 .」，一律改用 `goto/label`；③`chcp 65001` + 中文注释会让 cmd 按字节错位、截断后续命令 → `restart.bat` 保持**纯 ASCII 且不 `chcp`**。验收证据：`[x] 已终止 PID 28716 (python.exe)` → 新进程 StartTime 变化（6812/33424）→ 端口 7001 恢复。
 
 - **追问兜底环 + 探测温度口径（2026-10-14，task 10-14-ai，S + M0，pytest 1324 / verify frontend ALL CHECKS PASSED + 7001 重启真实追问实测通过）**：当日商汤把 `kimi-k3`（key=`deepseek-v4-flash-st`，端点 token.sensenova.cn）的 **temperature 锁成只允许 1**，库里存 0.3 ⇒ 追问每次 400、前端「回答失败 / 重新回答失败」（追问此前是**唯一没有兜底**的 AI 入口，点重新生成只是再撞同一个 400；总结/标签因有兜底环自动换 gpt-6-astra 照样完成）。修两处：①`_probe_model` 的硬编码 `temperature=0.3` 改为取模型配置（NULL 回落 0.3，与 `build_stream_payload`/`ai_processor` 同口径）——否则「体检说不通、真实调用可能通」，两套口径最难排查；②`chat_stream` 接入兜底环（见 routers 行）。实测：指定首选 kimi-k3 追问 → SSE `fallback`（reason=`HTTP 400: field Temperature invalid, only 1 is allowed for this model`）→ 自动换到 `gpt-6-astra`（**这是模型 key，前端显示名是 `gpt-6.1-sol`**）并正常作答。**坑点：模型服务商可以单方面收紧参数规则（temperature/采样参数），探测与真实调用必须共用同一份配置口径，且每个 AI 入口都要有兜底——缺一个就是单点故障**。**配套排查结论（环境侧，非代码）**：同日联网检索四级全挂，根因是 Clash 两个组（`🚀节点选择`/`🐟漏网之鱼`）都选中死节点 `pq.aws50.yydjc.top`(13.158.20.232) i/o timeout，且一个订阅 410 Gone、内核当天每 7~19 分钟重启一次；**判别法：国内端点（sensenova/fushengyunsuan）全 200、国外全 ConnectError/tls handshake eof ⇒ 是代理节点问题，不是应用问题**（应用只是如实透出原因，日志里那句「若本机需代理，请在 config.py 设 PROXY」就是为此）。
 
