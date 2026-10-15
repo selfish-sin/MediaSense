@@ -1,6 +1,7 @@
 """
 prompt_builder 模块化提示词引擎测试
 """
+import re
 from unittest.mock import patch, MagicMock
 
 from services.prompt_builder import (
@@ -134,7 +135,7 @@ class TestRecipes:
         assert r["dimensions"]["role"] == "recorder"
         assert r["dimensions"]["rules"] == "descriptive"
         assert r["dimensions"]["output"] == "process_ledger"
-        # 不注入认知框架（mode）与类型预设（content_type）空模板，避免引入额外判断口径
+        # 不注入认知模式（mode）与类型预设（content_type）空模板，避免引入额外判断口径
         assert r["dimensions"]["mode"] == "general"
         assert r["dimensions"]["content_type"] == "general"
         assert r["dimensions"]["tone"] == "新闻客观"
@@ -181,7 +182,7 @@ class TestRecipes:
         assert r["dimensions"]["role"] == "appreciator"
         assert r["dimensions"]["rules"] == "affirmative"
         assert r["dimensions"]["output"] == "viewpoints"
-        # 不注入认知框架（mode）与类型预设（content_type）空模板，避免引入额外判断口径
+        # 不注入认知模式（mode）与类型预设（content_type）空模板，避免引入额外判断口径
         assert r["dimensions"]["mode"] == "general"
         assert r["dimensions"]["content_type"] == "general"
         # 篇幅克制：standard + 3000 字，避免触发 ai_process 分批（分批=串行长请求，无汇总阶段）
@@ -264,7 +265,7 @@ class TestRecipes:
         assert "辨证链" in tpl
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt({"mode": "tcm"}, "content")
-            assert "【中医特化·认知框架】" in prompt
+            assert "【中医特化·认知模式】" in prompt
 
 
 class TestModuleTemplate:
@@ -509,7 +510,12 @@ class TestPromptTextRestored:
       「框架授权的补充/补注/延伸除外」但书；⑥500 字档由硬下限改 400–600 区间；
       ⑦recorder 角色加「视频内部推断性还原不属于外部补充」出口；
       ⑧纯增量新增 output 档位 dialogue/steps，talk_digest/tutorial_steps 分别改指；
-      ⑨qa 模板修复字面量 \\n（bug 修复，非措辞调整）。"""
+      ⑨qa 模板修复字面量 \\n（bug 修复，非措辞调整）。
+    - 第三批（2026-10-15，用户明确授权「只改标题」）：正文章节标题与维度展示名对齐——
+      【分析原则】→【分析立场】、【内容理解】→【内容类型】、【深度要求】→【深度】、
+      【社科深度特化·认知框架】等三处→【…·认知模式】、【转录纠错纪律】→【口误与转写纠错】
+      （【输出形态】2026-10-11 已对齐）；正文里交叉引用的「认知框架」一并改「认知模式」，
+      各档位正文内容一字未动。新增 TestSectionTitleMatchesDimensionLabel 锁住这条约束。"""
 
     def test_all_baseline_modules_present(self):
         """曾误删的 13 个档位必须都在（角色 2 / 内容类型 6 / 输出 3 / 语气 2）
@@ -591,18 +597,18 @@ class TestPromptTextRestored:
 
 class TestSpeechFix:
     def test_default_prompt_contains_discipline(self):
-        """默认含转录纠错纪律（单模块维度默认启用）：位置在「分析立场」之后、深度之前"""
+        """默认含口误与转写纠错（单模块维度默认启用）：位置在「分析立场」之后、深度之前"""
         prompt = build_modular_prompt({}, "素材内容")
-        assert "【转录纠错纪律】" in prompt
-        # 拼装顺序：规则（【分析原则】）→ 纠错纪律 → 深度（【深度要求】）→ 内容
-        assert prompt.index("【转录纠错纪律】") > prompt.index("【分析原则】")
-        assert prompt.index("【转录纠错纪律】") < prompt.index("【深度要求】")
-        assert prompt.index("【转录纠错纪律】") < prompt.index("【待处理内容】")
+        assert "【口误与转写纠错】" in prompt
+        # 拼装顺序：规则（【分析立场】）→ 口误与转写纠错 → 深度（【深度】）→ 内容
+        assert prompt.index("【口误与转写纠错】") > prompt.index("【分析立场】")
+        assert prompt.index("【口误与转写纠错】") < prompt.index("【深度】")
+        assert prompt.index("【口误与转写纠错】") < prompt.index("【待处理内容】")
 
     def test_unknown_value_omits_section(self):
         """历史任务/显式空值优雅降级：不写纠错纪律块"""
         prompt = build_modular_prompt({"speech_fix": ""}, "素材内容")
-        assert "【转录纠错纪律】" not in prompt
+        assert "【口误与转写纠错】" not in prompt
 
     def test_override_text_lands_in_prompt(self):
         """模板中心覆盖 speech_fix 模块文本后，拼装走覆盖文本"""
@@ -612,7 +618,7 @@ class TestSpeechFix:
         ):
             prompt = build_modular_prompt({}, "素材内容")
             assert "【自定义纠错】" in prompt
-            assert "【转录纠错纪律】" not in prompt
+            assert "【口误与转写纠错】" not in prompt
 
     def test_tcm_quote_verbatim_not_conflicting(self):
         """纠错纪律明确豁免直接引语/经典条文：与 tcm 引文分级纪律可共存"""
@@ -685,7 +691,7 @@ class TestRealityBriefing:
         # 选到它时提示词里必须真的注入研判框架（不是空模板）
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "素材内容")
-        assert "【现实研判·认知框架】" in prompt
+        assert "【现实研判·认知模式】" in prompt
         assert "智库分析师" in prompt
         assert "素材内容" in prompt
         # B1 调和回归：chapters 评价段不得再把中医临床依据分类强加给研判场景
@@ -712,15 +718,15 @@ class TestCrossDimensionTuning:
         assert "经典依据、临床经验、推理演绎、个案举例" not in tpl
         for kw in ("事实数据", "经典或权威引述", "逻辑推理", "个案与实践经验"):
             assert kw in tpl, kw
-        # 外部补充受当前认知框架约束：禁止时只指缺口（现实研判不再被强制补注）
-        assert "框架不允许外部补充时只指出缺口" in tpl
+        # 外部补充受当前认知模式约束：禁止时只指缺口（现实研判不再被强制补注）
+        assert "该模式不允许外部补充时只指出缺口" in tpl
         # 与研判框架的「遮蔽」互相增强
         assert "视角的解释力与边界" in tpl
         # [补注] 通道保留（中医配方能力不缩水）
         assert "[补注]" in tpl
 
     def test_tcm_recipe_keeps_clinical_lens_via_framework(self):
-        """中医视角没有丢：临床经验等字样仍由 mode=tcm 认知框架提供，只是不再写死在形态层"""
+        """中医视角没有丢：临床经验等字样仍由 mode=tcm 认知模式提供，只是不再写死在形态层"""
         r = next(x for x in RECIPES if x["key"] == "tcm_lecture")
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "中医讲座素材")
@@ -730,13 +736,13 @@ class TestCrossDimensionTuning:
     # ── B2：rules=deep 标签主从 ──
     def test_deep_rule_defers_to_framework_tag_scheme(self):
         tpl = _get_module_template("rules", "deep")
-        assert "以框架标注为准" in tpl
+        assert "以该模式标注为准" in tpl
         assert "不另加标签" in tpl
 
     # ── B3：rules=standard 外部补充但书 ──
     def test_standard_rule_allows_framework_authorized_additions(self):
         tpl = _get_module_template("rules", "standard")
-        assert "认知框架明确授权的补充" in tpl
+        assert "认知模式明确授权的补充" in tpl
         assert "与讲者原话严格分开" in tpl
 
     # ── B4：500 字档区间化（与 depth=quick 和解） ──
@@ -806,3 +812,37 @@ class TestCrossDimensionTuning:
         assert not any(r["dimensions"].get("output") == "qa" for r in RECIPES)
         # bullets 仍被 quick_watch 使用
         assert any(r["dimensions"].get("output") == "bullets" for r in RECIPES)
+
+
+class TestSectionTitleMatchesDimensionLabel:
+    """2026-10-15：维度选择器上的展示名与提示词正文的章节标题必须是同一个词。
+
+    用户反馈「提示词、提示词预览、维度域三处词汇完全不一样」——根因就是选择器写着
+    「分析立场」而正文写【分析原则】、「口误与转写纠错」而正文写【转录纠错纪律】。
+    2026-10-11 已在 output 维度做过一次单点修补，本类把它升级为全维度结构性约束：
+    以后任何维度改名或新增带标题的档位而忘了改正文标题，这里立刻报红。
+    """
+
+    @staticmethod
+    def _title(tpl):
+        m = re.match(r"^【([^】]+)】", (tpl or "").strip())
+        return m.group(1) if m else None
+
+    def test_titled_sections_are_detected(self):
+        """防「这条锁其实什么都没检查」：带章节标题的维度必须正好是这 6 个
+        （role 人设直起句、tone/字数 无模板，按设计就不该有章节标题）"""
+        titled = {
+            key for key, cfg in PROMPT_DIMENSIONS.items()
+            if any(self._title(m.get("template")) for m in cfg["modules"])
+        }
+        assert titled == {"content_type", "mode", "rules", "depth", "output", "speech_fix"}, titled
+
+    def test_every_title_contains_dimension_label(self):
+        offenders = []
+        for key, cfg in PROMPT_DIMENSIONS.items():
+            label = cfg["label"]
+            for m in cfg["modules"]:
+                title = self._title(m.get("template"))
+                if title and label not in title:
+                    offenders.append(f"{key}/{m['key']}：正文标题【{title}】未含维度名「{label}」")
+        assert not offenders, "章节标题与维度展示名不一致：\n" + "\n".join(offenders)
