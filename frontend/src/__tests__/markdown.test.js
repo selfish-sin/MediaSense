@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { renderMarkdown, renderPlainText } from '../utils/markdown'
+import { renderMarkdown, renderPlainText, renderInline } from '../utils/markdown'
 
 describe('markdown utils', () => {
   it('renderMarkdown returns empty for falsy input', () => {
@@ -98,6 +98,19 @@ describe('markdown utils', () => {
     const html = renderMarkdown('```math\n\\frac{a}{b}\n```')
     expect(html).toContain('katex')
     expect(html).not.toContain('md-code-block')
+  })
+
+  it('renders multi-line native \\[...\\] delimiters', () => {
+    const html = renderMarkdown('\\[\n a^2 + b^2 = c^2\n\\]')
+    expect(html).toContain('katex')
+    expect(html).not.toContain('\\[')
+    expect(html).not.toContain('\\]')
+  })
+
+  it('renderInline renders math without <p> wrapper (mindmap nodes)', () => {
+    const html = renderInline('关系 $a>b$ 成立')
+    expect(html).toContain('katex')
+    expect(html.startsWith('<p>')).toBe(false)
   })
 
   it('keeps escaped dollar as plain text', () => {

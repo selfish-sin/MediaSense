@@ -6,6 +6,7 @@ import { ArrowLeft, Search, Loader2, ExternalLink, FileText, Cpu, RefreshCcw, Ch
 import { jobsApi, exportApi } from '../utils/api'
 import { useModelStore } from '../stores/modelStore'
 import { useRafMarkdown } from '../composables/useMarkdownRender'
+import { renderInline } from '../utils/markdown'
 import { copyText } from '../utils/clipboard'
 import { createFailureNotifier, isDialogCancel } from '../utils/errorNotice'
 import { buildRerunRoute, buildRestoreRoute, getJobActionModel, buildSamePromptPayload } from '../utils/jobActions'
@@ -699,13 +700,11 @@ async function generateMindmap() {
 
     function renderNode(node, depth) {
       if (!node) return ''
-      const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-      }[ch]))
       const indent = 20 * depth
       const color = colors[Math.min(depth, colors.length - 1)]
       let html = `<div style="margin-left:${indent}px;padding:4px 0;border-left:2px solid ${color};padding-left:8px;">`
-      html += `<div style="font-weight:600;font-size:${Math.max(12, 16-depth)}px;color:${color};cursor:pointer;" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display==='none'?'':'none'">${escapeHtml(node.content || node.v || '●')}</div>`
+      // 节点文本走 markdown 行内渲染（不是裸 escape）：导图里 `$…$` 公式才能排版
+      html += `<div style="font-weight:600;font-size:${Math.max(12, 16-depth)}px;color:${color};cursor:pointer;" onclick="this.nextElementSibling.style.display=this.nextElementSibling.style.display==='none'?'':'none'">${renderInline(node.content || node.v || '●')}</div>`
       if (node.children && node.children.length) {
         html += `<div>${node.children.map(c => renderNode(c, depth + 1)).join('')}</div>`
       }

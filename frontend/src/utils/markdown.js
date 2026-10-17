@@ -73,31 +73,68 @@ if (katexPlugin) {
 
 /**
  * LaTeX 原生定界符兜底：模型偶尔写 `\(…\)` / `\[…\]` 而不是提示词要求的 `$…$`。
- * 这里在解析前换成 $ 定界符——必须跳过代码（围栏内整行、行内代码段），
- * 否则 shell 里的 `\(` 之类会被误改。跨行的 `\[…\]` 不支持（按行处理，够用）。
+ * 解析前逐字符扫描换成 $ 定界符——必须跳过代码（围栏内整行、行内代码段），
+ * 否则 shell 里的 `\(` 之类会被误改。`\[…\]` 允许跨行（`\(…\)` 不允许）。
  */
 function normalizeMathDelimiters(text) {
   if (!text.includes('\\(') && !text.includes('\\[')) return text
+  const out = []
+  let i = 0
   let inFence = false
-  return text
-    .split('\n')
-    .map((line) => {
-      if (/^\s*(```|~~~)/.test(line)) {
-        inFence = !inFence
-        return line
+  let lineStart = true
+  while (i < text.length) {
+    const rest = text.slice(i)
+    if (lineStart && (rest.startsWith('```') || rest.startsWith('~~~'))) {
+      const nl = text.indexOf('\n', i)
+      const stop = nl === -1 ? text.length : nl
+      out.push(text.slice(i, stop))
+      inFence = !inFence
+      i = stop
+      if (i < text.length) { out.push('\n'); i += 1 }
+      lineStart = true
+      continue
+    }
+    if (inFence) {
+      const nl = text.indexOf('\n', i)
+      const stop = nl === -1 ? text.length : nl
+      out.push(text.slice(i, stop))
+      i = stop
+      if (i < text.length) { out.push('\n'); i += 1 }
+      lineStart = true
+      continue
+    }
+    if (text[i] === '`') {
+      const close = text.indexOf('`', i + 1)
+      const stop = close === -1 ? text.length : close + 1
+      out.push(text.slice(i, stop))
+      i = stop
+      lineStart = false
+      continue
+    }
+    if (rest.startsWith('\\[')) {
+      const close = text.indexOf('\\]', i + 2)
+      if (close !== -1) {
+        out.push('$$', text.slice(i + 2, close), '$$')
+        i = close + 2
+        lineStart = false
+        continue
       }
-      if (inFence) return line
-      return line
-        .split(/(`[^`]*`)/) // 奇数下标是行内代码，保持原样
-        .map((seg, index) => {
-          if (index % 2 === 1) return seg
-          return seg
-            .replace(/\\\[([^\]]*?)\\\]/g, (_, body) => `$$${body}$$`)
-            .replace(/\\\(([^)]*?)\\\)/g, (_, body) => `$${body}$`)
-        })
-        .join('')
-    })
-    .join('\n')
+    }
+    if (rest.startsWith('\\(')) {
+      const close = text.indexOf('\\)', i + 2)
+      const body = close === -1 ? '' : text.slice(i + 2, close)
+      if (close !== -1 && !body.includes('\n')) {
+        out.push('$', body, '$')
+        i = close + 2
+        lineStart = false
+        continue
+      }
+    }
+    out.push(text[i])
+    lineStart = text[i] === '\n'
+    i += 1
+  }
+  return out.join('')
 }
 
 /**
@@ -115,6 +152,16 @@ export function renderMarkdown(text, { math = true } = {}) {
 export function renderPlainText(text) {
   if (!text) return ''
   return md.renderInline(text)
+}
+
+/**
+ * 行内渲染（不包 <p>）：思维导图节点这类短文本用，顺带支持 $…$ 公式。
+ * 仍走同一套 html:false 配置，安全性不变。
+ */
+export function renderInline(text, { math = true } = {}) {
+  if (!text) return ''
+  if (!math) return md.renderInline(text)
+  return mdMath.renderInline(normalizeMathDelimiters(text))
 }
 
 export default md
