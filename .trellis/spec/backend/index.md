@@ -146,6 +146,10 @@
 - `render_html(job, text, *, math=True)`：**PDF 的 weasyprint 路径必须传 `math=False`**——weasyprint 不支持 MathML，硬转会得到乱排。
 - docx / PDF / TXT 只承诺「可读」：统一走 `_latex_to_plain()` 降级（`\frac{a}{b}`→`(a)/(b)`、符号表映射），**禁止让 `\frac`/`\times` 原样出现在成品件**；新增渲染器也要接这条降级。
 - `latex2mathml` 是延迟 import（`_math_ml`），`MediaSense.spec` 的 hiddenimports 已登记，打包版缺它会把公式退成 `<code>` 原文。
+- **定界符识别统一走 `_iter_math_spans()`**（不要再加正则）：开 `$` 前一字符不能是 `$`/`\` 且不能是 ASCII 字母数字，闭 `$` 后同理（与前端插件同一规则，否则「价格 $5 到 $10」会被当公式）；`\w` 不能用——Python 的 `\w` 含中文，会让「价格$x$元」失效。
+- **`\$`、`\(`、`\)`、`\[`、`\]` 必须在 `parse_blocks` 入口用私有区哨兵保护**（`_ESCAPED_CHARS`）：markdown-it 先做 CommonMark 反斜杠转义，反斜杠一消失就分不清转义字符与公式定界符。输出前用 `_restore_latex_delimiters()` 还原；`_runs_raw()` 保留哨兵供公式扫描，`_runs_text()` 已还原供 txt/docx。
+- ```` ```math ```` / `latex` / `katex` 围栏按公式处理（`_is_math_fence` / `_code_text`），四渲染器都要走 `_code_text()`。
+- `render_html(..., math=False)` 现在是**真降级**（`_latex_to_plain`），PDF 里不会再出现 `$…$`/`\frac`。
 
 ### 派生文件名（2026-10-13）
 

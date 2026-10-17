@@ -117,6 +117,10 @@
 - **CJS 插件必须解包默认导出**：`@vscode/markdown-it-katex` 打包后可能是 `{default: fn}`，直接 `md.use(x)` 会抛 `e.apply is not a function`，而它发生在懒加载 chunk 顶层 ⇒ 视图整体加载失败，页面只剩骨架、console 一条 TypeError。用 `resolveMarkdownPlugin()`。
 - KaTeX CSS 只在 `main.js` 引入（字体经 vite 打进产物，离线可用）；`utils/markdown.js` 保持零样式副作用，便于单测。
 - 代码块/行内代码里的 `$` 不当公式（`_text_html` 对 `code` run 跳过转换）。
+- **`applyFenceRule(mdMath)` 必须在 `mdMath.use(katexPlugin, …)` 之前**：`enableFencedBlocks` 是插件包一层 `renderer.rules.fence` 实现的，顺序反了插件包装会被覆盖，```` ```math ```` 又变回普通代码块。
+- 原生定界符 `\(…\)` / `\[…\]` 由 `normalizeMathDelimiters()` 在解析前换成 `$`（跳过围栏与行内代码；**跨行的 `\[…\]` 不支持**）。这是兜底，提示词仍要求 `$…$`。
+- 结果区搜索（`ResultView` 的 TreeWalker）必须跳过 `.katex` 子树：`.katex-html` 是逐字符 span（插 `<mark>` 拆坏排版），`.katex-mathml` 是视觉隐藏文本（假命中）。
+- 暗色主题下 KaTeX 跟随 `currentColor`（实测 #e6e6e6 背景 #1b1b1b 分数线同色）。**验证字体别用 file://**——opaque origin 下 `@font-face` 不加载，要在 7001 同源页面看 `document.fonts`。
 
 ### 构建与路由
 
