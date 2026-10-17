@@ -140,6 +140,13 @@
   「幂等刷新同一版本」用**（如重新总结前把当前正文存档到它已有的版本号上）。
   调用前先看历史表：指针命中已有行才刷新；指针是孤儿（历史非空但无此版）就改用追加。
 
+### 导出公式（2026-10-17）
+
+- 公式解析与渲染**只在 `services/md_render.py`**：`_text_html()`（行内 `$…$`）/`_para_html()`（整段 `$$…$$`，输出 `<div class="math-block">`，**不要再包 `<p>`**，`<p><div>` 会被浏览器提前闭合）→ MathML（`latex2mathml`，浏览器原生、离线可用）。
+- `render_html(job, text, *, math=True)`：**PDF 的 weasyprint 路径必须传 `math=False`**——weasyprint 不支持 MathML，硬转会得到乱排。
+- docx / PDF / TXT 只承诺「可读」：统一走 `_latex_to_plain()` 降级（`\frac{a}{b}`→`(a)/(b)`、符号表映射），**禁止让 `\frac`/`\times` 原样出现在成品件**；新增渲染器也要接这条降级。
+- `latex2mathml` 是延迟 import（`_math_ml`），`MediaSense.spec` 的 hiddenimports 已登记，打包版缺它会把公式退成 `<code>` 原文。
+
 ### 派生文件名（2026-10-13）
 
 - 同目录派生新文件名一律走 `services.naming.derived_sibling(path, stem_suffix=, suffix=, extension=)`

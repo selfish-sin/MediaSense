@@ -110,6 +110,14 @@
   **删维度后必须把该键从初值里也删掉**（否则残留键会被当成用户选择下发）。
 - `matchRecipeKey` 只比对配方定义过的维度，配方未定义的维度不影响高亮——加维度不会让已有配方失效。
 
+### Markdown 与数学公式（2026-10-17 固化）
+
+- **渲染唯一入口是 `utils/markdown.js` 的 `renderMarkdown(text, { math })`**：结果区/首页面板/追问都经它，不要在组件里再建 markdown-it 实例。
+- **流式期间必须 `math: false`**：token 追加中途 `$` 未闭合，逐帧 KaTeX 全量重排既卡又闪错。开关经 `useRafMarkdown(source, { shouldUseMath })` / `useMarkdownListCache(items, getText, { shouldUseMath(item) })` 传入，**两者都 watch 该开关**——流式结束只翻标志、文本没变时也要重渲染一次。
+- **CJS 插件必须解包默认导出**：`@vscode/markdown-it-katex` 打包后可能是 `{default: fn}`，直接 `md.use(x)` 会抛 `e.apply is not a function`，而它发生在懒加载 chunk 顶层 ⇒ 视图整体加载失败，页面只剩骨架、console 一条 TypeError。用 `resolveMarkdownPlugin()`。
+- KaTeX CSS 只在 `main.js` 引入（字体经 vite 打进产物，离线可用）；`utils/markdown.js` 保持零样式副作用，便于单测。
+- 代码块/行内代码里的 `$` 不当公式（`_text_html` 对 `code` run 跳过转换）。
+
 ### 构建与路由
 
 - Vue Router history 模式，SPA fallback 由后端 `serve_vue_spa` 处理
