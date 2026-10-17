@@ -267,6 +267,33 @@ def test_html_does_not_convert_math_in_code(job):
     assert "$x^2$" in page
 
 
+def test_escaped_dollar_stays_text(job):
+    """★ markdown-it 会吃掉 `\\$` 的反斜杠：入口必须用哨兵保护，否则 `$5` 会被当定界符"""
+    body = md_render.render_html(job, "美元 \\$5 与 $x$ 的价格").split("<body>")[1]
+    assert body.count("<math") == 1
+    assert "$5" in body
+
+
+def test_native_latex_delimiters(job):
+    """模型偶尔写 `\\(…\\)` / `\\[…\\]`：也要渲染，不能漏出反斜杠"""
+    body = md_render.render_html(job, "行内 \\(a+b\\) 与\n\n\\[c^2\\]\n").split("<body>")[1]
+    assert "<math" in body
+    assert "\\(" not in body and "\\[" not in body
+
+
+def test_math_fence_renders_as_formula(job):
+    """```math 围栏内容本身是公式，不该走代码块样式"""
+    page = md_render.render_html(job, "```math\n\\frac{a}{b}\n```")
+    assert 'class="math-block"' in page
+    assert "<pre>" not in page
+
+
+def test_inline_double_dollar_gets_block_wrapper(job):
+    """段落中间的 `$$…$$` 也要居中独占一行（不能躺在 <p> 里当行内公式）"""
+    body = md_render.render_html(job, "前 $$x$$ 后 $$y$$").split("<body>")[1]
+    assert body.count("math-block-inline") == 2
+
+
 def test_docx_downgrades_math_to_plain(job, tmp_path):
     """Word 不支持数学排版：$\\frac{a}{b}$ 必须变成可读纯文本"""
     docx = pytest.importorskip("docx")

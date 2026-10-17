@@ -112,6 +112,12 @@ def _runs(children: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
 
 
 def _runs_text(runs: Sequence[Dict[str, Any]]) -> str:
+    """run 拼接（已还原转义美元，供 txt/docx 直接输出）"""
+    return _restore_latex_delimiters(_runs_raw(runs))
+
+
+def _runs_raw(runs: Sequence[Dict[str, Any]]) -> str:
+    """run 拼接（保留转义美元哨兵）：公式扫描必须用它，否则 `\\$5` 会被当定界符"""
     return "".join(r.get("text", "") for r in runs)
 
 
@@ -127,6 +133,33 @@ def _runs_text(runs: Sequence[Dict[str, Any]]) -> str:
 #   把后一个价格吞掉（转录里讲美元价格很常见）。
 #   注意不能用 \w 判 word：Python 的 \w 含中文，会让「价格$x$元」失效，而前端 JS 的 \w 不含中文。
 _MATH_WORD_CHAR = re.compile(r"[A-Za-z0-9_]")
+
+# ★ 定界符保护哨兵：markdown-it 解析阶段就会把 `\$`、`\(`、`\[` 当 CommonMark 反斜杠转义
+#   吃掉反斜杠（变成 `$`/`(`/`[`），到渲染层已经分不清「转义字符」和「公式定界符」——
+#   `\$5 与 $x$` 里那个美元会被当开定界符，`\(a\)` 则再也认不出是公式。
+#   故在 parse_blocks 入口换成私有区字符，输出时再还原（前端插件看的是原始 src，没这问题）。
+_ESCAPED_CHARS = {
+    "\\$": "\uE000",  # $
+    "\\(": "\uE001",  # (
+    "\\)": "\uE002",  # )
+    "\\[": "\uE003",  # [
+    "\\]": "\uE004",  # ]
+}
+_ESCAPED_RESTORE = {v: k[1] for k, v in _ESCAPED_CHARS.items()}
+_MATH_PAREN_OPEN, _MATH_PAREN_CLOSE = "\uE001", "\uE002"
+_MATH_BRACKET_OPEN, _MATH_BRACKET_CLOSE = "\uE003", "\uE004"
+
+
+def _protect_latex_delimiters(text: str) -> str:
+    for src, mark in _ESCAPED_CHARS.items():
+        text = text.replace(src, mark)
+    return text
+
+
+def _restore_latex_delimiters(text: str) -> str:
+    for mark, ch in _ESCAPED_RESTORE.items():
+        text = text.replace(mark, ch)
+    return text
 
 
 def _is_math_word_char(ch: str) -> bool:
@@ -148,9 +181,29 @@ def _can_close_math(text: str, pos: int) -> bool:
 
 
 def _iter_math_spans(text: str):
-    """切出公式片段：(start, end, latex, display)。行内不跨行，块级 $$…$$ 可跨行。"""
+    """切出公式片段：(start, end, latex, display)。
+
+    支持 `$…$` / `$$…$$`（提示词规定的写法）以及 LaTeX 原生 `\\(…\\)` / `\\[…\\]`
+    （模型偶尔跑偏时也不会原样露出反斜杠）。行内不跨行，块级可跨行。
+    """
     i, n = 0, len(text)
     while i < n:
+        # LaTeX 原生定界符（parse 后已是哨兵；直接调用未保护文本时也认原始反斜杠写法）
+        if text[i] == _MATH_BRACKET_OPEN or (text[i] == "\\" and text[i:i + 2] == "\\["):
+            start = i + (2 if text[i] == "\\" else 1)
+            close = text.find(_MATH_BRACKET_CLOSE, start) if text[i] != "\\" else text.find("\\]", start)
+            if close != -1 and close > start:
+                yield (i, close + (1 if text[i] != "\\" else 2), text[start:close], True)
+                i = close + (1 if text[i] != "\\" else 2)
+                continue
+        if text[i] == _MATH_PAREN_OPEN or (text[i] == "\\" and text[i:i + 2] == "\\("):
+            start = i + (2 if text[i] == "\\" else 1)
+            close = text.find(_MATH_PAREN_CLOSE, start) if text[i] != "\\" else text.find("\\)", start)
+            newline = text.find("\n", start)
+            if close != -1 and close > start and (newline == -1 or close < newline):
+                yield (i, close + (1 if text[i] != "\\" else 2), text[start:close], False)
+                i = close + (1 if text[i] != "\\" else 2)
+                continue
         if text[i] != "$":
             i += 1
             continue
@@ -215,6 +268,24 @@ def _latex_expr_to_plain(expr: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+_MATH_FENCE_LANGS = {"math", "latex", "katex"}
+
+
+def _fence_lang(block: Dict[str, Any]) -> str:
+    info = (block.get("lang") or "").strip()
+    return info.split()[0].lower() if info else ""
+
+
+def _is_math_fence(block: Dict[str, Any]) -> bool:
+    """```math 围栏：内容本身就是公式，不是代码"""
+    return _fence_lang(block) in _MATH_FENCE_LANGS
+
+
+def _code_text(block: Dict[str, Any]) -> str:
+    """代码块文本；公式围栏降级成可读纯文本（docx / PDF / TXT 用）"""
+    return _latex_expr_to_plain(block["text"]) if _is_math_fence(block) else block["text"]
+
+
 def _latex_to_plain(text: str) -> str:
     """把 $…$ / $$…$$ 降级成纯文本（docx / PDF / TXT 用）"""
     if not text or ("$" not in text and "\\" not in text):
@@ -227,7 +298,7 @@ def _latex_to_plain(text: str) -> str:
         out.append(f" {plain} " if display else plain)
         pos = end
     out.append(text[pos:])
-    return "".join(out)
+    return _restore_latex_delimiters("".join(out))
 
 
 def _math_ml(latex: str, *, display: bool) -> Optional[str]:
@@ -253,24 +324,29 @@ def _text_html(text: str, *, math: bool) -> str:
     if not text:
         return ""
     if not math:
-        return html_lib.escape(_latex_to_plain(text))
-    if "$" not in text:
-        return html_lib.escape(text)
+        return html_lib.escape(_restore_latex_delimiters(_latex_to_plain(text)))
+    if ("$" not in text and "\\(" not in text and "\\[" not in text
+            and _MATH_PAREN_OPEN not in text and _MATH_BRACKET_OPEN not in text):
+        return html_lib.escape(_restore_latex_delimiters(text))
     out: List[str] = []
     pos = 0
     for start, end, latex, display in _iter_math_spans(text):
         out.append(html_lib.escape(text[pos:start]))
         rendered = _math_ml(latex, display=display)
-        out.append(rendered or f'<code class="math-fallback">{html_lib.escape(text[start:end])}</code>')
+        if rendered:
+            # 段落中间的 $$…$$ 也要居中独占一行：用 block 级 span 包起来
+            out.append(f'<span class="math-block-inline">{rendered}</span>' if display else rendered)
+        else:
+            out.append(f'<code class="math-fallback">{html_lib.escape(text[start:end])}</code>')
         pos = end
     out.append(html_lib.escape(text[pos:]))
-    return "".join(out)
+    return _restore_latex_delimiters("".join(out))
 
 
 def _para_html(runs: Sequence[Dict[str, Any]], *, math: bool) -> str:
     """段落 HTML：整段正好是一个 $$…$$ 时输出居中公式块，否则按行内 run 渲染"""
     if math:
-        raw = _runs_text(runs).strip()
+        raw = _runs_raw(runs).strip()
         spans = list(_iter_math_spans(raw))
         if len(spans) == 1:
             start, end, latex, display = spans[0]
@@ -384,8 +460,12 @@ def _parse(token_stream: Sequence[Any], i: int, stops: Tuple[str, ...]) -> Tuple
 
 
 def parse_blocks(text: str) -> List[Dict[str, Any]]:
-    """Markdown 文本 → 块结构（四个渲染器的唯一输入）"""
-    tokens = _parser().parse(text or "")
+    """Markdown 文本 → 块结构（四个渲染器的唯一输入）
+
+    入口先保护 `\\$`（见 `_ESCAPED_DOLLAR`）——markdown-it 会把反斜杠转义吃掉，
+    到渲染层就分不清转义美元与公式定界符了。
+    """
+    tokens = _parser().parse(_protect_latex_delimiters(text or ""))
     blocks, _ = _parse(tokens, 0, ())
     return blocks
 
@@ -430,7 +510,7 @@ def _block_lines(block: Dict[str, Any]) -> List[str]:
             out.append(" | ".join(_latex_to_plain(_runs_text(c)) for c in row))
         return out
     if kind == "code":
-        return block["text"].split("\n")
+        return _code_text(block).split("\n")
     if kind == "hr":
         return ["———"]
     return []
@@ -598,7 +678,7 @@ def _docx_blocks(doc, blocks: Sequence[Dict[str, Any]]) -> None:
         elif kind == "table":
             _docx_table(doc, block)
         elif kind == "code":
-            for line in block["text"].split("\n"):
+            for line in _code_text(block).split("\n"):
                 para = doc.add_paragraph()
                 run = para.add_run(line)
                 run.font.name = "Consolas"
@@ -688,6 +768,7 @@ a { color: #1a73e8; }
 .toc li { font-size: 0.95em; }
 .toc .toc-l3 { padding-left: 1.6em; color: #666; }
 .math-block { margin: 1em 0; text-align: center; overflow-x: auto; }
+.math-block-inline { display: block; text-align: center; margin: 0.8em 0; overflow-x: auto; }
 math { font-size: 1.05em; }
 .math-fallback { white-space: pre-wrap; }"""
 
@@ -733,6 +814,11 @@ def _blocks_html(blocks: Sequence[Dict[str, Any]], *, math: bool = True) -> str:
         elif kind == "table":
             parts.append(_table_html(block, math=math))
         elif kind == "code":
+            if math and _is_math_fence(block):
+                rendered = _math_ml(block["text"], display=True)
+                if rendered:
+                    parts.append(f'<div class="math-block">{rendered}</div>')
+                    continue
             parts.append(f"<pre><code>{html_lib.escape(block['text'])}</code></pre>")
         elif kind == "hr":
             parts.append("<hr>")
@@ -927,7 +1013,7 @@ def _pdf_blocks(pdf, blocks: Sequence[Dict[str, Any]]) -> None:
             _pdf_table(pdf, block)
         elif kind == "code":
             pdf.set_font("zh", "", 9)
-            for line in block["text"].split("\n"):
+            for line in _code_text(block).split("\n"):
                 _pdf_text(pdf, pdf.epw, 5, line or " ")
             pdf.set_font("zh", "", 10)
         elif kind == "hr":
