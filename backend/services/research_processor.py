@@ -12,8 +12,7 @@ YouTube Tool V2 - 深度研究模式处理器
 import logging
 from typing import Dict, List, Optional, Tuple
 
-from config import DEFAULT_MODEL
-from db.model_repo import get_model_by_key
+from db.model_repo import get_model_by_key, get_default_model_key, NO_MODEL_HINT
 from services import web_search as web_search_service
 from services.ai_processor import _call_ai, _record_token_usage
 
@@ -158,7 +157,7 @@ async def _expand_topic(
 async def research_process(
     text: str,
     title: str = '',
-    model: str = DEFAULT_MODEL,
+    model: str = '',
     sio=None,
     job_id: str = '',
     bypass_cache: bool = False,
@@ -175,6 +174,8 @@ async def research_process(
       统计仍显示 0——正是本次要消灭的症状。`finally` 对 CancelledError
       （BaseException）同样生效，故超时/取消/异常三种都能记账。
     """
+    # 记账按**实际使用的模型 key**记（空 model 时先解析出默认），否则 token 账会记到空 key
+    model = model or get_default_model_key()
     usage = {'input': 0, 'output': 0}
     try:
         return await _research_process_impl(
@@ -191,16 +192,17 @@ async def research_process(
 async def _research_process_impl(
     text: str,
     title: str = '',
-    model: str = DEFAULT_MODEL,
+    model: str = '',
     sio=None,
     job_id: str = '',
     bypass_cache: bool = False,
     usage: Optional[Dict[str, int]] = None,
 ) -> Tuple[str, int, int]:
     """实现体：usage 由调用方持有并透传，本函数只负责往里累加。"""
-    model_cfg = get_model_by_key(model) or get_model_by_key(DEFAULT_MODEL)
+    model = model or get_default_model_key()
+    model_cfg = get_model_by_key(model)
     if not model_cfg:
-        raise Exception(f'模型 {model} 不存在')
+        raise Exception(NO_MODEL_HINT if not model else f'模型 {model} 不存在')
 
     backends = web_search_service.describe_search_backends()
     if backends.get("ollama"):

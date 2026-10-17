@@ -12,6 +12,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_MODEL_SETTING_KEY = 'default_model'
 # AI 校正默认模型（校正模型选择器留空时使用；独立于总结主模型默认）
 DEFAULT_CORRECT_MODEL_SETTING_KEY = 'default_correct_model'
+# 模型库为空/未设置默认模型时的统一提示：HTTP 400、任务失败原因、AI 入口共用同一句，
+# 免得再出现"模型  不存在"这种带空 key、用户看不懂也动不了的报错。
+NO_MODEL_HINT = '模型库为空：请先在「模型管理」页添加模型，或设置一个默认模型'
 # AI 调用兜底环（2026-10-05）：用户显式排序的备用模型列表，**不设上限**。
 # 存 app_settings 同一张键值表，不新增表/列——与 default_model 同构。
 FALLBACK_CHAIN_SETTING_KEY = 'llm_fallback_ring'

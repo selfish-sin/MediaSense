@@ -9,7 +9,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Request, Query
 
 from db.job_repo import create_job, get_batch_summary
-from db.model_repo import get_default_model_key
+from db.model_repo import get_default_model_key, NO_MODEL_HINT
 from services.downloader import sanitize_input_url
 
 logger = logging.getLogger(__name__)
@@ -87,6 +87,10 @@ async def batch_submit(request: Request):
         raise HTTPException(status_code=400, detail='options 必须是对象')
     if len(urls) > 200:
         raise HTTPException(status_code=413, detail='单次最多提交 200 个 URL')
+
+    if not model:
+        # 与单条提交同口径：没有可用模型就别建任务，免得每条都跑到 AI 步骤才失败
+        raise HTTPException(status_code=400, detail=NO_MODEL_HINT)
 
     if isinstance(body, dict):
         # 模块化提示词：从顶层或 options.dimensions 提取

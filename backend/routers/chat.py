@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from db.database import get_connection
 from db.job_repo import get_job
-from db.model_repo import get_model_by_key, get_default_model_key
+from db.model_repo import get_model_by_key, get_default_model_key, NO_MODEL_HINT
 from services.web_search import web_search_collect, fmt_sources, SearchOutcome
 from services.ctx_select import select_transcript_context, select_result_context
 from services.httpx_errors import describe_http_response
@@ -892,6 +892,9 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
     # job.get("model") 可能是空串/None，config.DEFAULT_MODEL 已留空 →
     # 必须走 get_default_model_key()，否则会拿空 key 去查库直接 400。
     model_key = msg.model or job.get("model") or get_default_model_key()
+    if not model_key:
+        # 模型库为空/无默认模型：给出可执行的处置建议，而不是"模型  不存在"
+        return JSONResponse(status_code=400, content={"detail": NO_MODEL_HINT})
     model_cfg = get_model_by_key(model_key)
     if not model_cfg:
         return JSONResponse(status_code=400, content={"detail": f"模型 {model_key} 不存在，请在模型管理中添加"})

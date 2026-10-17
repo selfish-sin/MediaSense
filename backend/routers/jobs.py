@@ -19,7 +19,7 @@ from models.schemas import (
     SuccessResponse
 )
 from db.job_repo import create_job, get_job, get_jobs, get_running_jobs, get_queue_snapshot, delete_job, clear_jobs, clear_jobs_by_status, update_job, find_job_by_url, delete_jobs_batch, get_jobs_disk_info, claim_staged_upload, get_cleanup_jobs
-from db.model_repo import get_default_model_key
+from db.model_repo import get_default_model_key, NO_MODEL_HINT
 from config import DOWNLOAD_DIR, MAX_CONCURRENT_JOBS
 
 logger = logging.getLogger(__name__)
@@ -278,12 +278,18 @@ async def submit_job(job: JobCreate):
                 existing_title=existing.get('title', ''),
             )
 
+    # ★ 模型库为空且未指定模型时明确拒绝：否则任务会带着空 model 一路跑到 AI 步骤
+    #   才报"模型  不存在"，用户既看不懂也拿不到可执行的处置建议。
+    effective_model = job.model or get_default_model_key()
+    if not effective_model:
+        raise HTTPException(status_code=400, detail=NO_MODEL_HINT)
+
     job_id = create_job(
         input_type=job.input_type,
         input_url=job.input_url,
         input_text=job.input_text,
         input_file=str(staged_upload) if staged_upload else None,
-        model=job.model or get_default_model_key(),
+        model=effective_model,
         summary_type=job.summary_type or "summary",
         options=job.options or {},
         do_summary=job.do_summary,

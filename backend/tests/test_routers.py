@@ -51,6 +51,13 @@ def client(app):
 
 # ── Jobs ──
 class TestJobsRouter:
+    @pytest.fixture(autouse=True)
+    def _default_model(self):
+        """测试库的模型表是空的：注入一个默认模型，否则提交路径会被「无可用模型」正确拦下"""
+        with patch("routers.jobs.get_default_model_key", return_value="m1"), \
+             patch("routers.jobs_batch.get_default_model_key", return_value="m1"):
+            yield
+
     def test_upload_srt(self, client, tmp_path):
         srt = b"1\r\n00:00:00,000 --> 00:00:02,000\r\nhello\r\n"
         with patch("routers.jobs.UPLOAD_DIR", tmp_path):
@@ -115,6 +122,26 @@ class TestJobsRouter:
         resp = client.post("/api/jobs", json={"input_type": "text", "input_text": "hello"})
         assert resp.status_code == 200
         assert resp.json()["job_id"] == "test-job-id"
+
+    @patch("routers.jobs.create_job")
+    def test_submit_rejects_when_no_model_available(self, mock_create, client):
+        """★ 2026-10-17：模型库为空时必须当场 400 并给出可执行提示，
+        不能建一个带空 model 的任务、跑到 AI 步骤才报「模型  不存在」"""
+        with patch("routers.jobs.get_default_model_key", return_value=""):
+            resp = client.post("/api/jobs", json={"input_type": "text", "input_text": "hello"})
+
+        assert resp.status_code == 400
+        assert "模型库为空" in resp.json()["detail"]
+        mock_create.assert_not_called()
+
+    @patch("routers.jobs_batch.create_job")
+    def test_batch_rejects_when_no_model_available(self, mock_create, client):
+        with patch("routers.jobs_batch.get_default_model_key", return_value=""):
+            resp = client.post("/api/jobs/batch", json={"urls": ["https://example.com/v/1"]})
+
+        assert resp.status_code == 400
+        assert "模型库为空" in resp.json()["detail"]
+        mock_create.assert_not_called()
 
     @patch("routers.jobs.get_jobs", return_value=([], 0))
     def test_list_jobs(self, mock_list, client):

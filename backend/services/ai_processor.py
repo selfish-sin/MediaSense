@@ -13,7 +13,7 @@ from typing import Optional, Tuple, Dict, Any, List
 import httpx
 
 from config import DEFAULT_MODEL
-from db.model_repo import get_model_by_key
+from db.model_repo import get_model_by_key, get_default_model_key, NO_MODEL_HINT
 from db.database import get_connection
 from services import ai_cache
 from services.prompts import (
@@ -557,7 +557,7 @@ async def ai_process(
     text: str,
     summary_type: str = 'summary',
     custom_prompt: str = '',
-    model: str = DEFAULT_MODEL,
+    model: str = '',
     sio=None,
     job_id: str = '',
     summary_options: Optional[Dict[str, Any]] = None,
@@ -579,9 +579,10 @@ async def ai_process(
     ★ bypass_cache（2026-10-06）：True 跳过 AI 结果缓存（显式重跑语义，如"重新总结"）；
       常规任务管线保持 False——同内容重复提交直接复用上次结果。
     """
-    model_cfg = get_model_by_key(model) or get_model_by_key(DEFAULT_MODEL)
+    model = model or get_default_model_key()
+    model_cfg = get_model_by_key(model)
     if not model_cfg:
-        raise Exception(f'模型 {model} 不存在')
+        raise Exception(NO_MODEL_HINT if not model else f'模型 {model} 不存在')
 
     opts = summary_options or {}
 
@@ -888,7 +889,7 @@ def _diff_lines(orig: str, corrected: str) -> list:
 
 async def correct_transcript(
     text: str,
-    model: str = DEFAULT_MODEL,
+    model: str = '',
     sio=None,
     job_id: str = '',
     domain: str = 'default',
@@ -911,9 +912,10 @@ async def correct_transcript(
         'warnings': [str],          # 详细告警信息
       }
     """
-    model_cfg = get_model_by_key(model) or get_model_by_key(DEFAULT_MODEL)
+    model = model or get_default_model_key()
+    model_cfg = get_model_by_key(model)
     if not model_cfg:
-        raise Exception(f'模型 {model} 不存在')
+        raise Exception(NO_MODEL_HINT if not model else f'模型 {model} 不存在')
 
     stats = {
         'total_chunks': 0, 'failed_chunks': 0,
@@ -1296,7 +1298,7 @@ async def run_with_fallback(
 async def generate_mindmap(
     result_text: str,
     title: str = '',
-    model: str = DEFAULT_MODEL,
+    model: str = '',
     sio=None,
     job_id: str = '',
     bypass_cache: bool = False,
@@ -1306,9 +1308,10 @@ async def generate_mindmap(
     调用一次 LLM，把总结文本转为层级化 Markdown。
     返回可直接传给 markmap 渲染的 Markdown 字符串。
     """
-    model_cfg = get_model_by_key(model) or get_model_by_key(DEFAULT_MODEL)
+    model = model or get_default_model_key()
+    model_cfg = get_model_by_key(model)
     if not model_cfg:
-        raise Exception(f'模型 {model} 不存在')
+        raise Exception(NO_MODEL_HINT if not model else f'模型 {model} 不存在')
 
     # 截断过长的输入，思维导图不需要完整总结
     text_snippet = result_text[:8000] if len(result_text) > 8000 else result_text
@@ -1365,7 +1368,7 @@ async def generate_mindmap(
 # ============ 自动打标签 ============
 async def generate_tags(
     text: str,
-    model: str = DEFAULT_MODEL,
+    model: str = '',
     sio=None,
     job_id: str = '',
     bypass_cache: bool = False,
