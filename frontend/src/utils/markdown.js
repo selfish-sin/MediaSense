@@ -59,13 +59,46 @@ function resolveMarkdownPlugin(mod) {
 const katexPlugin = resolveMarkdownPlugin(katexPluginImport)
 
 const mdMath = new MarkdownIt(BASE_OPTIONS)
+// ★ 顺序不能反：enableFencedBlocks 是插件包一层 md.renderer.rules.fence 实现的，
+//   先 applyFenceRule 再 use，插件的包装才会 fallback 到我们的代码块渲染；
+//   反过来会把插件包装覆盖掉，```math 又变回普通代码块。
+applyFenceRule(mdMath)
 if (katexPlugin) {
-  mdMath.use(katexPlugin, { throwOnError: false })
+  // enableFencedBlocks：```` ```math ```` 围栏内容本身是公式，不当代码块
+  mdMath.use(katexPlugin, { throwOnError: false, enableFencedBlocks: true })
 } else {
   // 不静默退化：公式会按原文显示，必须让排查的人一眼看到原因
   console.error('[markdown] KaTeX 插件加载失败（模块形态不符），数学公式将按原文显示')
 }
-applyFenceRule(mdMath)
+
+/**
+ * LaTeX 原生定界符兜底：模型偶尔写 `\(…\)` / `\[…\]` 而不是提示词要求的 `$…$`。
+ * 这里在解析前换成 $ 定界符——必须跳过代码（围栏内整行、行内代码段），
+ * 否则 shell 里的 `\(` 之类会被误改。跨行的 `\[…\]` 不支持（按行处理，够用）。
+ */
+function normalizeMathDelimiters(text) {
+  if (!text.includes('\\(') && !text.includes('\\[')) return text
+  let inFence = false
+  return text
+    .split('\n')
+    .map((line) => {
+      if (/^\s*(```|~~~)/.test(line)) {
+        inFence = !inFence
+        return line
+      }
+      if (inFence) return line
+      return line
+        .split(/(`[^`]*`)/) // 奇数下标是行内代码，保持原样
+        .map((seg, index) => {
+          if (index % 2 === 1) return seg
+          return seg
+            .replace(/\\\[([^\]]*?)\\\]/g, (_, body) => `$$${body}$$`)
+            .replace(/\\\(([^)]*?)\\\)/g, (_, body) => `$${body}$`)
+        })
+        .join('')
+    })
+    .join('\n')
+}
 
 /**
  * 渲染 Markdown
@@ -74,7 +107,8 @@ applyFenceRule(mdMath)
  */
 export function renderMarkdown(text, { math = true } = {}) {
   if (!text) return ''
-  return (math ? mdMath : md).render(text)
+  if (!math) return md.render(text)
+  return mdMath.render(normalizeMathDelimiters(text))
 }
 
 // 渲染纯文本（转义HTML）

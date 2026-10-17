@@ -83,6 +83,28 @@ describe('markdown utils', () => {
     expect(html).toContain('$x^2$')
   })
 
+  it('renders native \\(...\\) inline delimiters', () => {
+    const html = renderMarkdown('行内 \\(a+b\\) 结束')
+    expect(html).toContain('katex')
+    expect(html).not.toContain('\\(')
+  })
+
+  it('renders native \\[...\\] block delimiters', () => {
+    const html = renderMarkdown('\\[c^2\\]')
+    expect(html).toContain('katex-display')
+  })
+
+  it('renders ```math fenced block as formula, not code', () => {
+    const html = renderMarkdown('```math\n\\frac{a}{b}\n```')
+    expect(html).toContain('katex')
+    expect(html).not.toContain('md-code-block')
+  })
+
+  it('keeps escaped dollar as plain text', () => {
+    const html = renderMarkdown('美元 \\$5 与 $x$ 的价格')
+    expect(html).toContain('$5')
+  })
+
   it('does not parse math inside fenced code', () => {
     const html = renderMarkdown('```\n$x^2$\n```')
     expect(html).not.toContain('katex')
