@@ -121,12 +121,60 @@ def _runs_text(runs: Sequence[Dict[str, Any]]) -> str:
 # ★ PDF（weasyprint）/ docx / txt 不支持数学排版：统一降级成可读纯文本，
 #   绝不把 \frac{a}{b} 原样丢进成品件（见 _latex_to_plain）。
 
-# 一个正则吃两种定界符：group(block)=$$…$$，group(inline)=$…$
-_MATH_RE = re.compile(
-    r"\$\$(?P<block>.+?)\$\$"
-    r"|(?<!\\)\$(?!\$)(?P<inline>[^$\n]+?)(?<!\\)\$",
-    re.S,
-)
+# ★ 定界符判定必须与前端 @vscode/markdown-it-katex 同一套规则（2026-10-17 补）：
+#   开定界符前一字符不能是 $ 或 \，且不能是「ASCII 字母数字下划线」；
+#   闭定界符后一字符同样不能是它。否则「价格 $5 到 $10 之间」会被当成公式 `5 到`，
+#   把后一个价格吞掉（转录里讲美元价格很常见）。
+#   注意不能用 \w 判 word：Python 的 \w 含中文，会让「价格$x$元」失效，而前端 JS 的 \w 不含中文。
+_MATH_WORD_CHAR = re.compile(r"[A-Za-z0-9_]")
+
+
+def _is_math_word_char(ch: str) -> bool:
+    return bool(ch) and bool(_MATH_WORD_CHAR.fullmatch(ch))
+
+
+def _can_open_math(text: str, pos: int) -> bool:
+    prev = text[pos - 1] if pos > 0 else ""
+    if prev in ("$", "\\"):
+        return False
+    return prev == "" or prev.isspace() or not _is_math_word_char(prev)
+
+
+def _can_close_math(text: str, pos: int) -> bool:
+    nxt = text[pos + 1] if pos + 1 < len(text) else ""
+    if nxt == "$":
+        return False
+    return nxt == "" or nxt.isspace() or not _is_math_word_char(nxt)
+
+
+def _iter_math_spans(text: str):
+    """切出公式片段：(start, end, latex, display)。行内不跨行，块级 $$…$$ 可跨行。"""
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] != "$":
+            i += 1
+            continue
+        # 块级优先：$$…$$（成对、可跨行；$$$ 不是合法闭合）
+        if text.startswith("$$", i) and _can_open_math(text, i):
+            close = text.find("$$", i + 2)
+            while close != -1 and text.startswith("$$$", close):
+                close = text.find("$$", close + 1)
+            if close != -1 and close > i + 2:
+                yield (i, close + 2, text[i + 2:close], True)
+                i = close + 2
+                continue
+        if _can_open_math(text, i):
+            j = i + 1
+            while j < n and text[j] != "\n":
+                if text[j] == "$" and j > i + 1 and _can_close_math(text, j):
+                    yield (i, j + 1, text[i + 1:j], False)
+                    i = j + 1
+                    break
+                j += 1
+            else:
+                i += 1
+            continue
+        i += 1
 
 # 纯文本降级用符号表（按命令长度倒序匹配，\geq 不会被 \ge 抢先截断）
 _PLAIN_SYMBOLS = sorted({
@@ -171,14 +219,15 @@ def _latex_to_plain(text: str) -> str:
     """把 $…$ / $$…$$ 降级成纯文本（docx / PDF / TXT 用）"""
     if not text or ("$" not in text and "\\" not in text):
         return text
-
-    def _sub(match: "re.Match[str]") -> str:
-        block = match.group("block")
-        latex = block if block is not None else match.group("inline")
-        plain = _latex_expr_to_plain(latex or "")
-        return f" {plain} " if block is not None else plain
-
-    return _MATH_RE.sub(_sub, text)
+    out: List[str] = []
+    pos = 0
+    for start, end, latex, display in _iter_math_spans(text):
+        out.append(text[pos:start])
+        plain = _latex_expr_to_plain(latex)
+        out.append(f" {plain} " if display else plain)
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _math_ml(latex: str, *, display: bool) -> Optional[str]:
@@ -196,38 +245,39 @@ def _math_ml(latex: str, *, display: bool) -> Optional[str]:
 
 
 def _text_html(text: str, *, math: bool) -> str:
-    """行内文本 → HTML：转义 + 公式换 MathML。math=False 时保持字面（PDF 路径）"""
+    """行内文本 → HTML：转义 + 公式换 MathML。
+
+    math=False（PDF 的 weasyprint 路径）时不是简单保留字面：weasyprint 不支持 MathML，
+    留着 `$\\frac{a}{b}$` 会在 PDF 里露出反斜杠，必须先降级成可读纯文本。
+    """
     if not text:
         return ""
-    if not math or "$" not in text:
+    if not math:
+        return html_lib.escape(_latex_to_plain(text))
+    if "$" not in text:
         return html_lib.escape(text)
     out: List[str] = []
     pos = 0
-    for match in _MATH_RE.finditer(text):
-        out.append(html_lib.escape(text[pos:match.start()]))
-        block = match.group("block")
-        latex = block if block is not None else match.group("inline")
-        rendered = _math_ml(latex or "", display=block is not None)
-        if rendered:
-            out.append(rendered)
-        else:
-            out.append(
-                f'<code class="math-fallback">{html_lib.escape(match.group(0))}</code>'
-            )
-        pos = match.end()
+    for start, end, latex, display in _iter_math_spans(text):
+        out.append(html_lib.escape(text[pos:start]))
+        rendered = _math_ml(latex, display=display)
+        out.append(rendered or f'<code class="math-fallback">{html_lib.escape(text[start:end])}</code>')
+        pos = end
     out.append(html_lib.escape(text[pos:]))
     return "".join(out)
 
 
 def _para_html(runs: Sequence[Dict[str, Any]], *, math: bool) -> str:
-    """段落 HTML：整段只有一个 $$…$$ 时输出居中公式块，否则按行内 run 渲染"""
+    """段落 HTML：整段正好是一个 $$…$$ 时输出居中公式块，否则按行内 run 渲染"""
     if math:
         raw = _runs_text(runs).strip()
-        block = re.fullmatch(r"\$\$(.+?)\$\$", raw, re.S)
-        if block:
-            rendered = _math_ml(block.group(1), display=True)
-            if rendered:
-                return f'<div class="math-block">{rendered}</div>'
+        spans = list(_iter_math_spans(raw))
+        if len(spans) == 1:
+            start, end, latex, display = spans[0]
+            if display and start == 0 and end == len(raw):
+                rendered = _math_ml(latex, display=True)
+                if rendered:
+                    return f'<div class="math-block">{rendered}</div>'
     return _runs_html(runs, math=math)
 
 

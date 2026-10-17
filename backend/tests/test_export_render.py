@@ -232,11 +232,33 @@ def test_html_renders_block_math_without_invalid_nesting(job):
     assert "<p><div" not in page
 
 
-def test_html_keeps_math_literal_when_disabled(job):
-    """PDF 的 weasyprint 路径传 math=False：公式必须保持字面，不能硬转 MathML"""
-    page = md_render.render_html(job, "$x^2$", math=False)
+def test_html_degrades_math_when_disabled(job):
+    """PDF 的 weasyprint 路径传 math=False：既不转 MathML，也不许把 $\\frac{} 丢进 PDF"""
+    page = md_render.render_html(job, "$\\frac{a}{b}$ 与 $x^2$", math=False)
     assert "<math" not in page
-    assert "$x^2$" in page
+    assert "$" not in page.split("<body>")[1]
+    assert "\\frac" not in page.split("<body>")[1]
+    assert "(a)/(b)" in page
+
+
+def test_dollar_prices_are_not_math(job):
+    """★ 转录里讲价格很常见：`$5 到 $10` 不能被当成公式（闭合 $ 后紧跟数字不算闭合）"""
+    page = md_render.render_html(job, "价格 $5 到 $10 之间")
+    body = page.split("<body>")[1]
+    assert "<math" not in body
+    assert "$5 到 $10" in body
+
+
+def test_math_tight_against_chinese_still_parses(job):
+    """中文不算 word 字符（与前端 JS \\w 一致）：`价格$x$元` 必须能解析成公式"""
+    page = md_render.render_html(job, "价格$x$元")
+    assert "<math" in page
+
+
+def test_math_closing_delimiter_before_digit_is_rejected(job):
+    """闭合 $ 后紧跟数字不算闭合（前端插件同一规则），避免把价格后半个数字吞掉"""
+    page = md_render.render_html(job, "单价 $x$10 元")
+    assert "<math" not in page.split("<body>")[1]
 
 
 def test_html_does_not_convert_math_in_code(job):
