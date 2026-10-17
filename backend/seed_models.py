@@ -1,11 +1,21 @@
 """
-Seed default AI models into the database.
-Run: python seed_models.py
-Creates glm-4.5-air and deepseek-v4-flash if they don't already exist.
+[历史脚本，已弃用 · 2026-10-17]
+
+models 一律在「模型管理」页（/api/models）配置，key 由用户自己定，代码里不再写死。
+此脚本会播种两个早期模型（glm-4.5-air / deepseek-v4-flash），这两个 key 早已弃用，
+新环境**不要再执行**；确实需要时显式加 --force。
+
+Run: python seed_models.py --force
 """
 import sys
 import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+if "--force" not in sys.argv:
+    print("[DEPRECATED] seed_models.py 只用于极早期初始化，播种的 key（glm-4.5-air /")
+    print("             deepseek-v4-flash）已弃用。请在「模型管理」页添加模型；")
+    print("             确实要执行本脚本请加 --force。")
+    sys.exit(1)
 
 from db.model_repo import add_model, get_all_models
 from config import ZHIPU_API_KEY

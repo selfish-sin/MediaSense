@@ -76,22 +76,17 @@ const rerunSourceJobId = ref(null)
 // 输入内容变化时持久化
 watch([inputType, inputUrl, inputText, batchUrls], () => saveInputState(), { deep: true })
 
-// 模型是否被用户手动改过（决定是否按字数自动推荐）
+// 模型是否被用户手动改过（决定是否用「默认模型」填充）
 const modelTouched = ref(false)
-// ★ 旧内置默认 key：仅当选择还停留在这些值（用户没设过默认/没手选）时才自动推荐
-const LEGACY_MODEL_KEYS = new Set(['', 'glm-4.5-air', 'deepseek-v4-flash'])
+// ★ 2026-10-17：只有空串算「没选过」。原先把 glm-4.5-air / deepseek-v4-flash 也当旧默认，
+//   但这两个 key 已从模型库删除，按字数自动切换到它们会让工作台提交一个不存在的模型。
+const LEGACY_MODEL_KEYS = new Set([''])
 function isLegacyModelSelection(key) {
   return LEGACY_MODEL_KEYS.has(key)
 }
 
 // ── 转录引擎提示文案（engineHint/speakerDiarizationDesc/transcribeLanguageHint）
 //    随高级选项卡迁至 components/HomeAdvancedOptions.vue（2026-09-12 slice-2） ──
-
-watch(() => settings.selectedDimensions.word_count, (wordCount) => {
-  if (!modelTouched.value && isLegacyModelSelection(settings.selectedModel)) {
-    settings.selectedModel = settings.recommendModel(wordCount)
-  }
-}, { immediate: true })
 
 // ★ Socket 监听解绑函数集合（onUnmounted 时逐个调用，只移除本组件注册的 handler）
 let socketUnsubs = []

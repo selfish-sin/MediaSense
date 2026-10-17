@@ -17,8 +17,12 @@ DEFAULT_CORRECT_MODEL_SETTING_KEY = 'default_correct_model'
 FALLBACK_CHAIN_SETTING_KEY = 'llm_fallback_ring'
 
 
-def get_default_model_key() -> str:
-    """获取用户设置的默认模型 key；未设置或模型已被删除时回退 config.DEFAULT_MODEL"""
+def get_explicit_default_model_key() -> str:
+    """用户**显式**设置的默认模型 key（原样返回，不做存在性校验、不自动回退）。
+
+    ★ 兜底环剔除"默认模型"时必须用这个：自动回退出来的默认（库里第一个可用模型）
+      不是用户的选择，把它从环里剔掉会悄悄少一个备选。
+    """
     conn = get_connection()
     try:
         row = conn.execute(
@@ -26,11 +30,27 @@ def get_default_model_key() -> str:
         ).fetchone()
     finally:
         conn.close()
-    if row and row['value']:
-        key = row['value']
-        # 模型可能已被删除，回退到配置默认
-        if get_model_by_key(key):
-            return key
+    return (row['value'] or '') if row else ''
+
+
+def get_default_model_key() -> str:
+    """获取默认模型 key。
+
+    回退顺序（2026-10-17 改）：
+      1. 用户显式设置的 default_model（且模型仍存在）；
+      2. **库里第一个可用模型**（有 api_key、不是脱敏串，按添加顺序）——
+         旧实现直接回退 config.DEFAULT_MODEL，而配置里写死的 key 早已被删除，
+         一旦用户默认设置失效，任务就会拿到一个不存在的模型；
+      3. 库为空时才用 config.DEFAULT_MODEL（仅作最后兜底）。
+    """
+    key = get_explicit_default_model_key()
+    if key and get_model_by_key(key):
+        return key
+    for m in get_all_models():
+        api_key = (m.get('api_key') or '').strip()
+        # 脱敏串（含 ****）不能当可用 key 发给服务商
+        if api_key and '****' not in api_key:
+            return m['key']
     return DEFAULT_MODEL
 
 
@@ -144,7 +164,7 @@ def get_fallback_chain() -> Dict[str, Any]:
         raw_chain = []
 
     existing = {m['key'] for m in get_all_models()}
-    default_key = get_default_model_key()
+    default_key = get_explicit_default_model_key()
     chain, seen = [], set()
     for k in raw_chain:
         k = str(k or '').strip()
@@ -158,7 +178,7 @@ def get_fallback_chain() -> Dict[str, Any]:
 def set_fallback_chain(chain: List[str], enabled: bool = True) -> bool:
     """保存 AI 调用兜底环（按传入顺序即优先级）。模型必须存在、去重，并剔除当前默认模型。"""
     existing = {m['key'] for m in get_all_models()}
-    default_key = get_default_model_key()
+    default_key = get_explicit_default_model_key()
     cleaned, seen = [], set()
     for k in (chain or []):
         k = str(k or '').strip()

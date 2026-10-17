@@ -67,9 +67,11 @@ const PROVIDER_PRESETS = [
   // 方舟 Agent Plan 是独立套餐，凭「Agent Plan-开发配置」的专属 key 调用，
   // 端点带 /api/plan 段。它和普通方舟 key 不是一回事：普通 key 调 plan 端点会报
   // 403 "invalid plan type"，Agent Plan 专属 key 调 /api/v3 也会被拒。
-  { label: '方舟 Agent Plan', engine: '火山方舟', endpoint: 'https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions', modelHint: 'deepseek-v4-flash', auth: 'bearer' },
+  // ★ 2026-10-17：不再预填已弃用的模型 ID（deepseek-v4-flash / glm-4.5-air），
+  //   modelHint 留空 = 只预填引擎/端点/认证，模型 ID 由用户按账号实际开通的填。
+  { label: '方舟 Agent Plan', engine: '火山方舟', endpoint: 'https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions', modelHint: '', auth: 'bearer' },
   { label: 'OpenAI', engine: 'OpenAI', endpoint: 'https://api.openai.com/v1/chat/completions', modelHint: 'gpt-4o', auth: 'bearer' },
-  { label: '智谱 GLM', engine: '智谱', endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', modelHint: 'glm-4.5-air', auth: 'bearer' },
+  { label: '智谱 GLM', engine: '智谱', endpoint: 'https://open.bigmodel.cn/api/paas/v4/chat/completions', modelHint: '', auth: 'bearer' },
   { label: '硅基流动', engine: '硅基流动', endpoint: 'https://api.siliconflow.cn/v1/chat/completions', modelHint: 'deepseek-ai/DeepSeek-V3', auth: 'bearer' },
   { label: '本地 Ollama', engine: '本地', endpoint: 'http://localhost:11434/v1/chat/completions', modelHint: 'llama3.1', auth: 'none' },
 ]
@@ -78,9 +80,12 @@ function applyPreset(p) {
   form.engine = p.engine
   form.endpoint = p.endpoint
   form.auth_type = p.auth
-  form.model_id = p.modelHint
-  if (!form.key) form.key = deriveKey(p.modelHint)
-  if (!form.name) form.name = p.modelHint
+  // 模板可能不带 modelHint（避免预填已弃用的模型 ID）：为空时不覆盖用户已填内容
+  if (p.modelHint) {
+    form.model_id = p.modelHint
+    if (!form.key) form.key = deriveKey(p.modelHint)
+    if (!form.name) form.name = p.modelHint
+  }
 }
 
 function deriveKey(id) {

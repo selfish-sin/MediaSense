@@ -126,9 +126,25 @@ class TestDeleteModel:
 
 
 class TestDefaultModel:
-    def test_unset_falls_back_to_config_default(self):
+    def test_empty_library_falls_back_to_config_default(self):
         from config import DEFAULT_MODEL
         assert get_default_model_key() == DEFAULT_MODEL
+
+    def test_unset_falls_back_to_first_usable_model(self):
+        """★ 2026-10-17：config 里不再写死模型名；库里有可用模型时取第一个"""
+        add_model("m1", "Model 1", "https://api.example.com", api_key="sk-real")
+        assert get_default_model_key() == "m1"
+
+    def test_fallback_skips_model_without_api_key(self):
+        add_model("no-key", "No Key", "https://api.example.com")
+        add_model("has-key", "Has Key", "https://api.example.com", api_key="sk-real")
+        assert get_default_model_key() == "has-key"
+
+    def test_fallback_skips_masked_api_key(self):
+        """脱敏串（含 ****）不能当可用 key 发给服务商"""
+        add_model("masked", "Masked", "https://api.example.com", api_key="sk-****abcd")
+        add_model("ok", "OK", "https://api.example.com", api_key="sk-real")
+        assert get_default_model_key() == "ok"
 
     def test_set_default(self):
         add_model("m1", "Model 1", "https://api.example.com")
@@ -139,11 +155,12 @@ class TestDefaultModel:
         assert set_default_model("ghost") is False
 
     def test_default_falls_back_when_model_deleted(self):
-        add_model("m1", "Model 1", "https://api.example.com")
+        """默认模型被删后，回退到库里剩下的可用模型（而不是写死的 config 名字）"""
+        add_model("m1", "Model 1", "https://api.example.com", api_key="sk-a")
+        add_model("m2", "Model 2", "https://api.example.com", api_key="sk-b")
         set_default_model("m1")
         delete_model("m1")
-        from config import DEFAULT_MODEL
-        assert get_default_model_key() == DEFAULT_MODEL
+        assert get_default_model_key() == "m2"
 
     def test_set_default_overwrites(self):
         add_model("a", "A", "https://a.com")

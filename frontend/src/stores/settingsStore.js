@@ -51,12 +51,9 @@ export const useSettingsStore = defineStore('settings', () => {
   // ============ 兼容旧系统（保留某些字段供 HomeView 过渡期使用） ============
   const summaryTypes = ref([])          // 旧：15种类型（保留 ref 避免别处引用报错，但会留空）
   const summaryOptions = ref({})        // 旧：选项配置
-  const selectedModel = ref('glm-4.5-air')
-  function recommendModel(wordCount) {
-    const n = parseInt(wordCount) || 0
-    if (n >= 5000) return 'deepseek-v4-flash'
-    return 'glm-4.5-air'
-  }
+  // ★ 2026-10-17：不再写死模型 key（原 glm-4.5-air / deepseek-v4-flash 已弃用）。
+  //   空串 = 用户没选过，由 HomeView 用模型管理页的「默认模型」填充；后端也会兜底。
+  const selectedModel = ref('')
   const selectedSummaryType = ref('summary')  // 兼容旧字段
 
   // 高级选项（保留转录相关 + 提示词覆盖；word_count/format/purpose 改从 dimensions 派生）
@@ -280,7 +277,6 @@ export const useSettingsStore = defineStore('settings', () => {
     summaryTypes,
     summaryOptions,
     selectedModel,
-    recommendModel,
     selectedSummaryType,
     advancedOptions,
     engineTouched,

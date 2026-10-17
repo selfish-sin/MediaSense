@@ -100,7 +100,9 @@ PROXY = ""  # 需要时设置，如 "http://127.0.0.1:7890"
 PROXY_BYPASS_HOSTS = []  # 需要时填写域名列表
 
 # ============ AI 模型（在 /models 页面管理，API Key 存数据库） ============
-DEFAULT_MODEL = "deepseek-v4-flash"
+# 留空：不在代码里写死模型名。实际取 app_settings.default_model（模型管理页「设为默认」），
+# 未设置时取模型库里第一个可用模型，库为空才落到这里。
+DEFAULT_MODEL = ""
 
 # ============ 总结类型预设（15种，与功能手册完全对齐 + critique增强） ============
 # key 必须与 prompts.py SUMMARY_PROMPTS 的 key 完全一致

@@ -4,7 +4,8 @@ import { modelsApi } from '../utils/api'
 
 export const useModelStore = defineStore('model', () => {
   const models = ref([])
-  const defaultModel = ref('glm-4.5-air')
+  // ★ 2026-10-17：不再写死模型 key；空串表示后端也没给出默认（模型库为空/未设默认）
+  const defaultModel = ref('')
   // AI 校正默认模型（校正模型选择器留空时后端使用；空串 = 回退总结主模型）
   const correctDefault = ref('')
   // AI 调用兜底环（2026-10-05）：enabled=是否启用；chain=有序候选 key，顺序即优先级。
@@ -39,7 +40,7 @@ export const useModelStore = defineStore('model', () => {
     try {
       const res = await modelsApi.list()
       models.value = res.models || []
-      defaultModel.value = res.default || 'glm-4.5-air'
+      defaultModel.value = res.default || ''
       correctDefault.value = res.correct_default || ''
     } catch (err) {
       console.error('加载模型失败:', err)

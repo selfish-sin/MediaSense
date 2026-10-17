@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse
 from starlette.middleware.cors import CORSMiddleware
 
 from config import (
-    SERVER_HOST, SERVER_PORT, STATIC_DIR, DOWNLOAD_DIR, DEFAULT_MODEL, DATA_DIR,
+    SERVER_HOST, SERVER_PORT, STATIC_DIR, DOWNLOAD_DIR, DATA_DIR,
     MAX_CONCURRENT_JOBS,
 )
 import config
@@ -1312,13 +1312,8 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
             dimensions = options.get('dimensions')
 
             # ★ 深度研究模式检测
-            # Long-text auto-routing: if default model and text >=5000 chars, switch to deepseek
-            if model == DEFAULT_MODEL and len(text_content) >= 5000:
-                from db.model_repo import get_model_by_key
-                if get_model_by_key('deepseek-v4-flash'):
-                    model = 'deepseek-v4-flash'
-                    await emit_log(sio, job_id, f'Long text ({len(text_content)} chars), auto-switched model: {model}')
-
+            # 2026-10-17：删除「长文本 ≥5000 字自动切成某个写死模型」的旧策略——
+            #   那个 key 早已从模型库删除（分支恒不生效），且按字数替用户换模型本来就不该硬编码。
             is_research = (
                 summary_type in ('deep_research', 'research')
                 or (dimensions and isinstance(dimensions, dict) and dimensions.get('depth') == 'research')

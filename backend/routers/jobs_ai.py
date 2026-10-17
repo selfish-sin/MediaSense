@@ -13,7 +13,6 @@ from models.schemas import SuccessResponse
 from db.job_repo import (get_job, update_job, save_summary_version, get_summary_history,
                          get_summary_version, append_summary_version)
 from db.model_repo import get_default_model_key
-from config import DEFAULT_MODEL
 from services.naming import derived_sibling
 
 logger = logging.getLogger(__name__)
@@ -47,12 +46,7 @@ async def resummarize_job(job_id: str, body: dict):
     # 获取新参数
     summary_type = body.get('summary_type', job.get('summary_type', 'summary'))
     model = body.get('model') or job.get('model') or get_default_model_key()
-    # Long-text auto-routing in resummarize: >=5000 chars -> deepseek
-    if model == DEFAULT_MODEL and len(text_content) >= 5000:
-        from db.model_repo import get_model_by_key
-        if get_model_by_key('deepseek-v4-flash'):
-            model = 'deepseek-v4-flash'
-            logger.info(f'Resummarize: long text ({len(text_content)} chars), auto-switched model: {model}')
+    # 2026-10-17：删除「长文本自动切 deepseek-v4-flash」的旧策略（该 key 已不存在，分支恒不生效）
     # ★ 键存在但值为 null 时 dict.get 会返回 None（默认值只在键缺失时生效），
     #   直接 `opts.get(...)` 会抛 AttributeError → 500。加 `or` 兜底。
     opts = body.get('options') or job.get('options') or {}
@@ -312,7 +306,7 @@ async def generate_job_tags(job_id: str, body: dict = None):
     if not text_content.strip():
         raise HTTPException(status_code=400, detail="转录文本为空")
 
-    model = (body or {}).get('model', job.get('model', DEFAULT_MODEL))
+    model = (body or {}).get('model') or job.get('model') or get_default_model_key()
 
     from services.ai_processor import generate_tags
     from main import sio
@@ -362,7 +356,7 @@ async def generate_job_mindmap(job_id: str, body: dict = None):
             raise HTTPException(status_code=404, detail=f"版本 v{version} 不存在或没有结果，无法生成思维导图")
         result_text = ver['result_text']
 
-    model = body.get('model', job.get('model', DEFAULT_MODEL))
+    model = body.get('model') or job.get('model') or get_default_model_key()
     from services.ai_processor import generate_mindmap
     from main import sio
     try:
