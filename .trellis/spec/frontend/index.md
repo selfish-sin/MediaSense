@@ -121,6 +121,9 @@
 - 原生定界符 `\(…\)` / `\[…\]` 由 `normalizeMathDelimiters()` 在解析前换成 `$`（跳过围栏与行内代码；**跨行的 `\[…\]` 不支持**）。这是兜底，提示词仍要求 `$…$`。
 - 结果区搜索（`ResultView` 的 TreeWalker）必须跳过 `.katex` 子树：`.katex-html` 是逐字符 span（插 `<mark>` 拆坏排版），`.katex-mathml` 是视觉隐藏文本（假命中）。
 - 暗色主题下 KaTeX 跟随 `currentColor`（实测 #e6e6e6 背景 #1b1b1b 分数线同色）。**验证字体别用 file://**——opaque origin 下 `@font-face` 不加载，要在 7001 同源页面看 `document.fonts`。
+- 流式实测基线（2026-10-17，真实重新总结）：流式期间可见 `$` 244 个 / `.katex` 0；`done` 后 `.katex` 106 / `$` 0。**这个 0→N 的翻转就是 `shouldUseMath` watch 在起作用**，改 composable 时别把那条 watch 删了。
+- 思维导图节点用 `renderInline()`（行内，不包 `<p>`），**不要退回裸 `escapeHtml`**；`renderInline` 有单测，节点普通文本实测不破。
+- **模型不会因为"允许"就写公式**：默认模型在纯数学素材上仍只写公式名称，需在素材/追问里明确要求 `$…$` 才产出。验证公式渲染别指望一次普通总结。
 
 ### 构建与路由
 
