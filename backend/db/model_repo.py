@@ -217,7 +217,9 @@ def resolve_ai_candidates(model: str) -> List[str]:
 
     环未启用时只返回本次所选模型——保持"失败就失败"的既有行为，不擅自改语义。
     """
-    primary = str(model or '').strip() or DEFAULT_MODEL
+    # 未指定模型时取默认（显式默认 → 库内首个可用 → config 末位兜底），
+    # 不能直接用 config.DEFAULT_MODEL：它已留空，会解析出空模型名。
+    primary = str(model or '').strip() or get_default_model_key()
     cfg = get_fallback_chain()
     if not cfg['enabled']:
         return [primary]
