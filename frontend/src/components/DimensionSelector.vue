@@ -153,6 +153,46 @@ async function loadPreview() {
     if (seq === previewSeq) previewLoading.value = false
   }
 }
+
+// 把当前拼装结果存成本地 Markdown：预览框只有 240px 高，长提示词看不全，
+// 下载后可直接在编辑器里读全文、比对改维度前后的差异。
+function downloadPreview() {
+  if (!promptPreview.value) return
+  const dims = selected.value || {}
+  const rows = dimensionList.value
+    .filter(d => dims[d.key])
+    .map(d => {
+      const mod = d.modules.find(m => m.key === dims[d.key])
+      return `| ${d.label} | ${mod ? mod.name : dims[d.key]} |`
+    })
+  const now = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`
+  const doc = [
+    '# 提示词预览',
+    '',
+    `导出时间：${now.toLocaleString()}`,
+    '',
+    '| 维度 | 选中模块 |',
+    '|---|---|',
+    ...rows,
+    '',
+    '> 正文是拼装后的完整提示词；「待处理内容」在真正运行时替换为转录文本，分批模式下每批各带一段。',
+    '',
+    '---',
+    '',
+    promptPreview.value,
+    '',
+  ].join('\n')
+  const url = URL.createObjectURL(new Blob([doc], { type: 'text/markdown;charset=utf-8' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `prompt-preview-${stamp}.md`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 </script>
 
 <template>
@@ -228,9 +268,20 @@ async function loadPreview() {
     <template v-if="showPreview">
       <el-divider style="margin: 12px 0 8px;" />
       <div class="preview-section">
-        <div class="dim-label">
-          提示词预览
-          <span v-if="previewLoading" style="font-size: 11px; color: var(--app-text-secondary);">加载中...</span>
+        <div class="preview-head">
+          <span class="dim-label">
+            提示词预览
+            <span v-if="previewLoading" style="font-size: 11px; color: var(--app-text-secondary);">加载中...</span>
+          </span>
+          <el-button
+            v-if="promptPreview && promptPreview !== '预览加载失败'"
+            size="small"
+            text
+            type="primary"
+            :loading="previewLoading"
+            title="把拼装后的完整提示词保存为本地 Markdown"
+            @click="downloadPreview"
+          >下载 .md</el-button>
         </div>
         <pre class="prompt-preview">{{ promptPreview || '选择维度后将显示拼装后的提示词...' }}</pre>
       </div>
@@ -473,6 +524,11 @@ async function loadPreview() {
 
 .preview-section {
   margin-top: 4px;
+}
+.preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 .prompt-preview {
   font-size: 11px;

@@ -718,6 +718,16 @@ class TestOutputDiscipline:
         assert "标注时间戳" not in _get_module_template("content_type", "entertainment")
         assert "不逐句贴标签" in _get_module_template("mode", "social_science")
 
+    def test_no_latex_notation(self):
+        """2026-10-17：模型把拉康式结构写成 $D_1 = \\text{…}$，界面与 txt/docx/pdf 导出
+        都只能原样露出反斜杠。纪律层直接禁掉 LaTeX，并给普通文字写法做样例。"""
+        prompt = build_modular_prompt({"output": "chapters"}, "素材内容")
+        assert "不用 LaTeX" in prompt
+        assert "箭头、冒号、斜杠、括号或表格" in prompt
+        # 反斜杠是给模型的写法样例，不能变成 Python 转义后的制表符
+        assert "\\text{}" in prompt
+        assert "\t" not in prompt.split("【输出纪律】")[1].split("【输出形态】")[0]
+
     def test_untouched_formats_keep_their_own_rules(self):
         """未在范围内的四个形态本轮不动：时间线保留表格内 [MM:SS] 示例"""
         assert "| [MM:SS] |" in _get_module_template("output", "timeline")
