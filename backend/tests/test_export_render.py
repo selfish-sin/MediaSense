@@ -215,6 +215,52 @@ def test_html_escapes_injection(job):
     assert "&lt;script&gt;" in page
 
 
+# ---------- 数学公式 ----------
+
+def test_html_renders_inline_math_as_mathml(job):
+    """行内 $…$ → MathML（浏览器原生渲染，不依赖 JS/CDN）"""
+    page = md_render.render_html(job, "质能方程 $E=mc^2$ 成立")
+    assert "<math" in page
+    assert "$E=mc^2$" not in page
+
+
+def test_html_renders_block_math_without_invalid_nesting(job):
+    """整段 $$…$$ → 居中公式块；不能再包 <p>（<p><div> 会被浏览器提前闭合）"""
+    page = md_render.render_html(job, "$$\\frac{a}{b}$$")
+    assert 'class="math-block"' in page
+    assert "<math" in page
+    assert "<p><div" not in page
+
+
+def test_html_keeps_math_literal_when_disabled(job):
+    """PDF 的 weasyprint 路径传 math=False：公式必须保持字面，不能硬转 MathML"""
+    page = md_render.render_html(job, "$x^2$", math=False)
+    assert "<math" not in page
+    assert "$x^2$" in page
+
+
+def test_html_does_not_convert_math_in_code(job):
+    page = md_render.render_html(job, "```\n$x^2$\n```")
+    assert "<math" not in page
+    assert "$x^2$" in page
+
+
+def test_docx_downgrades_math_to_plain(job, tmp_path):
+    """Word 不支持数学排版：$\\frac{a}{b}$ 必须变成可读纯文本"""
+    docx = pytest.importorskip("docx")
+    out = tmp_path / "math.docx"
+    md_render.render_docx(job, "行内 $\\frac{a}{b}$ 结果", out)
+    text = "\n".join(p.text for p in docx.Document(str(out)).paragraphs)
+    assert "\\frac" not in text
+    assert "(a)/(b)" in text
+
+
+def test_text_downgrades_math_to_plain(job):
+    out = md_render.render_text(job, "行内 $a \\geq b$ 比较")
+    assert "\\geq" not in out
+    assert "≥" in out
+
+
 # ---------- pdf ----------
 
 def test_pdf_fpdf2_path(job, tmp_path, monkeypatch):

@@ -7,6 +7,8 @@ from PyInstaller.utils.hooks import collect_all
 datas = []
 binaries = []
 hiddenimports = ['engineio.async_drivers.asgi', 'uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.auto', 'uvicorn.lifespan.on', 'multipart']
+# 导出 HTML 的公式→MathML 走延迟 import（latex2mathml），显式声明防止打包版缺失
+hiddenimports += ['latex2mathml', 'latex2mathml.converter']
 hiddenimports += collect_submodules('uvicorn')
 hiddenimports += collect_submodules('engineio')
 hiddenimports += collect_submodules('yt_dlp')

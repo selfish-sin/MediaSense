@@ -17,6 +17,8 @@ cryptography>=43.0.0
 pillow>=10.4.0
 requests>=2.31.0
 fpdf2>=2.7.9
+# 导出 HTML 的公式转 MathML（纯 Python，无原生依赖；界面用前端 KaTeX）
+latex2mathml>=3.77.0
 # 联网检索免 Key 兜底（智谱 Web Search API 不可用/未配 Key 时使用）
 ddgs>=9.0.0
 

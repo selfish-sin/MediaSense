@@ -115,6 +115,122 @@ def _runs_text(runs: Sequence[Dict[str, Any]]) -> str:
     return "".join(r.get("text", "") for r in runs)
 
 
+# ============ 数学公式（LaTeX） ============
+# 前端界面用 KaTeX；导出 HTML 走 MathML（latex2mathml，纯 Python）：现代浏览器原生渲染，
+# 不依赖 JS/CSS/字体，离线打开也正常。
+# ★ PDF（weasyprint）/ docx / txt 不支持数学排版：统一降级成可读纯文本，
+#   绝不把 \frac{a}{b} 原样丢进成品件（见 _latex_to_plain）。
+
+# 一个正则吃两种定界符：group(block)=$$…$$，group(inline)=$…$
+_MATH_RE = re.compile(
+    r"\$\$(?P<block>.+?)\$\$"
+    r"|(?<!\\)\$(?!\$)(?P<inline>[^$\n]+?)(?<!\\)\$",
+    re.S,
+)
+
+# 纯文本降级用符号表（按命令长度倒序匹配，\geq 不会被 \ge 抢先截断）
+_PLAIN_SYMBOLS = sorted({
+    r"\times": "×", r"\cdot": "·", r"\div": "÷", r"\pm": "±", r"\mp": "∓",
+    r"\leq": "≤", r"\le": "≤", r"\geq": "≥", r"\ge": "≥",
+    r"\neq": "≠", r"\ne": "≠", r"\approx": "≈", r"\equiv": "≡",
+    r"\to": "→", r"\rightarrow": "→", r"\leftarrow": "←", r"\Rightarrow": "⇒",
+    r"\infty": "∞", r"\sum": "∑", r"\prod": "∏", r"\int": "∫",
+    r"\partial": "∂", r"\nabla": "∇", r"\sqrt": "√", r"\propto": "∝",
+    r"\in": "∈", r"\notin": "∉", r"\subset": "⊂", r"\cup": "∪", r"\cap": "∩",
+    r"\forall": "∀", r"\exists": "∃", r"\therefore": "∴", r"\because": "∵",
+    r"\alpha": "α", r"\beta": "β", r"\gamma": "γ", r"\delta": "δ",
+    r"\epsilon": "ε", r"\zeta": "ζ", r"\eta": "η", r"\theta": "θ",
+    r"\lambda": "λ", r"\mu": "μ", r"\nu": "ν", r"\xi": "ξ", r"\pi": "π",
+    r"\rho": "ρ", r"\sigma": "σ", r"\tau": "τ", r"\phi": "φ", r"\chi": "χ",
+    r"\psi": "ψ", r"\omega": "ω",
+    r"\Delta": "Δ", r"\Gamma": "Γ", r"\Theta": "Θ", r"\Lambda": "Λ",
+    r"\Sigma": "Σ", r"\Phi": "Φ", r"\Psi": "Ψ", r"\Omega": "Ω",
+}.items(), key=lambda kv: -len(kv[0]))
+
+
+def _latex_expr_to_plain(expr: str) -> str:
+    """LaTeX 片段 → 可读纯文本（只求「不出现反斜杠命令」，不求精确还原）"""
+    s = expr
+    # 分式先还原成 a/b 形式，否则 \frac 会被下面的「去命令」压成 frac
+    s = re.sub(r"\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}", r"(\1)/(\2)", s)
+    s = re.sub(r"\\sqrt\s*\{([^{}]*)\}", r"√(\1)", s)
+    s = re.sub(r"\\(?:text|mathrm|mathbf|mathit|mathcal|operatorname)\s*\{([^{}]*)\}", r"\1", s)
+    for cmd, sym in _PLAIN_SYMBOLS:
+        s = re.sub(re.escape(cmd) + r"(?![A-Za-z])", lambda _m, v=sym: v, s)
+    s = s.replace("\\left", "").replace("\\right", "")
+    s = re.sub(r"\\([,;:! ])", " ", s)
+    s = s.replace("\\\\", " ")
+    s = re.sub(r"\^\{([^{}]*)\}", r"^(\1)", s)
+    s = re.sub(r"_\{([^{}]*)\}", r"_(\1)", s)
+    s = re.sub(r"\\([A-Za-z]+)", r"\1", s)  # 未映射命令保留名字，比整段丢弃可读
+    s = s.replace("\\", "").replace("{", "").replace("}", "")
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _latex_to_plain(text: str) -> str:
+    """把 $…$ / $$…$$ 降级成纯文本（docx / PDF / TXT 用）"""
+    if not text or ("$" not in text and "\\" not in text):
+        return text
+
+    def _sub(match: "re.Match[str]") -> str:
+        block = match.group("block")
+        latex = block if block is not None else match.group("inline")
+        plain = _latex_expr_to_plain(latex or "")
+        return f" {plain} " if block is not None else plain
+
+    return _MATH_RE.sub(_sub, text)
+
+
+def _math_ml(latex: str, *, display: bool) -> Optional[str]:
+    """LaTeX → MathML；转换不可用/失败返回 None（调用方降级为原文，不静默丢失）"""
+    try:
+        from latex2mathml.converter import convert
+    except ImportError as exc:  # pragma: no cover - 依赖缺失时才走
+        logger.warning(f"latex2mathml 未安装，公式改按原文输出: {exc}")
+        return None
+    try:
+        return convert(latex.strip(), display="block" if display else "inline")
+    except Exception as exc:
+        logger.warning(f"公式转 MathML 失败，按原文输出: {latex[:60]!r} ({exc})")
+        return None
+
+
+def _text_html(text: str, *, math: bool) -> str:
+    """行内文本 → HTML：转义 + 公式换 MathML。math=False 时保持字面（PDF 路径）"""
+    if not text:
+        return ""
+    if not math or "$" not in text:
+        return html_lib.escape(text)
+    out: List[str] = []
+    pos = 0
+    for match in _MATH_RE.finditer(text):
+        out.append(html_lib.escape(text[pos:match.start()]))
+        block = match.group("block")
+        latex = block if block is not None else match.group("inline")
+        rendered = _math_ml(latex or "", display=block is not None)
+        if rendered:
+            out.append(rendered)
+        else:
+            out.append(
+                f'<code class="math-fallback">{html_lib.escape(match.group(0))}</code>'
+            )
+        pos = match.end()
+    out.append(html_lib.escape(text[pos:]))
+    return "".join(out)
+
+
+def _para_html(runs: Sequence[Dict[str, Any]], *, math: bool) -> str:
+    """段落 HTML：整段只有一个 $$…$$ 时输出居中公式块，否则按行内 run 渲染"""
+    if math:
+        raw = _runs_text(runs).strip()
+        block = re.fullmatch(r"\$\$(.+?)\$\$", raw, re.S)
+        if block:
+            rendered = _math_ml(block.group(1), display=True)
+            if rendered:
+                return f'<div class="math-block">{rendered}</div>'
+    return _runs_html(runs, math=math)
+
+
 def _parse(token_stream: Sequence[Any], i: int, stops: Tuple[str, ...]) -> Tuple[List[Dict[str, Any]], int]:
     """从 token 下标 i 开始读块，遇到 stops 里的 *_close 返回（块列表, 下一个下标）。
 
@@ -243,7 +359,7 @@ def _block_lines(block: Dict[str, Any]) -> List[str]:
     """块 → 纯文本行（表格转 `a | b`，列表保留序号/项目符号）"""
     kind = block["kind"]
     if kind in ("heading", "para"):
-        return [_runs_text(block["runs"]).replace("\n", " ")]
+        return [_latex_to_plain(_runs_text(block["runs"])).replace("\n", " ")]
     if kind == "blockquote":
         out: List[str] = []
         for sub in block["blocks"]:
@@ -254,14 +370,14 @@ def _block_lines(block: Dict[str, Any]) -> List[str]:
         out = []
         for order, item in enumerate(block["items"], start=1):
             marker = f"{order}. " if block["ordered"] else "• "
-            out.append(marker + _runs_text(_item_runs(item)).replace("\n", " "))
+            out.append(marker + _latex_to_plain(_runs_text(_item_runs(item))).replace("\n", " "))
         return out
     if kind == "table":
         out = []
         if block["header"]:
-            out.append(" | ".join(_runs_text(c) for c in block["header"]))
+            out.append(" | ".join(_latex_to_plain(_runs_text(c)) for c in block["header"]))
         for row in block["rows"]:
-            out.append(" | ".join(_runs_text(c) for c in row))
+            out.append(" | ".join(_latex_to_plain(_runs_text(c)) for c in row))
         return out
     if kind == "code":
         return block["text"].split("\n")
@@ -352,7 +468,7 @@ def doc_toc(blocks: Sequence[Dict[str, Any]]) -> List[Tuple[int, str]]:
     entries: List[Tuple[int, str]] = []
     for block in blocks:
         if block["kind"] == "heading" and TOC_MIN_LEVEL <= block["level"] <= TOC_MAX_LEVEL:
-            text = _runs_text(block["runs"]).strip()
+            text = _latex_to_plain(_runs_text(block["runs"])).strip()
             if text:
                 entries.append((block["level"], text))
     return entries if len(entries) >= TOC_MIN_HEADINGS else []
@@ -411,7 +527,7 @@ def _docx_blocks(doc, blocks: Sequence[Dict[str, Any]]) -> None:
         kind = block["kind"]
         if kind == "heading":
             level = block["level"]
-            heading_text = _runs_text(block["runs"]).strip() or "（空标题）"
+            heading_text = _latex_to_plain(_runs_text(block["runs"])).strip() or "（空标题）"
             if level <= 1:
                 doc.add_heading(heading_text, level=1)
                 continue
@@ -447,7 +563,8 @@ def _docx_runs(paragraph, runs: Sequence[Dict[str, Any]]) -> None:
     from docx.shared import Pt
 
     for run_data in runs:
-        text = run_data.get("text", "")
+        # Word 不支持数学排版：$…$ 降级为可读纯文本
+        text = _latex_to_plain(run_data.get("text", ""))
         if not text:
             continue
         run = paragraph.add_run(text)
@@ -519,13 +636,17 @@ a { color: #1a73e8; }
 .toc h2 { font-size: 1.1em; border: none; margin: 8px 0 6px; }
 .toc ul { list-style: none; padding-left: 0; }
 .toc li { font-size: 0.95em; }
-.toc .toc-l3 { padding-left: 1.6em; color: #666; }"""
+.toc .toc-l3 { padding-left: 1.6em; color: #666; }
+.math-block { margin: 1em 0; text-align: center; overflow-x: auto; }
+math { font-size: 1.05em; }
+.math-fallback { white-space: pre-wrap; }"""
 
 
-def _runs_html(runs: Sequence[Dict[str, Any]]) -> str:
+def _runs_html(runs: Sequence[Dict[str, Any]], *, math: bool = True) -> str:
     out = []
     for run in runs:
-        text = html_lib.escape(run.get("text", ""))
+        # 行内代码里的 $ 不是公式（`$PATH` 之类的命令原文）
+        text = _text_html(run.get("text", ""), math=math and not run.get("code"))
         if not text:
             continue
         if run.get("code"):
@@ -538,24 +659,29 @@ def _runs_html(runs: Sequence[Dict[str, Any]]) -> str:
     return "".join(out)
 
 
-def _blocks_html(blocks: Sequence[Dict[str, Any]]) -> str:
-    """块结构 → 正文 HTML（含真表格）"""
+def _blocks_html(blocks: Sequence[Dict[str, Any]], *, math: bool = True) -> str:
+    """块结构 → 正文 HTML（含真表格；math=False 时公式保持字面，PDF 路径用）"""
     parts: List[str] = []
     for block in blocks:
         kind = block["kind"]
         if kind == "heading":
             level = min(block["level"], 6)
-            parts.append(f"<h{level}>{_runs_html(block['runs'])}</h{level}>")
+            parts.append(f"<h{level}>{_runs_html(block['runs'], math=math)}</h{level}>")
         elif kind == "para":
-            parts.append(f"<p>{_runs_html(block['runs'])}</p>")
+            para_html = _para_html(block["runs"], math=math)
+            # 块级公式自带 <div>，再包 <p> 是非法嵌套（浏览器会提前闭合）
+            if para_html.startswith('<div class="math-block">'):
+                parts.append(para_html)
+            else:
+                parts.append(f"<p>{para_html}</p>")
         elif kind == "blockquote":
-            parts.append(f"<blockquote>{_blocks_html(block['blocks'])}</blockquote>")
+            parts.append(f"<blockquote>{_blocks_html(block['blocks'], math=math)}</blockquote>")
         elif kind == "list":
             tag = "ol" if block["ordered"] else "ul"
-            items = "".join(f"<li>{_runs_html(_item_runs(item))}</li>" for item in block["items"])
+            items = "".join(f"<li>{_runs_html(_item_runs(item), math=math)}</li>" for item in block["items"])
             parts.append(f"<{tag}>{items}</{tag}>")
         elif kind == "table":
-            parts.append(_table_html(block))
+            parts.append(_table_html(block, math=math))
         elif kind == "code":
             parts.append(f"<pre><code>{html_lib.escape(block['text'])}</code></pre>")
         elif kind == "hr":
@@ -563,7 +689,7 @@ def _blocks_html(blocks: Sequence[Dict[str, Any]]) -> str:
     return "\n".join(parts)
 
 
-def _table_html(block: Dict[str, Any]) -> str:
+def _table_html(block: Dict[str, Any], *, math: bool = True) -> str:
     header = block.get("header") or []
     rows = block.get("rows") or []
     if not header and not rows:
@@ -575,14 +701,14 @@ def _table_html(block: Dict[str, Any]) -> str:
         out.append("<thead><tr>")
         for col in range(columns):
             cell = header[col] if col < len(header) else []
-            out.append(f"<th>{_runs_html(cell)}</th>")
+            out.append(f"<th>{_runs_html(cell, math=math)}</th>")
         out.append("</tr></thead>")
     out.append("<tbody>")
     for row in rows:
         out.append("<tr>")
         for col in range(columns):
             cell = row[col] if col < len(row) else []
-            out.append(f"<td>{_runs_html(cell)}</td>")
+            out.append(f"<td>{_runs_html(cell, math=math)}</td>")
         out.append("</tr>")
     out.append("</tbody></table>")
     return "".join(out)
@@ -623,10 +749,14 @@ def _document(job: Dict[str, Any], body_html: str, toc: Sequence[Tuple[int, str]
 </html>"""
 
 
-def render_html(job: Dict[str, Any], text: str) -> str:
-    """导出 HTML：真表格 + 文档信息块 + （≥3 个二/三级标题时）目录"""
+def render_html(job: Dict[str, Any], text: str, *, math: bool = True) -> str:
+    """导出 HTML：真表格 + 文档信息块 + （≥3 个二/三级标题时）目录
+
+    math=True 时公式转 MathML（浏览器原生渲染）；
+    PDF 的 weasyprint 路径传 math=False——weasyprint 不支持 MathML，硬转会得到乱排。
+    """
     blocks = parse_blocks(text)
-    return _document(job, _blocks_html(blocks), doc_toc(blocks))
+    return _document(job, _blocks_html(blocks, math=math), doc_toc(blocks))
 
 
 # ============ PDF（weasyprint 优先 → fpdf2 兜底） ============
@@ -639,7 +769,8 @@ def render_pdf(job: Dict[str, Any], text: str, path: Path) -> None:
         logger.info(f"weasyprint 不可用（{type(exc).__name__}），PDF 走 fpdf2 渲染")
     else:
         try:
-            HTML(string=render_html(job, text)).write_pdf(str(path))
+            # weasyprint 不支持 MathML：math=False 让公式保持字面，避免输出乱排（PDF 本就不承诺数学排版）
+            HTML(string=render_html(job, text, math=False)).write_pdf(str(path))
             return
         except Exception as exc:
             logger.warning(f"weasyprint 生成失败，降级 fpdf2: {exc}")
@@ -700,7 +831,8 @@ def _pdf_runs(pdf, runs: Sequence[Dict[str, Any]], indent: float = 0.0) -> None:
     """逐 run 写一行：fpdf 不支持行内混排，加粗段切 B 字体另起一行"""
     wrote = False
     for run_data in runs:
-        text = (run_data.get("text") or "").replace("\n", " ").strip()
+        # PDF 不支持数学排版：$…$ 降级为可读纯文本
+        text = _latex_to_plain(run_data.get("text") or "").replace("\n", " ").strip()
         if not text:
             continue
         pdf.set_font("zh", "B" if run_data.get("bold") else "", 10)
@@ -801,7 +933,7 @@ def render_text(job: Dict[str, Any], text: str) -> str:
     for block in blocks:
         if block["kind"] == "heading":
             lines.append("")
-            lines.append("#" * min(block["level"], 6) + " " + _runs_text(block["runs"]).strip())
+            lines.append("#" * min(block["level"], 6) + " " + _latex_to_plain(_runs_text(block["runs"])).strip())
         else:
             lines.extend(_block_lines(block))
         lines.append("")

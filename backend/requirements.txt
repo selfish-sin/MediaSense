@@ -89,6 +89,8 @@ idna==3.18
     #   anyio
     #   httpx
     #   requests
+latex2mathml==3.81.0
+    # via -r backend/requirements.in
 lxml==6.1.1
     # via
     #   ddgs
