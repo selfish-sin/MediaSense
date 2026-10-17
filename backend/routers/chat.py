@@ -90,13 +90,22 @@ BROAD_QUERY_MAX = 120
 # 多选批量删除单次上限（防单个请求删除过量；超限提示分批）
 MAX_BATCH_DELETE = 200
 
-# 模型上下文预算：`_get_session_history(limit=30)` 只按**行数**截断，单条正文一字不截，
+# 模型上下文预算：`_get_session_history(limit=HISTORY_LIMIT_ROWS)` 只按**行数**截断，单条正文一字不截，
 # 长会话（15 轮 × 上万字符回答）会把 prompt 顶到模型窗口之外硬失败。故在行数之外再加字符预算：
 #   - 超预算 → 从**最旧整轮**开始丢（不半截丢轮，避免"有问无答"进上下文），最新一轮永远保留；
 #   - 单条超 HISTORY_MESSAGE_MAX → 打省略标记（与转录原文/结果同款 `_truncate` 标记）。
 # 环境变量可调；设 <=0 = 关闭字符预算（退回纯行数截断的旧行为）。
-HISTORY_MAX_CHARS = int(os.getenv("CHAT_HISTORY_MAX_CHARS", "24000"))
-HISTORY_MESSAGE_MAX = int(os.getenv("CHAT_HISTORY_MESSAGE_MAX", "16000"))
+#
+# 2026-10-17 按用户要求放宽（长会话总被提示"已省略较早的 N 轮"，模型看不到上文）：
+#   24k → 32k 字符、16k → 20k 单条、30 → 40 行。三个值都是**同一份 prompt 里的叠加部分**，
+#   注意总账：`HISTORY_MAX_CHARS` + `ctx_select.TRANSCRIPT_BUDGET`(48k) + `RESULT_HEAD/TAIL`(20k)
+#   ≈ 100k 字符（中文约 1 字 ≈ 0.6~1 token）。项目**不预检模型窗口**，超了由模型侧报错；
+#   调大前先确认实际模型（多为第三方中转）的窗口够，嫌多就把 CHAT_HISTORY_MAX_CHARS 设回小值。
+HISTORY_MAX_CHARS = int(os.getenv("CHAT_HISTORY_MAX_CHARS", "32000"))
+HISTORY_MESSAGE_MAX = int(os.getenv("CHAT_HISTORY_MESSAGE_MAX", "20000"))
+# 行数上限只兜"短消息多轮"场景（每条几十字时字符预算用不完）；主约束始终是上面的字符预算。
+# 两处默认值必须一致，否则 _history_for_prompt 会用它自己的值去调 _get_session_history。
+HISTORY_LIMIT_ROWS = int(os.getenv("CHAT_HISTORY_LIMIT_ROWS", "40"))
 
 
 class ChatMessage(BaseModel):
@@ -209,7 +218,7 @@ def _activate_variant(job_id, session_id, group, msg_id):
         conn.close()
 
 
-def _get_session_history(job_id, session_id, limit=30, before_id=None):
+def _get_session_history(job_id, session_id, limit=HISTORY_LIMIT_ROWS, before_id=None):
     """模型上下文用：排除非激活变体（后续提问只引用生效版本），并按「轮」归位排序。
 
     排序不是纯 id：中间轮重新生成时新变体行 append 在会话末尾，纯 id 排序会让它在
@@ -314,7 +323,7 @@ def _trim_history_by_budget(rows, max_chars=None, message_max=None):
     return [m for u in kept_units for m in u], meta
 
 
-def _history_for_prompt(job_id, session_id, limit=30, before_id=None):
+def _history_for_prompt(job_id, session_id, limit=HISTORY_LIMIT_ROWS, before_id=None):
     """模型上下文用历史（按轮 + 字符预算裁剪）：返回 `(messages, meta)`。
 
     `_get_session_history` 的契约（签名/返回值/排序）保持不变——现有测试与调用方
