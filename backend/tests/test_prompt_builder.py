@@ -522,7 +522,10 @@ class TestPromptTextRestored:
       【输出纪律】公共块（builder 注入，不占维度）；③summary/bullets/chapters/
       process_ledger/viewpoints/dialogue 删去与公共块重复的句子，chapters 去掉写死字数
       （300-600/200-400），盘点表栏目名与观点梳理统一为「凭什么这么说」；
-      ④mode=reality 不再自留一套定位/纠错说法，改为引用公共块。
+      ④mode=reality 不再自留一套定位/纠错说法，改为引用公共块；
+      ⑤时间戳收敛：只放章节/环节标题与原文复述引用处，正文要点/评价/结论不逐条加
+      （同步调整 chapters 整体评价、depth=deep、content_type=entertainment、
+      mode=social_science 置信度标注四处旧要求）。
       信息结构未变：qa/timeline/comparison/freeform 四个无配方引用的形态本轮不动。"""
 
     def test_all_baseline_modules_present(self):
@@ -703,6 +706,17 @@ class TestOutputDiscipline:
         """盘点表与观点梳理的同一栏目用同一个词"""
         for key in ("process_ledger", "viewpoints"):
             assert "**凭什么这么说**" in _get_module_template("output", key), key
+
+    def test_timestamps_confined_to_headings_and_verbatim_quote(self):
+        """2026-10-17 用户要求：时间戳别到处撒，只放在章节/环节标题与原文复述引用处"""
+        prompt = build_modular_prompt({"output": "chapters", "depth": "deep"}, "素材内容")
+        assert "时间戳只用于回看定位" in prompt
+        assert "只在引用原话处标注时间戳" in prompt
+        tpl = _get_module_template("output", "chapters")
+        assert "落到具体章节；" in tpl
+        assert "落到具体章节或时间戳" not in tpl
+        assert "标注时间戳" not in _get_module_template("content_type", "entertainment")
+        assert "不逐句贴标签" in _get_module_template("mode", "social_science")
 
     def test_untouched_formats_keep_their_own_rules(self):
         """未在范围内的四个形态本轮不动：时间线保留表格内 [MM:SS] 示例"""
