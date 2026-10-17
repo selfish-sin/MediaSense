@@ -421,6 +421,17 @@ def detect_silences(audio_path: str, total_duration: Optional[float]) -> List[Tu
         return []
 
 
+def _is_chunk_file(name: str, chunk_tag: str) -> bool:
+    """是否为该音频的分片文件名：``{chunk_tag}{纯数字}.mp3``。
+
+    逐字面比较，**不经 glob/fnmatch**（媒体名含 ``[ ] * ?`` 时会被当模式串），
+    也不只按前缀判定（``{prefix}_cloud_`` 是 ``{prefix}_cloud_notes.mp3`` 的前缀）。
+    """
+    if not name.startswith(chunk_tag) or not name.endswith('.mp3'):
+        return False
+    return name[len(chunk_tag):-len('.mp3')].isdigit()
+
+
 def export_chunks(
     audio_path: str,
     cuts: List[float],
@@ -451,9 +462,11 @@ def export_chunks(
     #   却因 `glob(f'{prefix}_cloud_*.mp3')` 命中 0 个 → 判成"分片为空"，
     #   整条云端链路降级本地 FireRed，并且残留分片永远清不掉。
     chunk_tag = f'{prefix}_cloud_'
-    # 清残留：同名音频重复转录时，上次残留分片会被混入
+    # 清残留：同名音频重复转录时，上次残留分片会被混入。
+    # 判定走 _is_chunk_name（尾部必须纯数字），不能只 startswith——同目录若有
+    # 标题恰为「{prefix}_cloud」的媒体，它的分片名也以上述前缀开头，会被误删。
     for old in out_dir.iterdir():
-        if old.is_file() and old.suffix == '.mp3' and old.name.startswith(chunk_tag):
+        if old.is_file() and _is_chunk_file(old.name, chunk_tag):
             old.unlink(missing_ok=True)
 
     # 第 i 片区间 [starts[i], starts[i+1])；尾片开区间到实际 EOF

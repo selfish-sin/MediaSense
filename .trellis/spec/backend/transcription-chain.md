@@ -540,6 +540,23 @@ job_dir——而 job_dir 是可经 `/api/download/file` 对外服务的目录。
       **判据边界**：拿不到完整字幕仍走 `subtitle_incomplete` 转转录（宁缺勿错），不因加长重试
       而放宽覆盖校验。
 
+### 7.5 媒体名派生的模式串：glob/fnmatch 一律禁止（2026-10-17 修复）
+
+真机事故：`cloud_asr.export_chunks` 用 `glob(f'{prefix}_cloud_*.mp3')` 反查分片，
+视频标题「`[拉康研讨班3]第一期13-15节：超越心理学`」里的 `[ ]` 被 glob 当**字符集**，
+138 片全部导出成功却命中 0 个 → 抛「分片导出失败」→ 整条云端链路降级本地 FireRed，
+且残片永远清不掉（清理用同一个 glob）。日志只留一句 WARNING，极易误判成 ffmpeg 故障。
+
+- **规矩**：文件系统反查只允许两种姿势——①直接用**写盘时已掌握的显式路径**
+  （`planned_paths`）；②`iterdir()` + 字面量比较（`name.startswith(tag)` 且尾部
+  `.isdigit()`，不能只 `startswith`，否则 `{prefix}_cloud_notes.mp3` 这类同前缀文件被误删）。
+- **同类已合规点**：`transcriber` 分片检查点清理（§3.3 已改 iterdir 前缀过滤）、
+  `naming.safe_basename`/`derived_sibling`（禁 `str.replace('.txt')`）、
+  `job_repo` 的 LIKE 通配符转义。审计结论（2026-10-17）：生产代码已无 f-string/变量
+  进 `glob`/`rglob`/`fnmatch`，也无动态拼 `re` 模式。
+- **结构防回归**：`tests/test_no_dynamic_glob.py` 用 AST 扫描后端生产代码，
+  `glob/rglob` 首参必须是字面量——新增按名字找文件的代码会被这条用例直接拦下。
+
 ## 8. ASR 配置管理 API（模型管理页「ASR 模型」域，2026-09-15）
 
 只读 `routers/asr.py`，写操作 `routers/asr_admin.py`（同挂 `/api/asr` 前缀，对外路径连续）：

@@ -444,6 +444,14 @@ class TestExportChunksReal:
             assert Path(c).exists() and Path(c).stat().st_size > 0
         assert durations is not None and len(durations) == 2
 
+    def test_lookalike_chunk_names_not_deleted(self, sine_wav, tmp_path):
+        """残留清理只认 `{prefix}_cloud_{数字}.mp3`，不能只按前缀误删别的文件。"""
+        decoy = tmp_path / 'sine_cloud_notes.mp3'
+        decoy.write_bytes(b'decoy')
+        chunks, _ = cloud_asr.export_chunks(sine_wav, [1.5, 3.0])
+        assert len(chunks) == 2
+        assert decoy.exists(), '只按前缀匹配会误删同前缀的无关文件'
+
     def test_stale_chunks_cleaned_before_export(self, sine_wav, tmp_path):
         # 上次转录残留的高编号分片（本次不会重写）不混入新导出结果
         stale = tmp_path / 'sine_cloud_009.mp3'
