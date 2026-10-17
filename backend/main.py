@@ -103,7 +103,10 @@ def apply_proxy_bypass_hosts() -> None:
     merged = merge_no_proxy(os.environ.get('NO_PROXY', ''), hosts)
     os.environ['NO_PROXY'] = merged
     os.environ['no_proxy'] = merged
-    logger.info(f"代理绕过域名已合并进 NO_PROXY: {','.join(hosts)}")
+    # ★ 用 GBK 控制台安全的符号（★ 在 cp936 内，避免 emoji 触发 UnicodeEncodeError）
+    logger.info(
+        f"★ 代理绕过：{len(hosts)} 个域名已合并进 NO_PROXY（这些域名将直连，不走系统代理）→ {', '.join(hosts)}"
+    )
 
 
 apply_proxy_bypass_hosts()
