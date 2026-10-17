@@ -177,7 +177,10 @@ class TestRecipes:
         assert "只描述·不评述" not in prompt  # 模块名不进正文，只进模板正文
         assert "为什么这么说" in prompt
         assert "过程盘点" in prompt
-        assert "整体评价" not in prompt
+        # 2026-10-17（第六批）：公共块的裁决句会提到「整体评价」四个字（告诉模型有的形态带
+        # 评价栏目、禁评立场下整节不写），所以不能再拿这四个字当「评价段是否混进来」的探针，
+        # 改为断言 chapters 评价段自己的骨架措辞没被拼进来
+        assert "评价的是内容实质，不是章节结构或讲述形式" not in prompt
 
     def test_insight_digest_recipe(self):
         """观点提炼预设：欣赏型人设 + 肯定为主规则 + 观点梳理结构；不挂任何批判型模块"""
@@ -227,7 +230,9 @@ class TestRecipes:
         assert "以认可为主" in prompt
         assert "值得取的地方" in prompt
         assert "用时留意" in prompt
-        assert "整体评价" not in prompt
+        # 同上（第六批）：「整体评价」四字已被公共块的裁决句征用，改用 chapters 评价段
+        # 的骨架措辞做探针，验证 review 型段落没被拼进这套正面为主的配方
+        assert "评价的是内容实质，不是章节结构或讲述形式" not in prompt
         # 批判型模块的措辞不得混入
         assert "逻辑谬误" not in prompt
         assert "指出内容的亮点和不足" not in prompt
@@ -540,7 +545,16 @@ class TestPromptTextRestored:
       「取舍」（结构完整优先于字数）；③chapters 加章节标题实指要求；
       ④role 的 academic/tcm/analyst/appreciator 只留身份与姿态，重复纪律归 mode/rules；
       rules=descriptive / affirmative 的存疑写法改为引用公共块。
-      仍未动：qa/timeline/comparison/freeform 四个形态。"""
+      仍未动：qa/timeline/comparison/freeform 四个形态。
+    - 第六批（2026-10-17，用户「按推荐全做」，复查发现的三处空洞 + 排版小事）：
+      ①公共块「取舍」补裁决半句——禁评的分析立场/角色（`rules=descriptive`、`role=recorder`）
+      优先于形态骨架，形态自带的评价类栏目（如 chapters 的「整体评价」）整节不写；
+      ②记号条补两句——纯文本导出（txt/docx/pdf）会把公式降级成可读文本，同一层关系不能只靠
+      公式表达、正文也要能说清；金额照常写不转义；③mode=reality 第 8 条由「除原文复述外不另设
+      每章固定栏目」改为「输出形态要求的每章栏目照写，此外不另设」——它引用的 chapters 骨架本来就
+      写死了原文复述/本章要点/核心观点，原文措辞会让 reality 在唯一用它的配方里被架空；
+      ④排版：`summary` 模板末行原本把三引号、逗号、右花括号挤在一行，已拆成两行；
+      拼装函数注释编号重复的两个 8 改为 8/9。"""
 
     def test_all_baseline_modules_present(self):
         """曾误删的档位必须都在（角色 / 内容类型 / 输出 / 认知模式）
@@ -1028,3 +1042,34 @@ class TestSectionTitleMatchesDimensionLabel:
                 if title and label not in title:
                     offenders.append(f"{key}/{m['key']}：正文标题【{title}】未含维度名「{label}」")
         assert not offenders, "章节标题与维度展示名不一致：\n" + "\n".join(offenders)
+
+
+class TestCrossDimensionArbitration:
+    """2026-10-17（第六批）：补三处「裁决表里有、模型读不到」的空洞。
+
+    提示词是多段正文拼起来的，冲突裁决必须落在模型能读到的地方（【输出纪律】公共块）；
+    只写进 docs/prompt-architecture.md 的裁决表等于没裁决——模型看不到项目文档。
+    """
+
+    def test_no_evaluation_stance_overrides_form_evaluation_section(self):
+        """禁评的立场/角色优先于形态骨架：评价类栏目整节不写，也不换个说法补回来"""
+        prompt = build_modular_prompt({"output": "chapters"}, "素材内容")
+        assert "栏目与所选分析立场或角色冲突时以立场优先" in prompt
+        assert "「整体评价」）整节不写，不换个说法补回来" in prompt
+        # 形态骨架本身保留顺从面陈述不变：chapters 仍有整体评价，由上面的裁决去关掉它
+        assert "整体评价" in _get_module_template("output", "chapters")
+
+    def test_reality_no_longer_hollows_out_chapters_skeleton(self):
+        """reality 第 8 条原本把 chapters 写死的「本章要点/核心观点」判成自设栏目，
+        而 reality 只在 reality_briefing 一个配方里被引用 → 纪律在唯一场景里自我架空"""
+        tpl = _get_module_template("mode", "reality")
+        assert "输出形态明确要求的每章栏目" in tpl
+        assert "除输出形态明确要求的「原文复述」外" not in tpl
+        assert "此外不另设每章固定栏目、不分配额" in tpl
+
+    def test_formulas_must_survive_plain_text_export(self):
+        """纯文本导出会把公式降级：提示词要求正文也能把同一层关系说清，且金额不必转义"""
+        prompt = build_modular_prompt({"output": "chapters"}, "素材内容")
+        assert "导出为纯文本（txt/docx/pdf）时公式会降级成可读文本" in prompt
+        assert "正文也要能把这层关系用话说清" in prompt
+        assert "金额照常写（如 $5），不必转义" in prompt
