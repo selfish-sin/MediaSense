@@ -732,11 +732,13 @@ class TestOutputDiscipline:
         assert "标注时间戳" not in _get_module_template("content_type", "entertainment")
         assert "不逐句贴标签" in _get_module_template("mode", "social_science")
 
-    def test_no_latex_notation(self):
-        """2026-10-17：模型把拉康式结构写成 $D_1 = \\text{…}$，界面与 txt/docx/pdf 导出
-        都只能原样露出反斜杠。纪律层直接禁掉 LaTeX，并给普通文字写法做样例。"""
+    def test_math_only_inside_dollar_delimiters(self):
+        """2026-10-17（第四批，用户授权）：界面接 KaTeX、HTML 导出转 MathML 后，
+        公式放开为 `$…$` 行内 / `$$…$$` 块；但 LaTeX 仍不能当结构记号用
+        （历史事故：把拉康式结构写成 $D_1 = \\text{…}$，txt/docx/pdf 只能露出反斜杠）。"""
         prompt = build_modular_prompt({"output": "chapters"}, "素材内容")
-        assert "不用 LaTeX" in prompt
+        assert "数学表达式用 `$…$` 写行内" in prompt
+        assert "`$$…$$` 独占一段成块" in prompt
         assert "箭头、冒号、斜杠、括号或表格" in prompt
         # 反斜杠是给模型的写法样例，不能变成 Python 转义后的制表符
         assert "\\text{}" in prompt
