@@ -78,11 +78,10 @@ watch([inputType, inputUrl, inputText, batchUrls], () => saveInputState(), { dee
 
 // 模型是否被用户手动改过（决定是否用「默认模型」填充）
 const modelTouched = ref(false)
-// ★ 2026-10-17：只有空串算「没选过」。原先把 glm-4.5-air / deepseek-v4-flash 也当旧默认，
+// ★ 2026-10-17：只有空值算「没选过」。原先把 glm-4.5-air / deepseek-v4-flash 也当旧默认，
 //   但这两个 key 已从模型库删除，按字数自动切换到它们会让工作台提交一个不存在的模型。
-const LEGACY_MODEL_KEYS = new Set([''])
 function isLegacyModelSelection(key) {
-  return LEGACY_MODEL_KEYS.has(key)
+  return !key
 }
 
 // ── 转录引擎提示文案（engineHint/speakerDiarizationDesc/transcribeLanguageHint）
