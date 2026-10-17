@@ -157,9 +157,10 @@ class TestRecipes:
             assert kw in tpl
 
     def test_process_ledger_output_has_no_evaluation_slot(self):
-        """过程盘点结构：留「依据与为什么这么说」的位置，且不设评价栏"""
+        """过程盘点结构：留「凭什么这么说」的位置（2026-10-17 与观点梳理统一措辞），
+        且不设评价栏"""
         tpl = _get_module_template("output", "process_ledger")
-        assert "依据与为什么这么说" in tpl
+        assert "凭什么这么说" in tpl
         assert "不设评价" in tpl
         # 只拦「作为输出栏位的评价标题」；禁令声明句里点名这些词是必要的
         for banned in ("## 整体评价", "## 优点", "## 不足", "## 改进建议"):
@@ -515,7 +516,14 @@ class TestPromptTextRestored:
       【分析原则】→【分析立场】、【内容理解】→【内容类型】、【深度要求】→【深度】、
       【社科深度特化·认知框架】等三处→【…·认知模式】、【转录纠错纪律】→【口误与转写纠错】
       （【输出形态】2026-10-11 已对齐）；正文里交叉引用的「认知框架」一并改「认知模式」，
-      各档位正文内容一字未动。新增 TestSectionTitleMatchesDimensionLabel 锁住这条约束。"""
+      各档位正文内容一字未动。新增 TestSectionTitleMatchesDimensionLabel 锁住这条约束。
+    - 第四批（2026-10-17，用户授权「口误纠错简写、集中到一处；输出格式统一」）：
+      ①speech_fix 压到三条、去掉手工断行；②跨形态的定位符/引述/层级/篇幅约定抽成
+      【输出纪律】公共块（builder 注入，不占维度）；③summary/bullets/chapters/
+      process_ledger/viewpoints/dialogue 删去与公共块重复的句子，chapters 去掉写死字数
+      （300-600/200-400），盘点表栏目名与观点梳理统一为「凭什么这么说」；
+      ④mode=reality 不再自留一套定位/纠错说法，改为引用公共块。
+      信息结构未变：qa/timeline/comparison/freeform 四个无配方引用的形态本轮不动。"""
 
     def test_all_baseline_modules_present(self):
         """曾误删的 13 个档位必须都在（角色 2 / 内容类型 6 / 输出 3 / 语气 2）
@@ -639,6 +647,68 @@ class TestSpeechFix:
         m = PROMPT_DIMENSIONS["speech_fix"]["modules"][0]
         assert m["key"] == "balanced"
         assert m["name"] == "按学科与上下文纠错"
+
+    def test_template_is_compact_without_manual_wraps(self):
+        """2026-10-17 用户要求简写：三条以内、不留手工断行（断行会让模型读到碎句）"""
+        sf = _get_module_template("speech_fix", "balanced")
+        bullets = [ln for ln in sf.splitlines() if ln.startswith("- ")]
+        assert len(bullets) == 3
+        assert not any(ln.startswith((" ", "\u3000")) for ln in sf.splitlines())
+        assert len(sf) < 260, len(sf)
+
+
+class TestOutputDiscipline:
+    """2026-10-17 用户授权：输出形态统一。
+
+    跨形态的定位符/引述/层级/篇幅约定收进【输出纪律】一处，各形态只留自己的骨架；
+    只在配方里实际使用的七个形态（summary/chapters/bullets/process_ledger/
+    viewpoints/steps/dialogue）在范围内，qa/timeline/comparison/freeform 不动。
+    """
+
+    SHARED = ("summary", "chapters", "bullets", "process_ledger",
+              "viewpoints", "steps", "dialogue")
+
+    def test_common_block_sits_between_depth_and_output(self):
+        prompt = build_modular_prompt({"output": "chapters"}, "素材内容")
+        assert "【输出纪律】" in prompt
+        assert prompt.index("【深度】") < prompt.index("【输出纪律】")
+        assert prompt.index("【输出纪律】") < prompt.index("【输出形态】")
+
+    def test_every_shared_format_injects_it_exactly_once(self):
+        for key in self.SHARED:
+            prompt = build_modular_prompt({"output": key}, "素材内容")
+            assert prompt.count("【输出纪律】") == 1, key
+
+    def test_common_block_yields_to_mode_tag_schemes(self):
+        """与 mode/rules 自带标签体系冲突时以模式为准（reality 归属分层、tcm 引文分级）"""
+        block = _get_module_template("output", "chapters")  # 触发一次模板读取，确认形态不含重复纪律
+        assert "标注让位" not in block
+        prompt = build_modular_prompt({"mode": "reality", "output": "chapters"}, "素材内容")
+        assert "标注让位" in prompt
+        assert "定位符与引述按【输出纪律】执行" in prompt
+
+    def test_chapters_no_longer_hardcodes_word_counts(self):
+        """篇幅归「字数」「深度」维度，形态模板不写死字数（与 depth 2026-10-11 同类修复）"""
+        tpl = _get_module_template("output", "chapters")
+        for banned in ("300-600", "200-400"):
+            assert banned not in tpl, banned
+        assert "整体综述" in tpl and "整体评价" in tpl
+
+    def test_formats_no_longer_repeat_timestamp_instruction(self):
+        """定位符只在公共块写一次，骨架不再各写一版"""
+        for key in ("summary", "bullets", "viewpoints", "dialogue", "steps"):
+            assert "[MM:SS]" not in _get_module_template("output", key), key
+
+    def test_column_wording_unified_across_formats(self):
+        """盘点表与观点梳理的同一栏目用同一个词"""
+        for key in ("process_ledger", "viewpoints"):
+            assert "**凭什么这么说**" in _get_module_template("output", key), key
+
+    def test_untouched_formats_keep_their_own_rules(self):
+        """未在范围内的四个形态本轮不动：时间线保留表格内 [MM:SS] 示例"""
+        assert "| [MM:SS] |" in _get_module_template("output", "timeline")
+        assert "提出 6-10 个问题" in _get_module_template("output", "qa")
+        assert "如果视频内容不适合表格对比" in _get_module_template("output", "comparison")
 
 
 # ============ 现实研判（2026-10-11 新增：认知模式 + 角色 + 配方） ============
