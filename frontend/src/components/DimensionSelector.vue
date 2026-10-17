@@ -1,8 +1,8 @@
 <script setup>
 /**
- * 模块化提示词 9 维度选择器
+ * 模块化提示词 8 维度选择器
  * 用法：v-model="dimensions" 双向绑定 { role, content_type, mode, rules, depth, output,
- *                                tone, word_count, speech_fix }
+ *                                word_count, speech_fix }
  *
  * 特性：
  * 1. 高对比度按钮样式（深色背景白字）

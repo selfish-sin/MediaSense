@@ -10,9 +10,12 @@ from typing import Optional
 from services.prompt_builder import (
     PROMPT_DIMENSIONS,
     RECIPES,
+    DISCIPLINE_DIM_KEY,
+    DISCIPLINE_MOD_KEY,
     get_default_dimensions,
     get_dimensions_with_overrides,
     build_modular_prompt,
+    output_discipline_default,
 )
 from db.prompt_override_repo import (
     list_overrides, get_override, upsert_override, delete_override, reset_all_overrides,
@@ -64,6 +67,44 @@ async def get_prompt_preview(data: dict):
         "dimensions": dimensions,
         "prompt": prompt.strip(),
     }
+
+
+# ============ 公共输出纪律（跨形态单点，独立管理入口） ============
+# 不走 /overrides/{dim}/{mod} 通用接口：那套接口按 PROMPT_DIMENSIONS 校验维度，
+# 而公共块不是维度（没有可选项、不进选择器），单独四个端点语义更清楚。
+
+class OutputDisciplineBody(BaseModel):
+    custom_text: str
+
+
+@router.get("/output-discipline")
+async def api_get_output_discipline():
+    """默认文本 + 当前覆盖状态（模板中心「公共输出纪律」标签页用）"""
+    ov = get_override(DISCIPLINE_DIM_KEY, DISCIPLINE_MOD_KEY)
+    return {
+        "default_text": output_discipline_default(),
+        "custom_text": (ov["custom_text"] if ov else None),
+        "is_customized": ov is not None,
+        "updated_at": (ov["updated_at"] if ov else None),
+    }
+
+
+@router.put("/output-discipline")
+async def api_put_output_discipline(body: OutputDisciplineBody):
+    """保存公共输出纪律覆盖（空文本拒绝：恢复默认请用 DELETE）"""
+    if not body.custom_text.strip():
+        raise HTTPException(status_code=400, detail="custom_text 不能为空（如需恢复默认请用 DELETE）")
+    result = upsert_override(DISCIPLINE_DIM_KEY, DISCIPLINE_MOD_KEY, body.custom_text)
+    return {"success": True, "override": result}
+
+
+@router.delete("/output-discipline")
+async def api_delete_output_discipline(request: Request):
+    """删除公共输出纪律覆盖，恢复代码默认（破坏性：仅本机可发起）"""
+    from routers.jobs import require_local_client
+    require_local_client(request, what='恢复公共输出纪律默认')
+    deleted = delete_override(DISCIPLINE_DIM_KEY, DISCIPLINE_MOD_KEY)
+    return {"success": deleted, "message": "已恢复默认" if deleted else "无覆盖记录"}
 
 
 @router.get("/deep-config")

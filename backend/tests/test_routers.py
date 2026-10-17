@@ -938,13 +938,14 @@ class TestSummaryRouter:
         resp = client.get("/api/summary/dimensions")
         assert resp.status_code == 200
         dims = resp.json()["dimensions"]
-        # 2026-10-11：删「输出语言」后 9 维，返回顺序 = DIMENSION_ORDER（展示顺序）
-        assert len(dims) == 9
+        # 2026-10-11 删「输出语言」→ 9 维；2026-10-17 删「语气」→ 8 维
+        assert len(dims) == 8
         assert list(dims) == [
             "role", "content_type", "mode", "rules",
-            "depth", "output", "tone", "word_count", "speech_fix",
+            "depth", "output", "word_count", "speech_fix",
         ]
         assert "language" not in dims
+        assert "tone" not in dims
         # 改名生效（维度 key 不变，历史数据仍兼容）
         assert dims["rules"]["label"] == "分析立场"
         assert dims["output"]["label"] == "输出形态"
@@ -961,6 +962,31 @@ class TestSummaryRouter:
     def test_get_defaults(self, client):
         resp = client.get("/api/summary/defaults")
         assert resp.status_code == 200
+
+
+class TestOutputDisciplineRouter:
+    """2026-10-17：公共输出纪律独立管理入口（保留 key 不入维度表）"""
+
+    @patch("routers.summary.get_override", return_value=None)
+    def test_get_returns_default_when_not_customized(self, mock_get, client):
+        resp = client.get("/api/summary/output-discipline")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["is_customized"] is False
+        assert data["custom_text"] is None
+        assert data["default_text"].startswith("【输出纪律】")
+
+    @patch("routers.summary.upsert_override", return_value={"custom_text": "自定义"})
+    def test_put_saves_custom_text(self, mock_upsert, client):
+        resp = client.put("/api/summary/output-discipline", json={"custom_text": "自定义"})
+        assert resp.status_code == 200
+        assert resp.json()["success"] is True
+        dim_key, mod_key, text = mock_upsert.call_args[0][:3]
+        assert (dim_key, mod_key, text) == ("__global__", "output_discipline", "自定义")
+
+    def test_put_rejects_empty_text(self, client):
+        resp = client.put("/api/summary/output-discipline", json={"custom_text": "   "})
+        assert resp.status_code == 400
 
 
 # ── Download ──
@@ -1967,6 +1993,7 @@ class TestDestructiveEndpointsRequireLocalhost:
         ("/api/templates/7", "delete", None),
         ("/api/summary/overrides", "delete", None),
         ("/api/summary/overrides/dim/mod", "delete", None),
+        ("/api/summary/output-discipline", "delete", None),
         # —— 追问记录删除（独立复核补：同为不可逆的用户数据销毁，此前既没纳入
         #    也没写进排除清单，属于「贯彻到底」原则下的无声遗漏）——
         ("/api/jobs/abc/chat/sessions/s1", "delete", None),

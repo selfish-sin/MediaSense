@@ -6,16 +6,19 @@ from unittest.mock import patch, MagicMock
 
 from services.prompt_builder import (
     PROMPT_DIMENSIONS, RECIPES, DIMENSION_ORDER,
+    DISCIPLINE_DIM_KEY, DISCIPLINE_MOD_KEY,
     get_default_dimensions, _load_module_overrides, _get_module_template,
-    get_dimensions_with_overrides, _get_tone_desc, _get_word_count_desc,
+    get_dimensions_with_overrides, _get_word_count_desc,
     build_modular_prompt, dimensions_to_legacy_summary_type,
+    output_discipline_default,
 )
 
 
 class TestDimensions:
-    def test_has_9_dims(self):
-        """2026-10-11：删「输出语言」维度后 10 → 9（语言固定简体中文，纪律硬编码进 prompt）"""
-        assert len(PROMPT_DIMENSIONS) == 9
+    def test_has_8_dims(self):
+        """2026-10-11 删「输出语言」10 → 9；2026-10-17 删「语气」9 → 8
+        （语言固定简体中文；表达风格由 role 承担）"""
+        assert len(PROMPT_DIMENSIONS) == 8
 
     def test_dimension_order_is_declared_order(self):
         """展示顺序 = DIMENSION_ORDER（前端 DIMENSION_KEYS 与之对齐）；
@@ -23,7 +26,7 @@ class TestDimensions:
         assert list(PROMPT_DIMENSIONS) == DIMENSION_ORDER
         assert DIMENSION_ORDER == [
             "role", "content_type", "mode", "rules",
-            "depth", "output", "tone", "word_count", "speech_fix",
+            "depth", "output", "word_count", "speech_fix",
         ]
 
     def test_language_dimension_removed(self):
@@ -52,7 +55,7 @@ class TestDimensions:
 
     def test_get_default_dimensions(self):
         defaults = get_default_dimensions()
-        assert len(defaults) == 9
+        assert len(defaults) == 8
         for dim_key, dim_cfg in PROMPT_DIMENSIONS.items():
             assert defaults[dim_key] == dim_cfg["default"]
 
@@ -63,10 +66,10 @@ class TestDimensions:
         assert d["rules"] == "standard"
         assert d["output"] == "summary"
         assert d["depth"] == "standard"
-        assert d["tone"] == "学术严谨"
         assert d["word_count"] == "3000"
         assert d["speech_fix"] == "balanced"
         assert "language" not in d
+        assert "tone" not in d
 
 
 class TestRecipes:
@@ -110,7 +113,7 @@ class TestRecipes:
             assert "key" in r
             assert "name" in r
             assert "dimensions" in r
-            assert len(r["dimensions"]) == 9
+            assert len(r["dimensions"]) == 8
 
     def test_recipe_dimensions_valid(self):
         for r in RECIPES:
@@ -138,7 +141,6 @@ class TestRecipes:
         # 不注入认知模式（mode）与类型预设（content_type）空模板，避免引入额外判断口径
         assert r["dimensions"]["mode"] == "general"
         assert r["dimensions"]["content_type"] == "general"
-        assert r["dimensions"]["tone"] == "新闻客观"
 
     def test_descriptive_rule_allows_reasons_bans_judgement(self):
         """用户要求（2026-10-10）：可以分析并说明「为什么会这么说」，但不评述
@@ -325,7 +327,7 @@ class TestGetDimensionsWithOverrides:
     def test_returns_all_dims(self):
         with patch("services.prompt_builder._load_override_rows", return_value=[]):
             result = get_dimensions_with_overrides()
-            assert len(result) == 9
+            assert len(result) == 8
             assert list(result) == DIMENSION_ORDER
 
     def test_marks_customized(self):
@@ -371,12 +373,12 @@ class TestGetDimensionsWithOverrides:
         assert not any(m.get("is_custom") for m in result["role"]["modules"])
 
 
-class TestToneAndWordCount:
-    def test_get_tone_desc_known(self):
-        assert "学术严谨" in _get_tone_desc("学术严谨")
+class TestWordCount:
+    """语气维度已于 2026-10-17 删除（表达风格归 role），这里只测字数"""
 
-    def test_get_tone_desc_unknown(self):
-        assert "科幻风" in _get_tone_desc("科幻风")
+    def test_word_count_not_a_dimension(self):
+        assert "tone" not in PROMPT_DIMENSIONS
+        assert not any("tone" in r["dimensions"] for r in RECIPES)
 
     def test_get_word_count_desc_known(self):
         desc = _get_word_count_desc("3000")
@@ -484,11 +486,12 @@ class TestDimensionsToLegacy:
 
 class TestOutputLanguageFixed:
     def test_default_prompt_contains_chinese_discipline(self):
-        """默认拼装必带简体中文纪律，位置在语气之后（与删除维度前逐字节一致）"""
+        """默认拼装必带简体中文纪律，位置在字数之后（语气维度 2026-10-17 已删除）"""
         prompt = build_modular_prompt({}, "素材内容")
         assert "输出语言：" in prompt
         assert "简体中文" in prompt
-        assert prompt.index("输出语言：") > prompt.index("语气：")
+        assert prompt.index("输出语言：") > prompt.index("篇幅约")
+        assert "语气：" not in prompt
 
     def test_language_key_from_history_is_ignored(self):
         """历史任务的 language 键被忽略：改不成英语，仍固定简体中文"""
@@ -540,19 +543,19 @@ class TestPromptTextRestored:
       仍未动：qa/timeline/comparison/freeform 四个形态。"""
 
     def test_all_baseline_modules_present(self):
-        """曾误删的 13 个档位必须都在（角色 2 / 内容类型 6 / 输出 3 / 语气 2）
-        用子集断言：新增档位不影响本锁，但删档位会立刻报红"""
+        """曾误删的档位必须都在（角色 / 内容类型 / 输出 / 认知模式）
+        用子集断言：新增档位不影响本锁，但删档位会立刻报红。
+        语气维度 2026-10-17 已删除，不再列入。"""
         expected = {
             "role": {"general", "appreciator", "recorder", "academic",
-                     "tech", "journalist", "creative", "tcm"},
+                     "tech", "journalist", "creative", "tcm", "analyst"},
             "content_type": {"general", "tutorial", "news", "interview", "lecture",
                              "entertainment", "academic_study", "argument",
                              "event", "storytelling"},
             "output": {"summary", "bullets", "qa", "timeline", "chapters",
                        "process_ledger", "viewpoints", "comparison", "dialogue",
                        "steps", "freeform"},
-            "tone": {"学术严谨", "通俗科普", "口语化", "新闻客观", "正式商务"},
-            "mode": {"general", "social_science", "tcm"},
+            "mode": {"general", "social_science", "tcm", "reality"},
         }
         for dim_key, keys in expected.items():
             actual = {m["key"] for m in PROMPT_DIMENSIONS[dim_key]["modules"]}
@@ -954,6 +957,39 @@ class TestCrossDimensionTuning:
         assert not any(r["dimensions"].get("output") == "qa" for r in RECIPES)
         # bullets 仍被 quick_watch 使用
         assert any(r["dimensions"].get("output") == "bullets" for r in RECIPES)
+
+
+class TestOutputDisciplineOverride:
+    """2026-10-17：公共输出纪律可在前端整段覆盖。
+
+    覆盖文本复用 prompt_module_overrides 表，但用保留 key（__global__ / output_discipline）：
+    它们不在 PROMPT_DIMENSIONS 里，所以不会混进维度选择器与模块树。
+    """
+
+    def test_default_text_exposed_for_frontend(self):
+        assert output_discipline_default().startswith("【输出纪律】")
+
+    def test_override_lands_in_prompt(self):
+        custom = "自定义纪律：只用短句。"
+        with patch("services.prompt_builder._load_module_overrides",
+                   return_value={DISCIPLINE_DIM_KEY: {DISCIPLINE_MOD_KEY: custom}}):
+            prompt = build_modular_prompt({"output": "summary"}, "素材内容")
+        assert "自定义纪律：只用短句。" in prompt
+        # 覆盖文本漏写标题时自动补一行：rules/mode 里的「按【输出纪律】执行」靠它对齐
+        assert "【输出纪律】\n自定义纪律：只用短句。" in prompt
+
+    def test_empty_override_falls_back_to_default(self):
+        with patch("services.prompt_builder._load_module_overrides",
+                   return_value={DISCIPLINE_DIM_KEY: {DISCIPLINE_MOD_KEY: "   "}}):
+            prompt = build_modular_prompt({"output": "summary"}, "素材内容")
+        assert "定位：时间戳只用于回看定位" in prompt
+
+    def test_override_key_is_not_a_dimension(self):
+        assert DISCIPLINE_DIM_KEY not in PROMPT_DIMENSIONS
+        with patch("services.prompt_builder._load_module_overrides",
+                   return_value={DISCIPLINE_DIM_KEY: {DISCIPLINE_MOD_KEY: "自定义纪律"}}):
+            dims = get_dimensions_with_overrides()
+        assert DISCIPLINE_DIM_KEY not in dims
 
 
 class TestSectionTitleMatchesDimensionLabel:

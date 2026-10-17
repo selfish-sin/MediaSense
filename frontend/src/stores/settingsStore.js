@@ -30,7 +30,7 @@ export const useSettingsStore = defineStore('settings', () => {
     }
     return out
   })
-  // 当前选择的 9 个维度值（key → module_key）；键集/顺序与 utils/recipes.js 的 DIMENSION_KEYS 一致
+  // 当前选择的 8 个维度值（key → module_key）；键集/顺序与 utils/recipes.js 的 DIMENSION_KEYS 一致
   // 注：这只是首屏占位，loadDeepConfig() 会用后端 defaults 整体覆盖
   const selectedDimensions = ref({
     role: 'general',
@@ -39,7 +39,6 @@ export const useSettingsStore = defineStore('settings', () => {
     rules: 'standard',        // 分析立场（原「认知规则」）
     depth: 'standard',
     output: 'summary',        // 输出形态（原「输出格式」）
-    tone: '学术严谨',
     word_count: '3000',
     speech_fix: 'balanced',   // 口误与转写纠错
   })
@@ -60,12 +59,12 @@ export const useSettingsStore = defineStore('settings', () => {
   }
   const selectedSummaryType = ref('summary')  // 兼容旧字段
 
-  // 高级选项（保留转录相关 + 提示词覆盖；word_count/tone/format/purpose 改从 dimensions 派生）
+  // 高级选项（保留转录相关 + 提示词覆盖；word_count/format/purpose 改从 dimensions 派生）
+  // 语气维度已于 2026-10-17 删除：表达风格由所选角色承担
   const advancedOptions = ref({
     // 模块化提示词维度直接嵌在 advancedOptions 中，便于 handleSubmit 一次性提交
     dimensions: { ...selectedDimensions.value },
     word_count: '3000',  // 兼容字段（从 dimensions.word_count 派生）
-    tone: '学术严谨',     // 兼容字段
     format: 'Markdown',
     purpose: '学习笔记',
     speaker_diarization: false,
@@ -135,7 +134,6 @@ export const useSettingsStore = defineStore('settings', () => {
         advancedOptions.value.dimensions = { ...res.defaults }
         // 派生兼容字段
         advancedOptions.value.word_count = res.defaults.word_count || '3000'
-        advancedOptions.value.tone = res.defaults.tone || '学术严谨'
       }
     } catch (err) {
       console.error('加载模块化提示词配置失败:', err)
@@ -178,7 +176,6 @@ export const useSettingsStore = defineStore('settings', () => {
     advancedOptions.value.dimensions = { ...selectedDimensions.value }
     // 派生兼容字段
     if (dimKey === 'word_count') advancedOptions.value.word_count = moduleKey
-    if (dimKey === 'tone') advancedOptions.value.tone = moduleKey
   }
 
   // 设置维度级自定义文本（作为追加指引）
@@ -212,11 +209,10 @@ export const useSettingsStore = defineStore('settings', () => {
   // 应用预设配方
   function applyRecipe(recipe) {
     if (recipe?.dimensions) {
-      // ★ merge 而非整体替换：配方未定义的维度保留当前值（内置配方含全部 9 维）
+      // ★ merge 而非整体替换：配方未定义的维度保留当前值（内置配方含全部 8 维）
       selectedDimensions.value = { ...selectedDimensions.value, ...recipe.dimensions }
       advancedOptions.value.dimensions = { ...selectedDimensions.value }
       advancedOptions.value.word_count = recipe.dimensions.word_count || '3000'
-      advancedOptions.value.tone = recipe.dimensions.tone || '学术严谨'
     }
   }
 

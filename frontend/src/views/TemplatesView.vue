@@ -1,8 +1,10 @@
 <script setup>
 /**
- * 模板管理 → 两个 Tab：
+ * 模板管理 → 三个 Tab：
  * 1. 维度模块编辑器：编辑任意维度模块的提示词文本，保存后覆盖默认，DimensionSelector 实时生效
  * 2. 完全自定义提示词库：从网上收集/自写的完整 prompt，保存为列表，可应用到 HomeView
+ * 3. 公共输出纪律：跨输出形态的那一段呈现纪律（定位符/引述/依据/记号/层级/篇幅），
+ *    不属于任何维度，整段覆盖；恢复默认只清这一块
  */
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -16,7 +18,7 @@ import DimensionSelector from '../components/DimensionSelector.vue'
 const settings = useSettingsStore()
 
 // ============ Tab 切换 ============
-const activeTab = ref('modules')  // modules | library
+const activeTab = ref('modules')  // modules | library | discipline
 
 // ============ 预设配方编辑器（在维度模块编辑器顶部） ============
 // 草稿 = 9 维度选择；选择器选中某配方会载入其维度；可保存为本地自定义配方
@@ -116,7 +118,73 @@ onMounted(async () => {
     selectModule(first.key, first.modules[0].key)
   }
   await loadLibrary()
+  await reloadDiscipline()
 })
+
+// ============ 公共输出纪律（2026-10-17） ============
+// 跨形态的呈现纪律不占维度（不参与选择器），整段可覆盖；后端用保留 key
+// __global__/output_discipline 存在同一张覆盖表里。
+const disciplineText = ref('')
+const disciplineDefault = ref('')
+const disciplineCustomized = ref(false)
+const disciplineLoading = ref(false)
+const disciplineSaving = ref(false)
+
+async function reloadDiscipline() {
+  disciplineLoading.value = true
+  try {
+    const res = await summaryApi.getOutputDiscipline()
+    disciplineDefault.value = res.default_text || ''
+    disciplineText.value = res.custom_text || res.default_text || ''
+    disciplineCustomized.value = !!res.is_customized
+  } catch (e) {
+    ElMessage.error('加载公共输出纪律失败：' + (e?.message || e))
+  } finally {
+    disciplineLoading.value = false
+  }
+}
+
+function fillDisciplineDefault() {
+  disciplineText.value = disciplineDefault.value
+  ElMessage.info('已填入默认文本，保存后才会生效')
+}
+
+async function saveDiscipline() {
+  if (!disciplineText.value.trim()) {
+    ElMessage.warning('内容不能为空；要恢复默认请点「恢复默认」')
+    return
+  }
+  disciplineSaving.value = true
+  try {
+    await summaryApi.saveOutputDiscipline(disciplineText.value)
+    ElMessage.success('已保存，之后的总结立即生效')
+    await reloadDiscipline()
+  } catch (e) {
+    ElMessage.error('保存失败：' + (e?.message || e))
+  } finally {
+    disciplineSaving.value = false
+  }
+}
+
+async function resetDiscipline() {
+  try {
+    await ElMessageBox.confirm(
+      '恢复代码默认会删除当前自定义文本，确定吗？',
+      '恢复默认',
+      { type: 'warning' },
+    )
+  } catch (e) {
+    if (!isDialogCancel(e)) throw e
+    return
+  }
+  try {
+    await summaryApi.resetOutputDiscipline()
+    ElMessage.success('已恢复默认')
+    await reloadDiscipline()
+  } catch (e) {
+    ElMessage.error('恢复失败：' + (e?.message || e))
+  }
+}
 
 function selectModule(dimKey, moduleKey) {
   if (dirty.value) {
@@ -668,6 +736,42 @@ async function applyLib(item) {
           </template>
         </el-dialog>
       </el-tab-pane>
+
+      <!-- Tab 3: 公共输出纪律（跨形态单点，不属于任何维度） -->
+      <el-tab-pane label="公共输出纪律" name="discipline">
+        <el-card class="app-card" shadow="never" v-loading="disciplineLoading">
+          <div class="discipline-head">
+            <div class="discipline-copy">
+              <div class="discipline-title">
+                公共输出纪律
+                <el-tag v-if="disciplineCustomized" type="warning" size="small" style="margin-left: 8px;">已自定义</el-tag>
+                <el-tag v-else type="info" size="small" style="margin-left: 8px;">默认</el-tag>
+              </div>
+              <div class="discipline-desc">
+                所有输出形态共用的一段呈现纪律：定位符、引述与转述、依据、记号（禁 LaTeX）、不确定标注、层级、篇幅取舍。
+                改动对之后的每次总结立即生效；「恢复默认」只清这一块，不动各维度模块的自定义。
+              </div>
+            </div>
+            <div class="discipline-actions">
+              <el-button size="small" @click="fillDisciplineDefault">填入默认文本</el-button>
+              <el-button size="small" :icon="RefreshCw" @click="reloadDiscipline">重新加载</el-button>
+              <el-button size="small" type="primary" :loading="disciplineSaving" @click="saveDiscipline">保存</el-button>
+              <el-button size="small" type="danger" plain :disabled="!disciplineCustomized" @click="resetDiscipline">恢复默认</el-button>
+            </div>
+          </div>
+          <el-input
+            v-model="disciplineText"
+            type="textarea"
+            :rows="18"
+            placeholder="【输出纪律】&#10;- 定位：..."
+            class="discipline-editor"
+          />
+          <div class="discipline-hint">
+            正文建议以 <code>【输出纪律】</code> 开头：分析立场与认知模式里有「按【输出纪律】执行」的交叉引用；
+            漏写标题时后端会自动补一行，但自己写全更稳。
+          </div>
+        </el-card>
+      </el-tab-pane>
     </el-tabs>
 
     <!-- 新增自定义模块弹窗 -->
@@ -917,5 +1021,43 @@ async function applyLib(item) {
   justify-content: center;
   height: 100%;
   min-height: 400px;
+}
+
+/* 公共输出纪律标签页 */
+.discipline-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.discipline-copy {
+  min-width: 0;
+}
+.discipline-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.discipline-desc {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text-secondary);
+}
+.discipline-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.discipline-editor :deep(.el-textarea__inner) {
+  font-family: 'Consolas', 'Monaco', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.discipline-hint {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
 }
 </style>

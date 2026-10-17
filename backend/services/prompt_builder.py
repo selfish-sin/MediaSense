@@ -1,6 +1,6 @@
 """
 MediaSense - 模块化提示词构建引擎
-9 维度可组合：角色 + 内容类型 + 认知模式 + 分析立场 + 深度 + 输出形态 + 语气 + 字数 + 口误与转写纠错
+8 维度可组合：角色 + 内容类型 + 认知模式 + 分析立场 + 深度 + 输出形态 + 字数 + 口误与转写纠错
 输出语言固定简体中文（2026-10-11 起不再是可配置维度，纪律直接拼进 prompt）
 支持 DB 覆盖（prompt_module_overrides 表）和完全自定义（full_override）
 """
@@ -556,21 +556,9 @@ _DIMENSION_DEFS = {
         ],
     },
 
-    # ────────────── 6. 语气（复用 prompts.py 的 TONE_DESCS） ──────────────
-    "tone": {
-        "label": "语气",
-        "desc": "总结的表达风格",
-        "default": "学术严谨",
-        "modules": [
-            {"key": "学术严谨", "name": "学术严谨", "desc": "术语精确、论证严密"},
-            {"key": "通俗科普", "name": "通俗科普", "desc": "用日常比喻帮助理解"},
-            {"key": "口语化", "name": "口语化", "desc": "自然口语，像跟同学讨论"},
-            {"key": "新闻客观", "name": "新闻客观", "desc": "事实优先、立场标注"},
-            {"key": "正式商务", "name": "正式商务", "desc": "结构清晰、结论明确"},
-        ],
-    },
-
-    # ────────────── 7. 字数（复用 prompts.py 的 WORD_COUNT_DESCS） ──────────────
+    # ────────────── 6. 字数（复用 prompts.py 的 WORD_COUNT_DESCS） ──────────────
+    # 注：「语气」维度已于 2026-10-17 删除——5 档各只有一句措辞描述，却与 role 的文风、
+    # rules 的判断尺度重叠；表达风格统一由人设（role）承担，旧任务里的 tone 键被忽略。
     "word_count": {
         "label": "字数",
         "desc": "总结的字数控制",
@@ -692,10 +680,10 @@ _DIMENSION_DEFS = {
 
 # 维度展示顺序（前端选择器 与 /summary/dimensions 返回顺序的单一事实源；
 # 与前端 frontend/src/utils/recipes.js 的 DIMENSION_KEYS 必须一一对应，改动两边同步）
-# 顺序逻辑：人设与内容类型 → 认知模式与立场 → 分析粒度 → 输出形态 → 语气 → 字数 → 纠错纪律。
+# 顺序逻辑：人设与内容类型 → 认知模式与立场 → 分析粒度 → 输出形态 → 字数 → 纠错纪律。
 # 注意：本顺序只决定「展示顺序」，**不影响提示词内部的段落拼装顺序**——build_modular_prompt
 # 保持原段序不动，避免改变模型实际读到的文本结构。
-DIMENSION_ORDER = ["role", "content_type", "mode", "rules", "depth", "output", "tone", "word_count", "speech_fix"]
+DIMENSION_ORDER = ["role", "content_type", "mode", "rules", "depth", "output", "word_count", "speech_fix"]
 PROMPT_DIMENSIONS = {k: _DIMENSION_DEFS[k] for k in DIMENSION_ORDER}
 
 
@@ -715,7 +703,6 @@ RECIPES = [
             "output": "summary",
             "content_type": "general",
             "depth": "standard",
-            "tone": "学术严谨",
             "word_count": "3000",
             "speech_fix": "balanced",
         },
@@ -733,7 +720,6 @@ RECIPES = [
             "output": "chapters",
             "content_type": "general",
             "depth": "deep",
-            "tone": "学术严谨",
             "word_count": "10000",
             "speech_fix": "balanced",
         },
@@ -749,7 +735,6 @@ RECIPES = [
             "output": "chapters",
             "content_type": "lecture",
             "depth": "deep",
-            "tone": "学术严谨",
             "word_count": "10000",
             "speech_fix": "balanced",
         },
@@ -765,7 +750,6 @@ RECIPES = [
             "output": "chapters",
             "content_type": "lecture",
             "depth": "deep",
-            "tone": "学术严谨",
             "word_count": "10000",
             "speech_fix": "balanced",
         },
@@ -781,7 +765,6 @@ RECIPES = [
             "output": "bullets",
             "content_type": "general",
             "depth": "quick",
-            "tone": "口语化",
             "word_count": "500",
             "speech_fix": "balanced",
         },
@@ -797,7 +780,6 @@ RECIPES = [
             "output": "process_ledger",
             "content_type": "general",
             "depth": "standard",
-            "tone": "新闻客观",
             "word_count": "3000",
             "speech_fix": "balanced",
         },
@@ -813,7 +795,6 @@ RECIPES = [
             "output": "viewpoints",
             "content_type": "general",
             "depth": "standard",
-            "tone": "口语化",
             "word_count": "3000",
             "speech_fix": "balanced",
         },
@@ -829,7 +810,6 @@ RECIPES = [
             "output": "summary",
             "content_type": "news",
             "depth": "standard",
-            "tone": "新闻客观",
             "word_count": "3000",
             "speech_fix": "balanced",
         },
@@ -845,7 +825,6 @@ RECIPES = [
             "output": "steps",
             "content_type": "tutorial",
             "depth": "standard",
-            "tone": "通俗科普",
             "word_count": "3000",
             "speech_fix": "balanced",
         },
@@ -861,7 +840,6 @@ RECIPES = [
             "output": "dialogue",
             "content_type": "interview",
             "depth": "standard",
-            "tone": "口语化",
             "word_count": "3000",
             "speech_fix": "balanced",
         },
@@ -879,7 +857,6 @@ RECIPES = [
             "output": "chapters",
             "content_type": "general",
             "depth": "deep",
-            "tone": "学术严谨",
             "word_count": "10000",
             "speech_fix": "balanced",
         },
@@ -1011,12 +988,7 @@ def get_dimensions_with_overrides() -> dict:
     return result
 
 
-# ============ 语气和字数描述（复用 prompts.py 的映射） ============
-def _get_tone_desc(tone: str) -> str:
-    from services.prompts import TONE_DESCS
-    return TONE_DESCS.get(tone, f"使用{tone}语气")
-
-
+# ============ 字数描述（复用 prompts.py 的映射；语气维度已删除） ============
 def _get_word_count_desc(word_count: str) -> str:
     # 未知档位（含历史自定义值）也给软约束：硬下限会让模型靠排比凑数
     from services.prompts import WORD_COUNT_DESCS
@@ -1032,16 +1004,14 @@ def _output_language_discipline() -> str:
     return LANGUAGE_DESCS.get("简体中文", "")
 
 
-def _output_discipline() -> str:
-    """
-    输出表现纪律（2026-10-17）：所有输出形态共用，只定义一次。
+# ============ 公共输出纪律（跨形态单点，可在模板中心覆盖） ============
+# 覆盖文本复用 prompt_module_overrides 表，但用保留的维度/模块 key 存放：
+# 它们不在 PROMPT_DIMENSIONS 里，所以不会出现在维度选择器与模块树里，
+# 只能从 TemplatesView 的「公共输出纪律」标签页管理。
+DISCIPLINE_DIM_KEY = "__global__"
+DISCIPLINE_MOD_KEY = "output_discipline"
 
-    各 output 档位只保留自己的骨架，定位符/引述/层级/篇幅这类跨形态约定集中在这里，
-    避免同一句话在多个模板里各写一版（改了章节分析忘了别的形态）。
-    与认知模式或分析立场自带的标签体系（reality 归属分层、tcm 引文分级、
-    rules=deep 确定性标注）冲突时一律以模式为准，本块不重复标注。
-    """
-    return """【输出纪律】
+_OUTPUT_DISCIPLINE_DEFAULT = """【输出纪律】
 - 定位：时间戳只用于回看定位，放在章节/环节标题与「原文复述」引用原话处；正文要点、评价与结论不逐条加时间戳（时间线、过程盘点表这类以时间为骨的结构按各自模板）。单点用 [MM:SS]，时段用 [MM:SS]-[MM:SS]，多片段按原文先后逐一列出；素材没有时间轴时改用章节/页码/顺序号，不臆造。
 - 引述：逐字引用原话加引号；只能概括的句首标「转述」。不把概括写成引文，也不把引文改成概括。
 - 依据：指素材里实际给出的理由、数据、引文或案例；没给就写「未给出依据」，不替讲者补理由，也不把断言当依据。
@@ -1052,14 +1022,44 @@ def _output_discipline() -> str:
 - 取舍：模板列出的栏目命中才写，没有内容就省略，不设栏目配额、不为凑数成节；篇幅以「字数」为参考上限、「深度」为粒度，结构与要点完整优先于字数，不靠排比或重复注水。"""
 
 
+def output_discipline_default() -> str:
+    """公共输出纪律的代码默认文本（供前端「恢复默认」与预览比对）。"""
+    return _OUTPUT_DISCIPLINE_DEFAULT
+
+
+def _output_discipline(overrides: Optional[Dict[str, Dict[str, str]]] = None) -> str:
+    """
+    输出表现纪律（2026-10-17）：所有输出形态共用，只定义一次。
+
+    各 output 档位只保留自己的骨架，定位符/引述/层级/篇幅这类跨形态约定集中在这里，
+    避免同一句话在多个模板里各写一版（改了章节分析忘了别的形态）。
+    与认知模式或分析立场自带的标签体系（reality 归属分层、tcm 引文分级、
+    rules=deep 确定性标注）冲突时一律以模式为准，本块不重复标注。
+
+    覆盖：模板中心可整段改写（存 DISCIPLINE_DIM_KEY/DISCIPLINE_MOD_KEY 一行）。
+    别处有「按【输出纪律】执行」这类交叉引用，用户覆盖时漏写标题就自动补一行，
+    否则引用会指向一段不存在的段落。
+    """
+    text = ""
+    if overrides:
+        text = (overrides.get(DISCIPLINE_DIM_KEY) or {}).get(DISCIPLINE_MOD_KEY) or ""
+    if not text.strip():
+        return _OUTPUT_DISCIPLINE_DEFAULT
+    text = text.strip()
+    if "【输出纪律】" not in text:
+        text = "【输出纪律】\n" + text
+    return text
+
+
 # ============ 核心：拼装完整 prompt ============
 def build_modular_prompt(dimensions: Dict[str, str], content: str,
                          custom_prompt: str = "",
                          full_override: str = "") -> str:
     """
-    根据 9 维选择拼装完整 prompt
-    dimensions: {role, content_type, mode, rules, depth, output, tone, word_count, speech_fix}
-                （历史任务里可能残留 language 键，已忽略：输出固定简体中文）
+    根据 8 维选择拼装完整 prompt
+    dimensions: {role, content_type, mode, rules, depth, output, word_count, speech_fix}
+                （历史任务里可能残留 language / tone 键，已忽略：语言固定简体中文、
+                 表达风格由 role 承担）
     content: 待总结的转录文本
     custom_prompt: 用户维度级自定义指令（作为额外指引追加）
     full_override: 完全自定义提示词（非空时直接覆盖一切维度拼装，仅注入 content）
@@ -1116,20 +1116,17 @@ def build_modular_prompt(dimensions: Dict[str, str], content: str,
     # 6. 输出形态（跨形态公共纪律先注入一次，再接该形态自己的骨架）
     output_tpl = _get_module_template("output", dims["output"], overrides)
     if output_tpl:
-        sections.append(_output_discipline())
+        sections.append(_output_discipline(overrides))
         sections.append(output_tpl)
 
     # 7. 维度级自定义指令（如果有）
     if custom_prompt and custom_prompt.strip():
         sections.append(f"【自定义指引】\n{custom_prompt.strip()}")
 
-    # 8. 语气 + 字数 + 输出语言
-    tone_desc = _get_tone_desc(dims["tone"])
+    # 8. 字数 + 输出语言（语气维度已于 2026-10-17 删除，表达风格由 role 承担）
     word_count_desc = _get_word_count_desc(dims["word_count"])
     lang_desc = _output_language_discipline()
     option_block = ""
-    if tone_desc:
-        option_block += f"语气：{tone_desc}。\n"
     if word_count_desc:
         option_block += word_count_desc
     # 输出语言固定拼在字数之后（固定简体中文，外文素材也翻译成中文呈现）

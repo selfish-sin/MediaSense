@@ -169,6 +169,10 @@ export const summaryApi = {
   upsertOverride: (data) => api.put('/summary/overrides', data),
   deleteOverride: (dimKey, modKey) => api.delete(`/summary/overrides/${dimKey}/${modKey}`),
   resetAllOverrides: () => api.delete('/summary/overrides'),
+  // 公共输出纪律（跨形态单点，模板中心独立标签页管理；恢复默认仅本机可发起）
+  getOutputDiscipline: () => api.get('/summary/output-discipline'),
+  saveOutputDiscipline: (customText) => api.put('/summary/output-discipline', { custom_text: customText }),
+  resetOutputDiscipline: () => api.delete('/summary/output-discipline'),
   // 一键恢复备份：version = 'original'（最初版本）| 'previous'（上一版本）
   restoreOverride: (dimKey, modKey, version) =>
     api.post(`/summary/overrides/${dimKey}/${modKey}/restore`, { version }),
