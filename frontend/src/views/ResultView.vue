@@ -451,7 +451,15 @@ function applyHits(q) {
   const keyword = (q || '').trim()
   if (!root || !keyword) return []
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  // ★ 跳过 KaTeX 内部：`.katex-html` 是逐字符 span（插 <mark> 会拆坏排版），
+  //   `.katex-mathml` 是视觉隐藏的 MathML 文本（会命中却滚不到，报“找到 N 处”却看不见）
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      return node.parentElement && node.parentElement.closest('.katex')
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT
+    },
+  })
   const nodes = []
   let full = ''
   while (walker.nextNode()) {
