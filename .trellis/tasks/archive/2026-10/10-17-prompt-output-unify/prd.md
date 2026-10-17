@@ -32,6 +32,15 @@
 - `backend/services/prompt_builder.py`（speech_fix、output 六档、mode=reality、新增公共块与注入点）
 - `backend/tests/test_prompt_builder.py`（回退锁文档 + 新增 TestOutputDiscipline）
 
+## 补充（同日第二、三批：体检 1-9 项）
+
+用户追加「修吧 1-7，按推荐」→「全修，公共块你要想好怎么在前端管理」：
+
+- 第二批（1-4、6、7）：字数四档改区间软约束；公共块补「依据」「不确定」「占位符」「结构优先于字数」；chapters 章节标题实指；`rules=descriptive/affirmative` 存疑写法引用公共块。
+- 第二批（5）：`role` 的 academic/tcm/analyst/appreciator 只留身份与文风，重复纪律归 `mode`/`rules`；中医能力锁改为锁拼装结果。
+- 第三批（8）：删除「语气」维度（9→8），旧 `tone` 键静默忽略；前端 `DIMENSION_KEYS`/默认值/配方同步。
+- 第三批（9）：公共输出纪律可在模板中心整段覆盖——保留 key `__global__`/`output_discipline` 复用覆盖表，独立 `GET/PUT/DELETE /api/summary/output-discipline`，模板页新增「公共输出纪律」标签页（默认/已自定义标记、填入默认、保存、恢复默认）。
+
 ## 风险与回滚
 - 风险等级：M1（提示词正文属用户资产，改动跨「提示词正文 + 测试锁」两处，方案清晰无需切片）
 - 不可逆操作：无（纯文本模板）
