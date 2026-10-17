@@ -429,6 +429,21 @@ class TestExportChunksReal:
         )
         assert 'mp3,16000,1' in r.stdout, f'ffprobe 输出异常: rc={r.returncode} stderr={r.stderr[:200]}'
 
+    def test_bracketed_media_name_still_finds_chunks(self, sine_wav, tmp_path):
+        """标题含 [ ] 的媒体名不能被 glob 当字符集（2026-10-17 真机事故）。
+
+        「[拉康研讨班3]第一期13-15节…」138 片全部导出成功，但
+        `glob(f'{prefix}_cloud_*.mp3')` 命中 0 个 → 判成"分片为空"，
+        云端转录被整体降级成本地 FireRed，残片也清不掉。
+        """
+        bracketed = tmp_path / '[拉康研讨班3]第一期 测试.wav'
+        shutil.copyfile(sine_wav, bracketed)
+        chunks, durations = cloud_asr.export_chunks(str(bracketed), [1.5, 3.0])
+        assert len(chunks) == 2
+        for c in chunks:
+            assert Path(c).exists() and Path(c).stat().st_size > 0
+        assert durations is not None and len(durations) == 2
+
     def test_stale_chunks_cleaned_before_export(self, sine_wav, tmp_path):
         # 上次转录残留的高编号分片（本次不会重写）不混入新导出结果
         stale = tmp_path / 'sine_cloud_009.mp3'

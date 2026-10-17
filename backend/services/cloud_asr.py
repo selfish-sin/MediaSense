@@ -445,9 +445,16 @@ def export_chunks(
     src = Path(audio_path)
     out_dir = src.parent
     prefix = src.stem
-    # 清残留：同名音频重复转录时，上次残留分片会被 glob 混入
-    for old in out_dir.glob(f'{prefix}_cloud_*.mp3'):
-        old.unlink(missing_ok=True)
+    # ★ 分片一律按显式路径拼，绝不用 glob 反查文件名（2026-10-17）：
+    #   媒体名来自视频标题，标题里的 [ ] 会被 glob/fnmatch 当成字符集。
+    #   真机实例「[拉康研讨班3]第一期13-15节：超越心理学」138 片全部导出成功，
+    #   却因 `glob(f'{prefix}_cloud_*.mp3')` 命中 0 个 → 判成"分片为空"，
+    #   整条云端链路降级本地 FireRed，并且残留分片永远清不掉。
+    chunk_tag = f'{prefix}_cloud_'
+    # 清残留：同名音频重复转录时，上次残留分片会被混入
+    for old in out_dir.iterdir():
+        if old.is_file() and old.suffix == '.mp3' and old.name.startswith(chunk_tag):
+            old.unlink(missing_ok=True)
 
     # 第 i 片区间 [starts[i], starts[i+1])；尾片开区间到实际 EOF
     starts = [0.0] + list(cuts)
@@ -488,10 +495,12 @@ def export_chunks(
             logger.warning(f'分片导出中断，已清理 {leftover} 个残留分片（{prefix}_cloud_*.mp3）')
         raise
 
-    chunks = sorted(out_dir.glob(f'{prefix}_cloud_*.mp3'))
-    if not chunks:
+    # 导出循环已逐片校验过 returncode/存在/非空，这里只按登记路径复核一遍落地情况
+    chunks = [p for p in planned_paths if p.exists()]
+    if len(chunks) != total:
         raise CloudASRUnavailableError(
-            f'ffmpeg 分片导出失败（音频: {src.name}），无法继续云端转录'
+            f'ffmpeg 分片导出失败（音频: {src.name}，只落地 {len(chunks)}/{total} 片），'
+            f'无法继续云端转录'
         )
     if total == 1:
         return [str(chunks[0])], None
