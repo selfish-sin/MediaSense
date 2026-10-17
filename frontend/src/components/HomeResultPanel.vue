@@ -34,7 +34,11 @@ const isThinkingPending = computed(() =>
 
 // ★ rAF 节流渲染 Markdown：每帧最多渲染一次，避免高频 token 推送导致 O(n) 重渲染堆积
 // （逻辑抽离到 composables/useMarkdownRender，组件卸载时自清 rAF 回调）
-const { html: renderedResult } = useRafMarkdown(() => jobStore.resultText)
+// 总结流式期间不解析公式（$ 未闭合会闪），流式结束后一次性渲染 KaTeX
+const { html: renderedResult } = useRafMarkdown(
+  () => jobStore.resultText,
+  { shouldUseMath: () => jobStore.jobStatus !== 'summarizing' },
+)
 
 // ============ 结果区 Tab 管理 ============
 // markdown / mindmap

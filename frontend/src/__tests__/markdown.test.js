@@ -63,6 +63,32 @@ describe('markdown utils', () => {
     expect(html).toContain('&lt;img')
   })
 
+  // ★ 数学公式：行内 $…$、块级 $$…$$，以及流式期间的字面保留
+  it('renders inline math with KaTeX', () => {
+    const html = renderMarkdown('质能方程 $E=mc^2$ 成立')
+    expect(html).toContain('katex')
+    expect(html).not.toContain('$E=mc^2$')
+  })
+
+  it('renders block math as display mode', () => {
+    const html = renderMarkdown('$$\\frac{a}{b}$$')
+    expect(html).toContain('katex-display')
+    expect(html).toContain('katex-mathml')
+    expect(html).not.toContain('$$')
+  })
+
+  it('keeps math literal when math disabled (streaming path)', () => {
+    const html = renderMarkdown('$x^2$', { math: false })
+    expect(html).not.toContain('katex')
+    expect(html).toContain('$x^2$')
+  })
+
+  it('does not parse math inside fenced code', () => {
+    const html = renderMarkdown('```\n$x^2$\n```')
+    expect(html).not.toContain('katex')
+    expect(html).toContain('$x^2$')
+  })
+
   it('renderPlainText returns empty for falsy input', () => {
     expect(renderPlainText('')).toBe('')
     expect(renderPlainText(null)).toBe('')

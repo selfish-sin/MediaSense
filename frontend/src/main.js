@@ -7,6 +7,9 @@ import 'element-plus/theme-chalk/dark/css-vars.css'
 // JS API（ElMessage/ElMessageBox 以函数调用，不经模板解析器）的样式需显式引入
 import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
+// 数学公式排版（KaTeX）：字体经 vite 打进产物，离线可用，不依赖 CDN。
+// 只在此处引入 CSS——utils/markdown.js 保持零样式副作用，便于单测。
+import 'katex/dist/katex.min.css'
 
 import App from './App.vue'
 // Markdown 代码块「复制」按钮的全局事件委托（所有 v-html 渲染处自动生效）

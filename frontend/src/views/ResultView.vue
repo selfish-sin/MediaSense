@@ -113,7 +113,11 @@ const activeModel = computed(() => {
 })
 
 // rAF 节流渲染 Markdown（重新总结流式输出逐 token 追加，避免每次追加全量重渲染）
-const { html: renderedResult } = useRafMarkdown(() => displayResult.value)
+// 流式期间不解析公式（$ 未闭合会闪），总结结束后再一次性渲染 KaTeX
+const { html: renderedResult } = useRafMarkdown(
+  () => displayResult.value,
+  { shouldUseMath: () => !isStreaming.value },
+)
 
 // ★ 任务加载请求序号：同一路由记录内换任务（浏览器前进/后退 /result/A ⇄ /result/B、连点两个历史任务）
 //   会复用同一个组件实例，两次 loadJob 的响应可能乱序到达，慢的旧响应会把页面覆盖成另一个任务。

@@ -369,11 +369,6 @@ const props = defineProps({
 const modelStore = useModelStore()
 
 const messages = ref([])
-// 消息列表 Markdown 渲染缓存：内容未变的条目直接命中，流式追加只按帧重渲染变化条目
-const { htmlOf } = useMarkdownListCache(
-  () => messages.value,
-  (msg) => msg.content,
-)
 const input = ref('')
 const streaming = ref(false)
 // ★ 联网三态与思考开关是**跨会话偏好**，不是临时状态：2026-10-08 起从 localStorage 起步
@@ -390,6 +385,14 @@ const scrollRef = ref(null)
 const nearBottom = ref(true)
 const activeMsgId = ref(null)
 const activeMsg = ref(null)
+// 消息列表 Markdown 渲染缓存：内容未变的条目直接命中，流式追加只按帧重渲染变化条目。
+// 正在流式的那条回答先按纯文本渲染（token 中途 $ 未闭合会闪 KaTeX 错误），
+// 该轮结束后 streaming 翻转 → composable 内部 watch 触发一次重渲染，公式才出现。
+const { htmlOf } = useMarkdownListCache(
+  () => messages.value,
+  (msg) => msg.content,
+  { shouldUseMath: (msg) => !(msg === activeMsg.value && streaming.value) },
+)
 let abortCtrl = null
 let historyTimer = null
 let disposed = false
