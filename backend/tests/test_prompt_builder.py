@@ -231,18 +231,22 @@ class TestRecipes:
         assert "指出内容的亮点和不足" not in prompt
 
     def test_tcm_recipe_and_role_module(self):
-        """中医预设：专用角色模块 + 原貌保留与辨析补注型维度组合"""
+        """中医预设：专用角色模块 + 原貌保留与辨析补注型维度组合。
+
+        2026-10-17：role 只留身份与姿态，术语原貌/剂量/补注的具体纪律归 mode=tcm，
+        能力锁改为锁「拼装后的提示词」，不再锁某一段文本的措辞。"""
         r = next(x for x in RECIPES if x["key"] == "tcm_lecture")
         assert r["dimensions"]["role"] == "tcm"
         assert r["dimensions"]["mode"] == "tcm"
         assert r["dimensions"]["content_type"] == "lecture"
         role_mods = [m["key"] for m in PROMPT_DIMENSIONS["role"]["modules"]]
         assert "tcm" in role_mods
-        tcm_tpl = _get_module_template("role", "tcm")
-        assert "术语原貌" in tcm_tpl
-        assert "剂量" in tcm_tpl
-        assert "辨析" in tcm_tpl
-        assert "补注" in tcm_tpl
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            prompt = build_modular_prompt(r["dimensions"], "中医讲座素材")
+        for kw in ("术语", "原貌", "剂量", "辨析", "补注"):
+            assert kw in prompt, kw
+        # 人设侧不再重复整套引文/异体字纪律
+        assert "恬惔" not in _get_module_template("role", "tcm")
 
     def test_tcm_discern_merged_no_separate_recipe(self):
         """医理辨析已融入中医讲堂：单一配方、单一 tcm 角色/认知模块，无对比表格、无独立辨析配方"""
@@ -526,7 +530,14 @@ class TestPromptTextRestored:
       ⑤时间戳收敛：只放章节/环节标题与原文复述引用处，正文要点/评价/结论不逐条加
       （同步调整 chapters 整体评价、depth=deep、content_type=entertainment、
       mode=social_science 置信度标注四处旧要求）。
-      信息结构未变：qa/timeline/comparison/freeform 四个无配方引用的形态本轮不动。"""
+      信息结构未变：qa/timeline/comparison/freeform 四个无配方引用的形态本轮不动。
+    - 第五批（2026-10-17，用户「修 1-7，按推荐」）：①字数 3000/5000/10000/20000 四档
+      从硬下限改区间软约束（未知档兜底同改）；②公共块补「依据」（没给就写未给出依据，
+      不把断言当依据）、「不确定」（统一 [存疑]）、「结构」（占位符不写进输出）、
+      「取舍」（结构完整优先于字数）；③chapters 加章节标题实指要求；
+      ④role 的 academic/tcm/analyst/appreciator 只留身份与姿态，重复纪律归 mode/rules；
+      rules=descriptive / affirmative 的存疑写法改为引用公共块。
+      仍未动：qa/timeline/comparison/freeform 四个形态。"""
 
     def test_all_baseline_modules_present(self):
         """曾误删的 13 个档位必须都在（角色 2 / 内容类型 6 / 输出 3 / 语气 2）
@@ -728,6 +739,32 @@ class TestOutputDiscipline:
         assert "\\text{}" in prompt
         assert "\t" not in prompt.split("【输出纪律】")[1].split("【输出形态】")[0]
 
+    def test_public_block_covers_evidence_uncertainty_and_placeholders(self):
+        """2026-10-17：依据来源、不确定标注、占位符、字数仲裁都收进公共块（只写一处）"""
+        prompt = build_modular_prompt({"output": "chapters"}, "素材内容")
+        for kw in ("未给出依据", "不把断言当依据", "统一标 [存疑]",
+                   "占位提示", "结构与要点完整优先于字数"):
+            assert kw in prompt, kw
+
+    def test_chapter_titles_must_be_concrete(self):
+        tpl = _get_module_template("output", "chapters")
+        assert "空标题" in tpl
+        assert "「第一部分」" in tpl
+
+    def test_roles_keep_identity_not_mechanics(self):
+        """2026-10-17：人设只留身份与姿态，具体纪律交给 mode/rules
+        （tcm/academic/analyst/appreciator 原本把同一套纪律说了两遍）"""
+        assert "来源层级" not in _get_module_template("role", "academic")
+        tpl_tcm = _get_module_template("role", "tcm")
+        assert "恬惔" not in tpl_tcm
+        assert "辨析者按" not in tpl_tcm
+        tpl_analyst = _get_module_template("role", "analyst")
+        assert "不是写学术综述" not in tpl_analyst
+        assert "辅助研判" in tpl_analyst
+        # 纪律仍在，只是挪到唯一的归属处
+        assert "辨析者按" in _get_module_template("mode", "tcm")
+        assert "不是写学术综述" in _get_module_template("mode", "reality")
+
     def test_untouched_formats_keep_their_own_rules(self):
         """未在范围内的四个形态本轮不动：时间线保留表格内 [MM:SS] 示例"""
         assert "| [MM:SS] |" in _get_module_template("output", "timeline")
@@ -845,8 +882,19 @@ class TestCrossDimensionTuning:
         assert "500 字左右" in desc
         assert "400–600" in desc
         assert "绝对不允许" not in desc
-        # 其余字数档不在本轮授权范围：仍是下限语义
-        assert "绝对不允许少于3000字" in _get_word_count_desc("3000")
+
+    def test_all_word_count_tiers_are_ranges(self):
+        """2026-10-17：其余四档一并从硬下限改成区间软约束——硬下限配短形态只能靠
+        排比与重复凑数（这是"字数注水"的直接来源）"""
+        expect = {"3000": "2500–3500", "5000": "4000–6000",
+                  "10000": "8000–12000", "20000": "16000–24000"}
+        for wc, rng in expect.items():
+            desc = _get_word_count_desc(wc)
+            assert rng in desc, (wc, desc)
+            assert "绝对不允许" not in desc, wc
+            assert "不靠排比与重复凑数" in desc, wc
+        # 未知/历史自定义档位也走软约束兜底
+        assert "绝对不允许" not in _get_word_count_desc("7777")
 
     def test_quick_watch_prompt_no_longer_self_contradicts(self):
         r = next(x for x in RECIPES if x["key"] == "quick_watch")
