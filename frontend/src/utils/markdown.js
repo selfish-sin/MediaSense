@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import katexPlugin from '@vscode/markdown-it-katex'
+import katexPluginImport from '@vscode/markdown-it-katex'
 
 // 创建 markdown-it 实例
 const BASE_OPTIONS = {
@@ -42,8 +42,29 @@ function applyFenceRule(instance) {
 const md = new MarkdownIt(BASE_OPTIONS)
 applyFenceRule(md)
 
+/**
+ * CJS/ESM 互操作：@vscode/markdown-it-katex 是 CommonJS 包，打包器（rolldown/vite）
+ * 可能把默认导出包成 { default: fn } 甚至两层；直接 `md.use(x)` 会抛
+ * `e.apply is not a function`（markdown-it 内部就是 plugin.apply(...)），
+ * 且因为发生在 chunk 顶层，表现为整个视图懒加载失败、只剩 console 里的 TypeError。
+ */
+function resolveMarkdownPlugin(mod) {
+  let current = mod
+  for (let depth = 0; depth < 3 && current && typeof current !== 'function'; depth += 1) {
+    current = current.default
+  }
+  return typeof current === 'function' ? current : null
+}
+
+const katexPlugin = resolveMarkdownPlugin(katexPluginImport)
+
 const mdMath = new MarkdownIt(BASE_OPTIONS)
-mdMath.use(katexPlugin, { throwOnError: false })
+if (katexPlugin) {
+  mdMath.use(katexPlugin, { throwOnError: false })
+} else {
+  // 不静默退化：公式会按原文显示，必须让排查的人一眼看到原因
+  console.error('[markdown] KaTeX 插件加载失败（模块形态不符），数学公式将按原文显示')
+}
 applyFenceRule(mdMath)
 
 /**
