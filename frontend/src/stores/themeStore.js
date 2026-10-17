@@ -364,6 +364,17 @@ export const useThemeStore = defineStore('theme', () => {
     return { ok: true, skin: next }
   }
 
+  /**
+   * 清掉面板上的可见提示（提示条的 ×）：**只清提示，不回滚已生效的背景**。
+   * 后续同类问题再次发生时会重新写入提示（提示不会永久丢失）。
+   */
+  function clearBgNotice() {
+    bgNotice.value = ''
+  }
+  function clearStorageError() {
+    storageError.value = ''
+  }
+
   /** 导出皮肤为 JSON 文本（用于下载/分享）。 */
   function exportSkinJson(id) {
     return skinToJson(resolveSkin(id, userSkins.value))
@@ -425,6 +436,7 @@ export const useThemeStore = defineStore('theme', () => {
     // 背景图库
     library, usage, libraryReady, bgNotice,
     loadLibrary, uploadBackground, selectBackground, removeBackground, initBackground,
+    clearBgNotice, clearStorageError,
     // 皮肤
     toggle, setTheme, setSkin, importSkin, exportSkinJson,
     setAccent,

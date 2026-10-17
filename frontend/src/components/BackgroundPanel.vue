@@ -377,10 +377,20 @@ const bgBlur = effectModel('bgBlur', 0)
         </div>
       </div>
 
-      <!-- 背景层提示（图库不可用 / 迁移结果 / 读取失败）——必须可见 -->
-      <div v-if="theme.bgNotice" class="bp-storage-error">{{ theme.bgNotice }}</div>
+      <!-- 背景层提示（图库不可用 / 迁移结果 / 读取失败）——必须可见；× 仅清提示不回滚背景 -->
+      <div v-if="theme.bgNotice" class="bp-storage-error">
+        <span class="bp-storage-error-text">{{ theme.bgNotice }}</span>
+        <button class="bp-storage-error-close" title="关闭提示" @click="theme.clearBgNotice()">
+          <X :size="13" />
+        </button>
+      </div>
       <!-- 持久化失败必须可见（配额溢出等），否则"设置没保存"无从察觉 -->
-      <div v-if="theme.storageError" class="bp-storage-error">{{ theme.storageError }}</div>
+      <div v-if="theme.storageError" class="bp-storage-error">
+        <span class="bp-storage-error-text">{{ theme.storageError }}</span>
+        <button class="bp-storage-error-close" title="关闭提示" @click="theme.clearStorageError()">
+          <X :size="13" />
+        </button>
+      </div>
     </section>
 
     <!-- 氛围遮罩：四层 scrim 各自可调，配合出"背景作为氛围层"的观感 -->
@@ -740,6 +750,37 @@ const bgBlur = effectModel('bgBlur', 0)
   color: #fca5a5;
   background: rgba(239, 68, 68, 0.12);
   border: 1px solid rgba(239, 68, 68, 0.35);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+/* 提示文字独占剩余宽度，× 固定在右侧不随文字换行挤压 */
+.bp-storage-error-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.bp-storage-error-close {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.65;
+  transition: opacity 0.15s, background 0.15s;
+}
+.bp-storage-error-close:hover {
+  opacity: 1;
+  background: rgba(239, 68, 68, 0.22);
 }
 
 /* 滑块行 */
