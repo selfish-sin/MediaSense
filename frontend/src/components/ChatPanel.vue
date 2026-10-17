@@ -345,7 +345,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, watch, nextTick } from 'vue'
 import {
   MessageCircle, Plus, Pencil, Trash2, ArrowDown, ArrowUp, Sparkles,
   Search, Copy, ChevronDown, ChevronLeft, ChevronRight, Globe, Square,
@@ -1137,6 +1137,12 @@ onMounted(async () => {
   await ensureModels()
   await loadSessions()
 })
+
+// ★ 结果页被 App.vue 的 keep-alive 缓存，切走时本组件只是"失活"不会卸载，
+//   若不在失活时摘掉全局快捷键，在任意页面按这些键都会误触发聊天操作
+//   （发消息、切会话、多选…）。add/remove 传同一个函数是幂等的，重复调用不会叠加。
+onActivated(() => window.addEventListener('keydown', onKeydown))
+onDeactivated(() => window.removeEventListener('keydown', onKeydown))
 
 // 组件卸载：终止流式请求 + 清理延时重载，避免对已卸载组件写状态
 onUnmounted(() => {

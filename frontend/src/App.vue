@@ -3,6 +3,7 @@ import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useJobStore } from './stores/jobStore'
 import { useThemeStore } from './stores/themeStore'
+import { useScrollMemory } from './composables/useScrollMemory'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 import BilibiliCard from './components/BilibiliCard.vue'
 import BackgroundPanel from './components/BackgroundPanel.vue'
@@ -15,6 +16,27 @@ const router = useRouter()
 const route = useRoute()
 const jobStore = useJobStore()
 const theme = useThemeStore()
+
+// ============ 全站 keep-alive：切走再回来时页面保持原样 ============
+// 需求：在页面 A（滚到某处、填了表单、选了 tab）切去别的菜单再回来，A 要还是 A。
+// keep-alive 缓存组件实例（含 DOM 子树），所以组件内的 ref 状态（滚动由下方
+// useScrollMemory 单独兜住、输入框 v-model、勾选、activeTab）都原样保留，
+// 且 onMounted 不会重跑 → 切回来不会重新拉数据、不重置表单。
+//
+// include 用 SFC 文件名推断出的组件名（<script setup> 编译期写入 __name）。
+// 新增视图要「切走不丢状态」时，记得把这个名字加进来。
+const CACHED_VIEWS = [
+  'HomeView', 'HistoryView', 'ModelsView', 'TemplatesView', 'StorageCleanupView', 'ResultView',
+]
+// max 是全局 LRU 上限（不是「结果页最多 N 个」）：
+// 5 个菜单页实例固定占位 + 最近若干个结果页。取 12 意味着可同时挂着约 7 个结果页；
+// 超出的最久未访问实例会被真销毁（走 onUnmounted，资源正常释放），不会无上限涨内存。
+const CACHE_MAX = 12
+
+function viewKey(r) {
+  // 菜单页一个固定实例；结果页按 fullPath 各占一个实例，各自保留转录/流式/滚动状态
+  return r.path.startsWith('/result') ? r.fullPath : r.path
+}
 
 const activeMenu = computed(() => {
   // 结果页仍高亮「历史」更合理；工作台处理中高亮视频处理
@@ -76,6 +98,11 @@ function scrollToBottom() {
   if (s === window) window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' })
   else s.scrollTo({ top: s.scrollHeight, behavior: 'smooth' })
 }
+
+// ★ keep-alive 缓存的是组件，**不含** .app-main 的 scrollTop ——
+//   组件切走/切回时 el-main 子节点被整体替换，浏览器会把滚动位置归零。
+//   所以"回来还是原来那个界面"必须自己记住位置再放回去。
+useScrollMemory({ route, getScroller: scroller })
 </script>
 
 <template>
@@ -165,9 +192,9 @@ function scrollToBottom() {
 
     <!-- 主内容区 -->
     <el-main ref="mainRef" class="app-main">
-      <router-view v-slot="{ Component }">
-        <keep-alive :include="['HomeView']">
-          <component :is="Component" />
+      <router-view v-slot="{ Component, route: r }">
+        <keep-alive :include="CACHED_VIEWS" :max="CACHE_MAX">
+          <component :is="Component" :key="viewKey(r)" />
         </keep-alive>
       </router-view>
     </el-main>

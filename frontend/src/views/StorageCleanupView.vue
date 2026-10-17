@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   CircleCheck, Clock, Trash2, Copy, List, Lock, RefreshCw,
@@ -155,6 +155,14 @@ async function applyCleanup() {
 }
 
 onMounted(loadStatus)
+// ★ 本页被 App.vue 的 keep-alive 缓存（切走不销毁），只靠 onBeforeUnmount 停轮询会
+//   让 1.2s 的 setInterval 在切去别的页面后继续打接口。
+//   切走即停；切回时若清理仍在进行（previewing/running）再续上。
+onDeactivated(stopPolling)
+onActivated(() => {
+  const phase = state.value?.phase
+  if (['previewing', 'running'].includes(phase)) startPolling()
+})
 onBeforeUnmount(stopPolling)
 </script>
 

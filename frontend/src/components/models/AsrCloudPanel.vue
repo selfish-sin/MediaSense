@@ -5,7 +5,7 @@
  * 视觉与交互沿用 AI 模型页既有约定：app-card / card-head-* / row-more-btn 全局类，
  * el-table + 「主操作 + 更多下拉」，窄窗口隐藏次要列（避免 Element Plus 裁切导致 fixed 列覆盖）。
  */
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshCcw, ArrowDown, Eye, EyeOff } from 'lucide-vue-next'
 import { useAsrStore } from '../../stores/asrStore'
@@ -255,6 +255,10 @@ onMounted(async () => {
   await asrStore.loadOverview()
   engineChoice.value = asrStore.settings.default_engine || ''
 })
+// ★ 模型管理页被 keep-alive 缓存，切走不卸载 → resize 监听要跟着失活走，
+//   否则每次窗口缩放都会对不可见的面板重算紧凑布局。
+onActivated(() => window.addEventListener('resize', updateCompact))
+onDeactivated(() => window.removeEventListener('resize', updateCompact))
 onUnmounted(() => window.removeEventListener('resize', updateCompact))
 </script>
 

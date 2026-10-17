@@ -16,6 +16,31 @@
 - socket 监听解绑函数收进数组，`onUnmounted`/`onDeactivated` 统一清理，禁止跨组件残留监听
 - 定时器（轮询）同样必须在 `onDeactivated`/`onUnmounted` 回收；HomeView 被 `keep-alive` 缓存，恢复逻辑放 `onActivated`
 
+### 页面状态保持（全站 keep-alive，2026-10-17 固化）
+
+需求：在页面 A（滚到某处、填了表单、选了 tab）切去别的菜单再回来，**A 仍是 A，不用重新调**。
+
+- **缓存表是 `App.vue` 的 `CACHED_VIEWS`**，`:include` 用 SFC 文件名推断出的组件名
+  （`<script setup>` 编译期写 `__name`）。新增视图想「切走不丢状态」就得把名字加进去。
+- **`keep-alive` 不保存滚动容器的 `scrollTop`** —— 缓存的只是组件实例，而本项目滚动容器是
+  `App.vue` 的 `.app-main`（el-main），它在 keep-alive **之外**；组件切走/切回时 el-main 子节点被整体
+  替换，浏览器会把滚动位置归零。所以「回来还是原样」必须配 `composables/useScrollMemory.js`，
+  只开 keep-alive 会得到"内容在、位置丢"的半成品。
+- **记忆 key 用 `route.path` 不含 query**：`HomeView` 的 `?rerun=jobId` 是「同一页面换任务」，
+  计入 key 会导致切回时取不到记忆。
+- **`max` 是全局 LRU 上限，不是「结果页最多 N 个」**：5 个菜单页实例固定占位 + 最近若干结果页
+  （`CACHE_MAX=12`）。被淘汰的实例会走真正的 `onUnmounted`，资源正常释放。
+- **★ 被缓存视图里的定时器 / window 监听必须挂 `onActivated`/`onDeactivated`，不能只写
+  `onUnmounted`/`onBeforeUnmount`** —— 缓存后切走只触发 deactivated，onUnmounted 不触发，
+  表现为「切到别的页面后后台还在打接口 / 在任意页面按快捷键仍触发聊天操作」。
+  已按此改造：`StorageCleanupView`（1.2s 状态轮询）、`ChatPanel`（全局 keydown）、
+  `AsrLocalPanel`（2s 下载轮询）、`AsrCloudPanel`（resize）、`useContainerWidth`（ResizeObserver）。
+  `useBatchProgress`/`useJobQueue`/`useBackendLogs` 早就写对了，是范例。
+- **例外：`ResultView` / `ChatPanel` 的流式总结故意不在 onDeactivated 里中断** ——
+  切走时 AI 继续生成，回来还在转（正合需求）。要中断才会 `abortCtrl.abort()`，那是 onUnmounted 的语义。
+- 测试注意：组件级 composable 测试**必须卸载 app**（`app.unmount()`），否则残留的 watcher 与
+  延迟回调会跨用例写脏下一个用例的桩对象，表现为随机的 `scrollTop` 归零。
+
 ### Composable（2026-08-27 从 HomeView 拆出）
 
 - `useBackendLogs`：日志面板——增量拉取（delta 超界回退全量重载，禁止静默丢弃）、连续失败 ≥3 次才告警一次（成功重置计数）

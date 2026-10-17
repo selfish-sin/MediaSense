@@ -10,7 +10,7 @@
  *
  * 视觉沿用 app-card / card-head-* / row-more-btn 全局类；不引入新风格。
  */
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshCcw, ArrowDown } from 'lucide-vue-next'
 import { useAsrStore } from '../../stores/asrStore'
@@ -190,6 +190,13 @@ onMounted(async () => {
   const active = engines.value.find((e) => isDownloading(e))
   if (active) startPolling(active.key)
 })
+// ★ 模型管理页被 keep-alive 缓存，切走不卸载 → 只靠 onUnmounted 停轮询会让 2s
+//   的下载轮询在其他页面继续打接口。切走即停；切回时若仍在下载再续上。
+onActivated(() => {
+  const active = engines.value.find((e) => isDownloading(e))
+  if (active) startPolling(active.key)
+})
+onDeactivated(stopPolling)
 onUnmounted(stopPolling)
 </script>
 
