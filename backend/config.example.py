@@ -80,7 +80,7 @@ MAX_CONCURRENT_JOBS = max(1, int(os.getenv('MAX_CONCURRENT_JOBS', '2')))
 # ============ 联网搜索 Key（services/web_search 链路用，从环境变量读取，避免泄露到 Git） ============
 # 链路：Ollama（免费主路径）→ Tavily → Firecrawl → DuckDuckGo（免 Key 兜底）。
 # 前三级配了 Key 才参与；留空即跳过该级。智谱 Web Search 已于 2026-10-07 移除。
-# ZHIPU_API_KEY 仅剩 seed_models.py 播种智谱 LLM 模型时引用，与联网搜索无关。
+# ZHIPU_API_KEY 已无代码引用（智谱搜索 2026-10-07 弃用、播种脚本 seed_models.py 已删除），与联网搜索无关。
 ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
 # Ollama Web Search（免费）：https://ollama.com/settings/keys 申请
 OLLAMA_SEARCH_API_KEY = os.getenv("OLLAMA_SEARCH_API_KEY", "")
