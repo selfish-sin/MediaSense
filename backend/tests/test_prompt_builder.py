@@ -733,11 +733,13 @@ class TestOutputDiscipline:
         assert "不逐句贴标签" in _get_module_template("mode", "social_science")
 
     def test_math_only_inside_dollar_delimiters(self):
-        """2026-10-17（第四批，用户授权）：界面接 KaTeX、HTML 导出转 MathML 后，
-        公式放开为 `$…$` 行内 / `$$…$$` 块；但 LaTeX 仍不能当结构记号用
-        （历史事故：把拉康式结构写成 $D_1 = \\text{…}$，txt/docx/pdf 只能露出反斜杠）。"""
+        """2026-10-17（第五批，用户授权）：界面接 KaTeX、HTML 导出转 MathML 后，
+        公式放开为 `$…$` 行内 / `$$…$$` 块；★ 实测发现「允许」不写「要求」——
+        默认模型在纯数学素材上仍只写公式名称，故措辞改成「必须…不许只写公式名称」。
+        但 LaTeX 仍不能当结构记号用（历史事故：把拉康式结构写成 $D_1 = \\text{…}$）。"""
         prompt = build_modular_prompt({"output": "chapters"}, "素材内容")
-        assert "数学表达式用 `$…$` 写行内" in prompt
+        assert "写出公式时必须用 `$…$` 写行内" in prompt
+        assert "不许只写公式名称" in prompt
         assert "`$$…$$` 独占一段成块" in prompt
         assert "箭头、冒号、斜杠、括号或表格" in prompt
         # 反斜杠是给模型的写法样例，不能变成 Python 转义后的制表符
