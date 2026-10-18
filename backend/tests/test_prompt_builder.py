@@ -617,6 +617,8 @@ class TestPromptTextRestored:
         # 展示名要让人看出是专属档位，而不是又一个通用形态
         mod = next(m for m in PROMPT_DIMENSIONS["output"]["modules"]
                    if m["key"] == "study_chapters")
+        # 展示名用「理论深度 · 深度分章」的点号写法强调归属（2026-10-18 用户指定）
+        assert mod["name"] == "理论深度 · 深度分章"
         assert "专属" in mod["desc"] and "理论深度研究" in mod["desc"]
 
     def test_study_chapters_defers_to_framework_and_keeps_chapter_discipline(self):
