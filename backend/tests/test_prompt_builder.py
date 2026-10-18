@@ -88,13 +88,11 @@ class TestRecipes:
             "deep_research",       # 43 次 + 30 次手搭变体
             "tcm_lecture",         # 24 次 + 17 次手搭变体
             "course_notes",        # 31 次手搭近似组合
-            "quick_watch",         # 1 次
-            "process_inventory",   # 1 次
-            "insight_digest",      # 0 次但为用户明确需求，排 0 组首位
-            "news_brief",
-            "tutorial_steps",
-            "talk_digest",
-            "reality_briefing",    # 2026-10-11 用户明确需求：现实研判（智库式），追加在末尾
+            "process_inventory",   # 1 次，但为用户明确需求
+            "insight_digest",      # 0 次但为用户明确需求
+            "reality_briefing",    # 2026-10-11 用户明确需求：现实研判（智库式）
+            # 2026-10-18 用户批准缩减：quick_watch / news_brief / tutorial_steps /
+            # talk_digest 四个低频配方删除（历史 ≤1 次，且都只是通用组合的变体）
         ]
 
     def test_general_summary_recipe_is_app_default(self):
@@ -561,15 +559,14 @@ class TestPromptTextRestored:
         用子集断言：新增档位不影响本锁，但删档位会立刻报红。
         语气维度 2026-10-17 已删除，不再列入。"""
         expected = {
-            "role": {"general", "appreciator", "recorder", "academic",
-                     "tech", "journalist", "creative", "tcm", "analyst"},
-            "content_type": {"general", "tutorial", "news", "interview", "lecture",
-                             "entertainment", "academic_study", "argument",
-                             "event", "storytelling"},
-            "output": {"summary", "bullets", "qa", "timeline", "chapters",
+            # 2026-10-18 用户批准缩减：删 tech/journalist/creative、7 个内容类型档、
+            # qa/timeline/comparison/dialogue、depth=research（都无配方引用且 0 使用）；
+            # steps/freeform 是用户点名保留的成块/自定义档
+            "role": {"general", "appreciator", "recorder", "academic", "tcm", "analyst"},
+            "content_type": {"general", "lecture", "academic_study"},
+            "output": {"summary", "bullets", "chapters",
                        "study_chapters", "tcm_chapters", "briefing_report",
-                       "process_ledger", "viewpoints",
-                       "comparison", "dialogue", "steps", "freeform"},
+                       "process_ledger", "viewpoints", "steps", "freeform"},
             "mode": {"general", "social_science", "tcm", "reality"},
         }
         for dim_key, keys in expected.items():
@@ -710,10 +707,9 @@ class TestPromptTextRestored:
     def test_output_section_headers_match_dimension_name(self):
         """输出模块的段落标题与维度展示名一致（2026-10-11 用户明确授权同步为【输出形态】；
         此前正文仍是【输出格式】，是"只改展示名未动正文"的过渡状态）"""
-        for key in ("summary", "bullets", "qa", "timeline", "chapters",
+        for key in ("summary", "bullets", "chapters",
                     "study_chapters", "tcm_chapters", "briefing_report",
-                    "process_ledger", "viewpoints",
-                    "comparison", "dialogue", "steps", "freeform"):
+                    "process_ledger", "viewpoints", "steps", "freeform"):
             assert _get_module_template("output", key).startswith("【输出形态】"), key
 
     def test_summary_not_merged_with_bullets(self):
@@ -786,8 +782,9 @@ class TestOutputDiscipline:
     viewpoints/steps/dialogue）在范围内，qa/timeline/comparison/freeform 不动。
     """
 
+    # 2026-10-18 缩减后只保留仍在用的形态（qa/timeline/comparison/dialogue 已删）
     SHARED = ("summary", "chapters", "bullets", "process_ledger",
-              "viewpoints", "steps", "dialogue")
+              "viewpoints", "steps")
 
     def test_common_block_sits_between_depth_and_output(self):
         prompt = build_modular_prompt({"output": "chapters"}, "素材内容")
@@ -817,7 +814,7 @@ class TestOutputDiscipline:
 
     def test_formats_no_longer_repeat_timestamp_instruction(self):
         """定位符只在公共块写一次，骨架不再各写一版"""
-        for key in ("summary", "bullets", "viewpoints", "dialogue", "steps"):
+        for key in ("summary", "bullets", "viewpoints", "steps"):
             assert "[MM:SS]" not in _get_module_template("output", key), key
 
     def test_column_wording_unified_across_formats(self):
@@ -833,7 +830,7 @@ class TestOutputDiscipline:
         tpl = _get_module_template("output", "chapters")
         assert "落到具体章节；" in tpl
         assert "落到具体章节或时间戳" not in tpl
-        assert "标注时间戳" not in _get_module_template("content_type", "entertainment")
+        assert "标注时间戳" not in _get_module_template("content_type", "lecture")
         assert "不逐句贴标签" in _get_module_template("mode", "social_science")
 
     def test_math_only_inside_dollar_delimiters(self):
@@ -876,11 +873,13 @@ class TestOutputDiscipline:
         assert "辨析者按" in _get_module_template("mode", "tcm")
         assert "不是写学术综述" in _get_module_template("mode", "reality")
 
-    def test_untouched_formats_keep_their_own_rules(self):
-        """未在范围内的四个形态本轮不动：时间线保留表格内 [MM:SS] 示例"""
-        assert "| [MM:SS] |" in _get_module_template("output", "timeline")
-        assert "提出 6-10 个问题" in _get_module_template("output", "qa")
-        assert "如果视频内容不适合表格对比" in _get_module_template("output", "comparison")
+    def test_removed_low_usage_formats_are_really_gone(self):
+        """2026-10-18 缩减回归锁：qa/timeline/comparison/dialogue 已删，
+        自由格式与操作步骤保留（用户点名：可自定义 / 成块的档位留着）。"""
+        mods = {m["key"] for m in PROMPT_DIMENSIONS["output"]["modules"]}
+        for key in ("qa", "timeline", "comparison", "dialogue"):
+            assert key not in mods, key
+        assert "freeform" in mods and "steps" in mods
 
 
 # ============ 现实研判（2026-10-11 新增：认知模式 + 角色 + 配方） ============
@@ -946,12 +945,7 @@ class TestCrossDimensionTuning:
     原则：只加主从规则与通用化，不删纪律、不合并模块、不动段序；
     未被点名的配方提示词应逐字节不变。"""
 
-    # ── 甲：qa 模板字面量 bug ──
-    def test_qa_template_has_real_newline_not_literal(self):
-        tpl = _get_module_template("output", "qa")
-        assert "\\n" not in tpl  # 不得残留字面反斜杠+n
-        assert "**Q：问题**" in tpl
-        assert "A：答案" in tpl
+    # ── 甲：qa 档位已于 2026-10-18 随低频配方删除（见 test_removed_low_usage_formats_are_really_gone）──
 
     # ── B1：chapters「整体评价」段去中医专属 ──
     def test_chapters_evaluation_is_domain_neutral(self):
@@ -1007,64 +1001,24 @@ class TestCrossDimensionTuning:
         # 未知/历史自定义档位也走软约束兜底
         assert "绝对不允许" not in _get_word_count_desc("7777")
 
-    def test_quick_watch_prompt_no_longer_self_contradicts(self):
-        r = next(x for x in RECIPES if x["key"] == "quick_watch")
-        with patch("services.prompt_builder._load_module_overrides", return_value={}):
-            prompt = build_modular_prompt(r["dimensions"], "短视频素材")
-        assert "篇幅尽量短" in prompt
-        assert "绝对不允许少于500字" not in prompt
-
     # ── B5：recorder 推断出口 ──
     def test_recorder_allows_in_video_inference(self):
         tpl = _get_module_template("role", "recorder")
         assert "推断性还原不属于外部补充" in tpl
 
-    # ── C：dialogue/steps 纯增量档位 ──
-    def test_dialogue_and_steps_modules_exist(self):
+    # ── C：steps 纯增量档位（dialogue 已随 talk_digest 删除）──
+    def test_steps_module_exists(self):
         mods = {m["key"]: m for m in PROMPT_DIMENSIONS["output"]["modules"]}
-        for key, must_have in (
-            ("dialogue", ("议题交锋", "发言者", "分歧与共识")),
-            ("steps", ("目标与适用场景", "前置准备", "操作步骤", "验证与常见问题")),
-        ):
-            assert key in mods
-            tpl = mods[key]["template"]
-            assert tpl.startswith("【输出形态】")
-            for kw in must_have:
-                assert kw in tpl, (key, kw)
+        assert "steps" in mods
+        tpl = mods["steps"]["template"]
+        assert tpl.startswith("【输出形态】")
+        for kw in ("目标与适用场景", "前置准备", "操作步骤", "验证与常见问题"):
+            assert kw in tpl, kw
 
-    def test_dialogue_handles_unlabeled_speakers(self):
-        """转录无说话人分离时的兜底：推断身份，无法辨明标甲/乙，不得张冠李戴"""
-        tpl = _get_module_template("output", "dialogue")
-        assert "发言者甲/乙" in tpl
-        assert "不要张冠李戴" in tpl
-
-    def test_talk_digest_uses_dialogue_output(self):
-        r = next(x for x in RECIPES if x["key"] == "talk_digest")
-        assert r["dimensions"]["output"] == "dialogue"
-        with patch("services.prompt_builder._load_module_overrides", return_value={}):
-            prompt = build_modular_prompt(r["dimensions"], "访谈素材")
-        assert "议题交锋" in prompt
-        assert "分歧与共识" in prompt
-        # qa 自问自答形态不再进入对话配方（它天然丢发言者归属）
-        assert "提出 6-10 个问题" not in prompt
-
-    def test_tutorial_steps_uses_steps_output(self):
-        r = next(x for x in RECIPES if x["key"] == "tutorial_steps")
-        assert r["dimensions"]["output"] == "steps"
-        with patch("services.prompt_builder._load_module_overrides", return_value={}):
-            prompt = build_modular_prompt(r["dimensions"], "教程素材")
-        assert "前置准备" in prompt
-        assert "操作步骤" in prompt
-        # bullets 的金句型泛用清单不再进入教程配方
-        assert "值得记住的一句话" not in prompt
-
-    def test_qa_and_bullets_modules_remain_for_manual_combo(self):
-        """旧档位保留：自由搭维度与历史任务仍可用，只是不再被这两个配方引用"""
-        assert _get_module_template("output", "qa")
+    def test_bullets_remain_for_manual_combo(self):
+        """bullets 保留：速看配方虽删，手搭与历史任务仍可用"""
         assert _get_module_template("output", "bullets")
-        assert not any(r["dimensions"].get("output") == "qa" for r in RECIPES)
-        # bullets 仍被 quick_watch 使用
-        assert any(r["dimensions"].get("output") == "bullets" for r in RECIPES)
+        assert "值得记住的一句话" in _get_module_template("output", "bullets")
 
 
 class TestOutputDisciplineOverride:
