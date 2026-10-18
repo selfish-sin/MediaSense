@@ -687,6 +687,26 @@ class TestPromptTextRestored:
         assert mod["name"] == "现实研判 · 研判报告"
         assert "专属" in mod["desc"] and "现实研判" in mod["desc"]
 
+    def test_evaluation_titles_are_specific(self):
+        """2026-10-18 文案：同名不同义的「整体评价」拆成准确标题——
+        深度=立论评估、中医=医理辨析；chapters 与 briefing 仍用「整体评价」"""
+        assert "## 立论评估" in _get_module_template("output", "study_chapters")
+        assert "## 医理辨析" in _get_module_template("output", "tcm_chapters")
+        assert "## 整体评价" in _get_module_template("output", "chapters")
+        assert "## 整体评价" in _get_module_template("output", "briefing_report")
+        # mode=tcm 里指向评价段的那句话要跟着改名，否则模型找不到落点
+        assert "医理辨析一节" in _get_module_template("mode", "tcm")
+
+    def test_output_discipline_has_tag_table_and_no_meta_talk(self):
+        """标签收口 + 元话术禁令 + 长视频时间戳（2026-10-18）"""
+        from services.prompt_builder import _OUTPUT_DISCIPLINE_DEFAULT as d
+        for kw in ("标签：只用下面三组", "确定性：", "归属：", "增补：",
+                   "[研判者按]", "元话术", "HH:MM:SS", "本块标签总表只兜底"):
+            assert kw in d, kw
+        # 三组之外不再新增第四套；旧的四类标签仍能在总表里找到定义
+        for kw in ("[原文]", "[推断]", "[假设]", "[真空]", "[补注]"):
+            assert kw in d, kw
+
     def test_theoretical_rule_exists_for_humanities(self):
         """rules 新增「理论审视」档：与 critical 平级，专管理论/思想史文本"""
         mods = {m["key"]: m for m in PROMPT_DIMENSIONS["rules"]["modules"]}
