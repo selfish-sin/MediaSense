@@ -17,11 +17,16 @@ import { watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
  * @param {import('vue').Reactive} deps.route vue-router 的 route（响应式）
  * @param {() => (HTMLElement|Window|null)} deps.getScroller 取当前真正的滚动容器
  * @param {(path: string) => string} [deps.keyOf] 自定义记忆 key，默认取 route.path
+ * @param {number} [deps.settleMs] 切页后的滚动静默窗（默认 300ms），测试可调小
  */
-export function useScrollMemory({ route, getScroller, keyOf = (p) => p }) {
+export function useScrollMemory({ route, getScroller, keyOf = (p) => p, settleMs = 300 }) {
   /** @type {Map<string, number>} key -> scrollTop */
   const memory = new Map()
   let restoreRaf = null
+  // ★ 切页后的静默窗：容器子节点被整体替换时浏览器会把 scrollTop 归零并异步派发
+  //   scroll（实测在切页后 ~60ms 才到）。那时 route.path 已经是新页面，按新路径记账
+  //   要么把旧页位置写到新页，要么把新页刚存/刚恢复的位置删成 0。
+  let quietUntil = 0
 
   function top() {
     const el = getScroller()
@@ -29,11 +34,16 @@ export function useScrollMemory({ route, getScroller, keyOf = (p) => p }) {
     return el === window ? (window.scrollY || 0) : (el.scrollTop || 0)
   }
 
-  function remember(key) {
-    const t = top()
-    // 回到顶部就删掉记忆，避免留下 0 值把下一次恢复钉死在顶部
-    if (t > 0) memory.set(key, t)
-    else memory.delete(key)
+  /**
+   * 记账。
+   * @param {string} key
+   * @param {number} [value] 位置，缺省读当前容器
+   * @param {boolean} [clearWhenTop] 值为 0 时是否清掉记忆。只有用户真的滚回顶部才清；
+   *   切页瞬间读到的 0 是布局抖动，清掉会让「切回恢复」永远从顶部开始。
+   */
+  function remember(key, value = top(), clearWhenTop = false) {
+    if (value > 0) memory.set(key, value)
+    else if (clearWhenTop) memory.delete(key)
   }
 
   function restore(key) {
@@ -45,11 +55,14 @@ export function useScrollMemory({ route, getScroller, keyOf = (p) => p }) {
   }
 
   function onScroll() {
-    remember(keyOf(route.path))
+    if (Date.now() < quietUntil) return
+    remember(keyOf(route.path), top(), true)
   }
 
   watch(() => route.path, async (newPath, oldPath) => {
-    // DOM 还没换，此刻读到的仍是旧页面的位置 → 先存旧页，再恢复新页
+    // DOM 还没换，此刻读到的仍是旧页面的位置 → 先存旧页，再恢复新页。
+    // 注意：若浏览器已经把容器归零，这里读到 0 —— 不能当成「用户滚回顶部」清记忆。
+    quietUntil = Date.now() + settleMs
     if (oldPath) remember(keyOf(oldPath))
     await nextTick()
     // nextTick 只保证 patch 完成，浏览器可能还没算完 scrollHeight；

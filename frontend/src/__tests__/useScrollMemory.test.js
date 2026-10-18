@@ -2,9 +2,17 @@ import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 import { defineComponent, h, reactive, nextTick, createApp } from 'vue'
 import { useScrollMemory } from '../composables/useScrollMemory'
 
-/** 造一个可滚动的假容器：内容高度 2000，视口 500 */
+/** 造一个可滚动的假容器：内容高度 2000，视口 500；记录注册的 scroll 回调 */
 function makeScroller() {
-  return { scrollTop: 0, scrollHeight: 2000, clientHeight: 500, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+  const scroller = {
+    scrollTop: 0,
+    scrollHeight: 2000,
+    clientHeight: 500,
+    handler: null,
+    addEventListener: vi.fn((type, fn) => { if (type === 'scroll') scroller.handler = fn }),
+    removeEventListener: vi.fn(),
+  }
+  return scroller
 }
 
 /** 所有挂载过的 app：afterEach 必须逐个卸载，否则残留的 watcher/延迟恢复
@@ -42,7 +50,7 @@ describe('useScrollMemory', () => {
   it('切走时记下旧页面位置，切回时恢复到原处', async () => {
     const route = reactive({ path: '/models' })
     mountWith(() => {
-      useScrollMemory({ route, getScroller: () => scroller })
+      useScrollMemory({ route, getScroller: () => scroller, settleMs: 0 })
       return () => h('div')
     })
 
@@ -56,10 +64,57 @@ describe('useScrollMemory', () => {
     expect(scroller.scrollTop).toBe(830)
   })
 
+  it('切页瞬间容器被归零，不会把已记住的位置删掉（真实竞态）', async () => {
+    const route = reactive({ path: '/history' })
+    mountWith(() => {
+      useScrollMemory({ route, getScroller: () => scroller, settleMs: 200 })
+      return () => h('div')
+    })
+
+    // 用户滚到 660 并停下（滚动事件已记账）
+    scroller.scrollTop = 660
+    scroller.handler()
+    expect(scroller.scrollTop).toBe(660)
+
+    // 点进详情：切页瞬间浏览器把容器归零，watch 里再读一次只能是 0
+    route.path = '/result/job-1'
+    scroller.scrollTop = 0
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+
+    // 回历史：不能因为那一次 0 就落在顶部
+    route.path = '/history'
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(scroller.scrollTop).toBe(660)
+  })
+
+  it('切页后 ~60ms 才到的归零 scroll 事件不会污染记忆', async () => {
+    const route = reactive({ path: '/history' })
+    mountWith(() => {
+      useScrollMemory({ route, getScroller: () => scroller, settleMs: 200 })
+      return () => h('div')
+    })
+
+    scroller.scrollTop = 480
+    scroller.handler()
+    route.path = '/models'
+    await nextTick()
+
+    // 浏览器在切页之后才派发归零事件：此时 route.path 已是新页面
+    scroller.scrollTop = 0
+    scroller.handler()
+
+    route.path = '/history'
+    await nextTick()
+    await new Promise((r) => setTimeout(r, 10))
+    expect(scroller.scrollTop).toBe(480)
+  })
+
   it('第一次进某页面（无记忆）时落在顶部而不是报错', async () => {
     const route = reactive({ path: '/models' })
     mountWith(() => {
-      useScrollMemory({ route, getScroller: () => scroller })
+      useScrollMemory({ route, getScroller: () => scroller, settleMs: 0 })
       return () => h('div')
     })
 
@@ -70,11 +125,11 @@ describe('useScrollMemory', () => {
     expect(scroller.scrollTop).toBe(0)
   })
 
-  it('滚回顶部后清掉记忆，不把 0 值留给下一次恢复', async () => {
+  it('用户真的滚回顶部后清掉记忆，不把 0 值留给下一次恢复', async () => {
     const route = reactive({ path: '/models' })
     let mem = null
     mountWith(() => {
-      mem = useScrollMemory({ route, getScroller: () => scroller }).memory
+      mem = useScrollMemory({ route, getScroller: () => scroller, settleMs: 0 }).memory
       return () => h('div')
     })
 
@@ -83,16 +138,16 @@ describe('useScrollMemory', () => {
     await nextTick()
     expect(mem.get('/models')).toBe(500)
 
-    scroller.scrollTop = 0 // 在 /history 上滚回顶部
-    route.path = '/templates'
-    await nextTick()
+    // 用户手动滚回顶部（真实滚动事件，不在静默窗内）
+    scroller.scrollTop = 0
+    scroller.handler()
     expect(mem.has('/history')).toBe(false)
   })
 
   it('记忆 key 只看 path：query 变化不应视为换页面', async () => {
     const route = reactive({ path: '/', query: {} })
     mountWith(() => {
-      useScrollMemory({ route, getScroller: () => scroller })
+      useScrollMemory({ route, getScroller: () => scroller, settleMs: 0 })
       return () => h('div')
     })
 
@@ -110,7 +165,7 @@ describe('useScrollMemory', () => {
     const route = reactive({ path: '/models' })
 
     mountWith(() => {
-      useScrollMemory({ route, getScroller: () => window })
+      useScrollMemory({ route, getScroller: () => window, settleMs: 0 })
       return () => h('div')
     })
 
@@ -128,7 +183,7 @@ describe('useScrollMemory', () => {
     const removeSpy = vi.spyOn(window, 'removeEventListener')
     const route = reactive({ path: '/models' })
     const { app } = mountWith(() => {
-      useScrollMemory({ route, getScroller: () => scroller })
+      useScrollMemory({ route, getScroller: () => scroller, settleMs: 0 })
       return () => h('div')
     })
 

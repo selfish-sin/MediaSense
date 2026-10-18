@@ -1,9 +1,10 @@
 <script setup>
-import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
+import { ref, computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useJobStore } from './stores/jobStore'
 import { useThemeStore } from './stores/themeStore'
 import { useScrollMemory } from './composables/useScrollMemory'
+import { HISTORY_ROOT, inHistoryDomain, resolveHistoryMenuTarget } from './utils/navMemory'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 import BilibiliCard from './components/BilibiliCard.vue'
 import BackgroundPanel from './components/BackgroundPanel.vue'
@@ -56,7 +57,20 @@ const liveJobLabel = computed(() => {
   return map[jobStore.jobStatus] || '…'
 })
 
+// ============ 历史域记忆：回「历史记录」时回到上次看的那一页 ============
+// 历史域 = /history（列表）+ /result/*（详情，侧栏高亮本来就把结果页算作历史）。
+// 在详情页切去模型管理再点「历史记录」，期望的是刚才那篇详情，而不是列表第一页；
+// 但人已经在历史域里点「历史」，仍回列表——否则没有入口离开详情页。
+const lastHistoryPath = ref('')
+watch(() => route.fullPath, () => {
+  if (inHistoryDomain(route.path)) lastHistoryPath.value = route.fullPath
+}, { immediate: true })
+
 const handleMenuSelect = (path) => {
+  if (path === HISTORY_ROOT) {
+    router.push(resolveHistoryMenuTarget(route.path, lastHistoryPath.value))
+    return
+  }
   router.push(path)
 }
 
