@@ -259,7 +259,7 @@ class TestRecipes:
         """医理辨析已融入中医讲堂：单一配方、单一 tcm 角色/认知模块，无对比表格、无独立辨析配方"""
         assert not any(x["key"] == "tcm_discern" for x in RECIPES)
         r = next(x for x in RECIPES if x["key"] == "tcm_lecture")
-        assert r["dimensions"]["output"] == "chapters"
+        assert r["dimensions"]["output"] == "tcm_chapters"
         assert r["dimensions"]["rules"] == "deep"
         role_mods = [m["key"] for m in PROMPT_DIMENSIONS["role"]["modules"]]
         mode_mods = [m["key"] for m in PROMPT_DIMENSIONS["mode"]["modules"]]
@@ -567,7 +567,8 @@ class TestPromptTextRestored:
                              "entertainment", "academic_study", "argument",
                              "event", "storytelling"},
             "output": {"summary", "bullets", "qa", "timeline", "chapters",
-                       "study_chapters", "process_ledger", "viewpoints",
+                       "study_chapters", "tcm_chapters", "briefing_report",
+                       "process_ledger", "viewpoints",
                        "comparison", "dialogue", "steps", "freeform"},
             "mode": {"general", "social_science", "tcm", "reality"},
         }
@@ -631,6 +632,64 @@ class TestPromptTextRestored:
             assert kw in tpl, kw
         assert "改进建议" not in tpl.replace("不提改进建议", "")
 
+    # ── 2026-10-18 第二批：中医讲堂 / 现实研判 的专属形态 ──
+    def test_tcm_recipe_uses_tcm_chapters(self):
+        """「🌿 中医讲堂精编」输出形态 = 中医讲堂 · 辨证分章。
+        病根同 deep_research：mode=tcm 授权了五级引文、辨证链、结论分层，
+        通用 chapters 只有三栏，授权落不下去。"""
+        r = next(x for x in RECIPES if x["key"] == "tcm_lecture")
+        assert r["dimensions"]["output"] == "tcm_chapters"
+        assert r["dimensions"]["content_type"] == "lecture"
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            prompt = build_modular_prompt(r["dimensions"], "中医讲座素材")
+        for kw in ("辨证链：", "引文与出处：", "## 术语与流派对照",
+                   "君臣佐使", "克、钱、两、贴、剂", "恬惔"):
+            assert kw in prompt, kw
+        # 三层评价落在形态层，不靠模型自己记 mode 第 7 条
+        for kw in ("共识（视频内各家一致）", "条件性成立", "存疑待考", "[补注]"):
+            assert kw in prompt, kw
+        # 只分层不裁决（与 mode=tcm 第 7 条一致，形态层不得要求站队）
+        assert "不替用户裁决谁家对" in prompt
+
+    def test_tcm_chapters_exclusive_and_chapters_untouched(self):
+        """专属关系：只有中医配方指向 tcm_chapters；通用 chapters 不沾中医栏位"""
+        owners = [r["key"] for r in RECIPES
+                  if r["dimensions"].get("output") == "tcm_chapters"]
+        assert owners == ["tcm_lecture"]
+        chapters = _get_module_template("output", "chapters")
+        assert "辨证链" not in chapters and "引文与出处" not in chapters
+        mod = next(m for m in PROMPT_DIMENSIONS["output"]["modules"]
+                   if m["key"] == "tcm_chapters")
+        assert mod["name"] == "中医讲堂 · 辨证分章"
+        assert "专属" in mod["desc"] and "中医讲堂精编" in mod["desc"]
+
+    def test_briefing_recipe_uses_briefing_report(self):
+        """「🎯 现实研判」输出形态 = 现实研判 · 研判报告；
+        判断只下一次（mode 第 8 条原本同时指向综述与结尾评价，长文会写两遍）"""
+        r = next(x for x in RECIPES if x["key"] == "reality_briefing")
+        assert r["dimensions"]["output"] == "briefing_report"
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            prompt = build_modular_prompt(r["dimensions"], "现实材料")
+        for kw in ("## 关键变量与情景", "## 风险与观察点", "## 整体评价",
+                   "这是全篇唯一的下判断处", "[作者主张]", "[转述意见]",
+                   "[引用数据]", "[延伸]"):
+            assert kw in prompt, kw
+        # 结尾评价只评材料可用性，不再下第二次形势判断
+        assert "这一节只评材料能不能用" in prompt
+        assert "不联网核查" in prompt
+
+    def test_briefing_report_exclusive_and_chapters_untouched(self):
+        """专属关系：只有现实研判指向 briefing_report；通用 chapters 不变"""
+        owners = [r["key"] for r in RECIPES
+                  if r["dimensions"].get("output") == "briefing_report"]
+        assert owners == ["reality_briefing"]
+        chapters = _get_module_template("output", "chapters")
+        assert "关键变量与情景" not in chapters
+        mod = next(m for m in PROMPT_DIMENSIONS["output"]["modules"]
+                   if m["key"] == "briefing_report")
+        assert mod["name"] == "现实研判 · 研判报告"
+        assert "专属" in mod["desc"] and "现实研判" in mod["desc"]
+
     def test_theoretical_rule_exists_for_humanities(self):
         """rules 新增「理论审视」档：与 critical 平级，专管理论/思想史文本"""
         mods = {m["key"]: m for m in PROMPT_DIMENSIONS["rules"]["modules"]}
@@ -652,7 +711,8 @@ class TestPromptTextRestored:
         """输出模块的段落标题与维度展示名一致（2026-10-11 用户明确授权同步为【输出形态】；
         此前正文仍是【输出格式】，是"只改展示名未动正文"的过渡状态）"""
         for key in ("summary", "bullets", "qa", "timeline", "chapters",
-                    "study_chapters", "process_ledger", "viewpoints",
+                    "study_chapters", "tcm_chapters", "briefing_report",
+                    "process_ledger", "viewpoints",
                     "comparison", "dialogue", "steps", "freeform"):
             assert _get_module_template("output", key).startswith("【输出形态】"), key
 
@@ -866,7 +926,7 @@ class TestRealityBriefing:
         r = next(x for x in RECIPES if x["key"] == "reality_briefing")
         assert r["dimensions"]["role"] == "analyst"
         assert r["dimensions"]["mode"] == "reality"
-        assert r["dimensions"]["output"] == "chapters"
+        assert r["dimensions"]["output"] == "briefing_report"
         assert r["dimensions"]["depth"] == "deep"
         # 分析立场必须是 deep：standard 含"不添加视频中未提及的信息"，会与 reality 的 [延伸] 授权冲突
         assert r["dimensions"]["rules"] == "deep"
