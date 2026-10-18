@@ -18,6 +18,29 @@ export const useSettingsStore = defineStore('settings', () => {
     try { localStorage.setItem(USER_RECIPES_KEY, JSON.stringify(userRecipes.value)) } catch { /* 忽略：隐私模式/quota 下降级为不持久化 */ }
   }
   const userRecipes = ref(loadUserRecipes())  // 前端自定义配方
+
+  // ★ 2026-10-18：后端按使用率缩减档位后，本地自定义配方可能还引用已删除的 module_key。
+  //   加载维度时清掉失效键（配方本身保留），否则应用配方会静默回退到默认档、用户看不出差别。
+  function sanitizeUserRecipes(dims) {
+    if (!dims || !userRecipes.value.length) return
+    let changed = false
+    const cleaned = userRecipes.value.map((r) => {
+      const next = {}
+      for (const [dimKey, modKey] of Object.entries(r.dimensions || {})) {
+        const mods = dims[dimKey]?.modules || []
+        if (mods.some((m) => m.key === modKey)) next[dimKey] = modKey
+        else {
+          changed = true
+          console.warn(`[配方] ${r.name || r.key} 的 ${dimKey}=${modKey} 已下线，已从该配方移除`)
+        }
+      }
+      return { ...r, dimensions: next }
+    })
+    if (changed) {
+      userRecipes.value = cleaned
+      persistUserRecipes()
+    }
+  }
   // 合并后的全部配方（供 DimensionSelector 应用条 / TemplatesView 编辑器使用）
   // 去重：避免内置配方被「另存为」前意外生成同 key 副本导致列表出现重复项
   const recipes = computed(() => {
@@ -125,6 +148,7 @@ export const useSettingsStore = defineStore('settings', () => {
       const res = await summaryApi.deepConfig()
       promptDimensions.value = res.dimensions || {}
       backendRecipes.value = res.recipes || []
+      sanitizeUserRecipes(promptDimensions.value)
       if (res.defaults) {
         selectedDimensions.value = { ...res.defaults }
         // 同步到 advancedOptions.dimensions
@@ -259,6 +283,7 @@ export const useSettingsStore = defineStore('settings', () => {
     // 新：模块化提示词
     promptDimensions,
     recipes,
+    userRecipes,      // 2026-10-18：暴露本地配方，便于失效档位清理与测试断言
     selectedDimensions,
     customDimensions,
     fullOverride,

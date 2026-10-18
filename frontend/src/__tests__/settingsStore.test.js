@@ -9,6 +9,7 @@ vi.mock('../utils/api', () => ({
 }))
 
 import { useSettingsStore } from '../stores/settingsStore'
+import { summaryApi } from '../utils/api'
 
 describe('settingsStore 默认转录引擎（消费后端 recommended_engine）', () => {
   let consoleSpy
@@ -141,5 +142,53 @@ describe('settingsStore 任务目标/字幕来源映射（仅生成字幕模式�
     expect(store.subtitleSource).toBe('transcribe')
     store.subtitleSource = 'auto'
     expect(store.advancedOptions.force_transcribe).toBe(false)
+  })
+})
+
+// ── 2026-10-18：后端缩减档位后，本地自定义配方里的失效键要清掉 ──
+describe('settingsStore 本地自定义配方清理', () => {
+  const DIMS = {
+    mode: { modules: [{ key: 'general' }, { key: 'tcm' }] },
+    output: { modules: [{ key: 'summary' }, { key: 'chapters' }] },
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+    vi.clearAllMocks()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('清掉已下线档位，保留配方本身与仍存在的键，并写回 localStorage', async () => {
+    localStorage.setItem('yt_tool_user_recipes', JSON.stringify([
+      { key: 'usr_a', name: 'A', dimensions: { output: 'qa', mode: 'general' } },
+    ]))
+    summaryApi.deepConfig.mockResolvedValue({ dimensions: DIMS, recipes: [], defaults: {} })
+
+    const store = useSettingsStore()
+    await store.loadDeepConfig()
+
+    expect(store.userRecipes).toHaveLength(1)                       // 配方不整条丢
+    expect(store.userRecipes[0].dimensions).toEqual({ mode: 'general' })  // qa 已删
+    expect(JSON.parse(localStorage.getItem('yt_tool_user_recipes'))[0].dimensions)
+      .toEqual({ mode: 'general' })
+  })
+
+  it('没有失效键时不写回 localStorage', async () => {
+    localStorage.setItem('yt_tool_user_recipes', JSON.stringify([
+      { key: 'usr_b', name: 'B', dimensions: { output: 'chapters', mode: 'tcm' } },
+    ]))
+    summaryApi.deepConfig.mockResolvedValue({ dimensions: DIMS, recipes: [], defaults: {} })
+
+    const store = useSettingsStore()
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    await store.loadDeepConfig()
+
+    expect(store.userRecipes[0].dimensions).toEqual({ output: 'chapters', mode: 'tcm' })
+    expect(setItem).not.toHaveBeenCalledWith('yt_tool_user_recipes', expect.anything())
   })
 })
