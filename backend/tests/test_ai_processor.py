@@ -1030,6 +1030,82 @@ class TestAiProcessBatchFailFast:
         assert all('【用户自己写的提示词】' in p and '第 ' in p for p in prompts)
 
 
+# ── 分批合批：分章形态不再产出 N 份综述/评价（2026-10-18）──
+@pytest.mark.asyncio
+class TestAiProcessBatchMerge:
+    """病根：分批时每批都用同一份模板，N 批 = N 份「整体综述」+ N 份「整体评价」，
+    章节编号每批从「第一章」重来。修法：分批只写章节，全篇栏目汇总一次。"""
+
+    LONG = '甲' * 45000          # word_count=3000 → 40000 字/批 → 2 批
+
+    async def _run(self, digest_reply, dimensions=None):
+        prompts = []
+
+        async def _fake(model, prompt, **kw):
+            prompts.append(prompt)
+            if '【分批汇总】' in prompt:
+                return digest_reply, 5, 5, 'glm'
+            # 故意带「第一章」序号，验证合并时会被重排
+            return '### 第一章 [00:00] 甲段\n内容甲', 10, 10, 'glm'
+
+        from services import ai_processor as ap
+        with patch("services.ai_processor.get_model_by_key", return_value=MOCK_CFG), \
+             patch("services.ai_processor._call_ai_with_fallback", side_effect=_fake), \
+             patch("services.ai_processor._record_token_usage"):
+            out, in_tok, out_tok = await ap.ai_process(
+                self.LONG,
+                dimensions=dimensions or {'word_count': '3000', 'output': 'chapters'})
+        return out, prompts, in_tok, out_tok
+
+    async def test_chapters_batches_then_one_whole_digest(self):
+        out, prompts, in_tok, out_tok = await self._run(
+            '## 整体综述\n综述正文\n\n## 整体评价\n评价正文')
+
+        assert len(prompts) == 3                      # 2 批 + 1 次汇总
+        assert sum('【分批汇总】' in p for p in prompts) == 1
+        assert sum('【分批约束' in p for p in prompts) == 2
+        # 装配顺序：综述在前、章节居中、评价在后；全篇栏目只出现一次
+        assert out.startswith('## 整体综述')
+        assert out.count('## 整体综述') == 1
+        assert out.count('## 整体评价') == 1
+        assert '### 第一章 [00:00] 甲段' in out
+        assert '### 第二章' in out                   # 两批的章节连续编号
+        assert out.index('## 整体综述') < out.index('### 第一章') < out.index('## 整体评价')
+        assert (in_tok, out_tok) == (25, 25)          # 汇总那次也记账
+
+    async def test_non_chapter_output_keeps_per_batch_behavior(self):
+        """反防：非分章形态（summary/bullets 等）不介入，仍是逐批独立输出。"""
+        out, prompts, _, _ = await self._run(
+            '不该被调用', dimensions={'word_count': '3000', 'output': 'summary'})
+        assert len(prompts) == 2
+        assert not any('【分批约束' in p or '【分批汇总】' in p for p in prompts)
+        assert out.startswith('# 分批处理结果')
+
+    async def test_digest_failure_keeps_chapters_with_visible_note(self):
+        """汇总失败不能整份丢：章节保留 + 正文里写明失败原因与可重试。"""
+        out, _, _, _ = await self._run('[处理失败: 超时]')
+        assert '### 第一章' in out and '### 第二章' in out
+        assert '全篇栏目' in out and '生成失败' in out and '可重试' in out
+
+# ── 合批纯函数 ──
+class TestBatchMergeHelpers:
+
+    def test_renumber_strips_model_own_ordinals(self):
+        from services.ai_processor import _renumber_chapters
+        text = '## 前言\n### 第一章 甲\nA\n### 2. 乙\nB\n### 丙\nC'
+        out = _renumber_chapters(text)
+        assert '### 第一章 甲' in out
+        assert '### 第二章 乙' in out
+        assert '### 第三章 丙' in out
+        assert '## 前言' in out
+
+    def test_split_h2_sections(self):
+        from services.ai_processor import _split_h2_sections
+        secs = _split_h2_sections('## 整体综述\n甲\n乙\n\n## 整体评价\n丙')
+        assert secs['## 整体综述'] == '甲\n乙'
+        assert secs['## 整体评价'] == '丙'
+
+
 # ── P0-2：单批路径静默丢弃转录正文 ──
 @pytest.mark.asyncio
 class TestContentInjectionSinglePoint:
