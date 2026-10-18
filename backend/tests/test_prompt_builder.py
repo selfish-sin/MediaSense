@@ -598,8 +598,15 @@ class TestPromptTextRestored:
             prompt = build_modular_prompt(r["dimensions"], "理论素材")
         assert "理解先于裁判" in prompt
         assert "时代错置" in prompt
-        for kw in ("## 思想史对话", "## 未解决的问题与张力", "继承", "概念滑移", "论域边界"):
+        for kw in ("## 思想史对话", "## 张力", "继承", "提了问题却没有回答", "概念滑移",
+                   "适用范围", "回过头把前面的内容重新概括",
+                   "不一定只在两股力量之间", "不一定收在一个环节里",
+                   "也不一定只有一处", "不设配额"):
             assert kw in prompt, kw
+        # 张力要是连贯行文而非清单：不许再出现成串的「- 某某：」栏目式列举
+        tpl = _get_module_template("output", "study_chapters")
+        tension = tpl.split("## 张力", 1)[1].split("## 立论评估", 1)[0]
+        assert "\n- " not in tension
         # critical 文本不得再随该配方注入（经验社科尺子退出）
         assert "对可以改进或需补充的方面给出建议" not in prompt
 
@@ -611,7 +618,7 @@ class TestPromptTextRestored:
         assert owners == ["deep_research"]
         chapters = _get_module_template("output", "chapters")
         assert "思想史对话" not in chapters
-        assert "未解决的问题与张力" not in chapters
+        assert "回望重述" not in chapters
         # 展示名要让人看出是专属档位，而不是又一个通用形态
         mod = next(m for m in PROMPT_DIMENSIONS["output"]["modules"]
                    if m["key"] == "study_chapters")
