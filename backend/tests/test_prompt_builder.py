@@ -567,8 +567,8 @@ class TestPromptTextRestored:
                              "entertainment", "academic_study", "argument",
                              "event", "storytelling"},
             "output": {"summary", "bullets", "qa", "timeline", "chapters",
-                       "process_ledger", "viewpoints", "comparison", "dialogue",
-                       "steps", "freeform"},
+                       "study_chapters", "process_ledger", "viewpoints",
+                       "comparison", "dialogue", "steps", "freeform"},
             "mode": {"general", "social_science", "tcm", "reality"},
         }
         for dim_key, keys in expected.items():
@@ -584,22 +584,50 @@ class TestPromptTextRestored:
             for b in banned:
                 assert b not in blob, f"depth={m['key']} 仍写死字数：{b}"
 
-    def test_deep_research_recipe_uses_chapters(self):
-        """「🧠 理论深度研究」输出形态 = 章节分析；
+    def test_deep_research_recipe_uses_study_chapters(self):
+        """「🧠 理论深度研究」输出形态 = 理论深度 · 深度文章（study_chapters）；
         2026-10-11 立场从 critical 改为 theoretical：该配方定位是哲学/理论/思想史，
-        critical 的经验证据观、"偏见"与"改进建议"对历史文本会时代错置"""
+        critical 的经验证据观、"偏见"与"改进建议"对历史文本会时代错置。
+        2026-10-18：chapters 缺思想史对话与张力栏位（模式/立场授权了谱系与概念史，
+        形态里没地方落），故新增专属形态并改指向；chapters 原样留给课程笔记与自由搭配。"""
         r = next(x for x in RECIPES if x["key"] == "deep_research")
         assert r["name"] == "🧠 理论深度研究"
-        assert r["dimensions"]["output"] == "chapters"
+        assert r["dimensions"]["output"] == "study_chapters"
         assert r["dimensions"]["rules"] == "theoretical"
         assert r["dimensions"]["depth"] == "deep"
-        # 拼装后必须真的注入理论审视原则（不是空档位）
+        # 拼装后必须真的注入理论审视原则 + 两节新结构（不是空档位）
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "理论素材")
         assert "理解先于裁判" in prompt
         assert "时代错置" in prompt
+        for kw in ("## 思想史对话", "## 未解决的问题与张力", "继承", "概念滑移", "论域边界"):
+            assert kw in prompt, kw
         # critical 文本不得再随该配方注入（经验社科尺子退出）
         assert "对可以改进或需补充的方面给出建议" not in prompt
+
+    def test_study_chapters_is_exclusive_to_deep_research(self):
+        """专属关系：只有理论深度研究指向 study_chapters；
+        通用「章节分析」不沾这两节（中医/研判/课程笔记不受影响）"""
+        owners = [r["key"] for r in RECIPES
+                  if r["dimensions"].get("output") == "study_chapters"]
+        assert owners == ["deep_research"]
+        chapters = _get_module_template("output", "chapters")
+        assert "思想史对话" not in chapters
+        assert "未解决的问题与张力" not in chapters
+        # 展示名要让人看出是专属档位，而不是又一个通用形态
+        mod = next(m for m in PROMPT_DIMENSIONS["output"]["modules"]
+                   if m["key"] == "study_chapters")
+        assert "专属" in mod["desc"] and "理论深度研究" in mod["desc"]
+
+    def test_study_chapters_defers_to_framework_and_keeps_chapter_discipline(self):
+        """装配后无对撞：标注跟随认知模式（不与 social_science 的 [原文]/[推断] 打架）、
+        张力节只提问题不提改进建议（theoretical 纪律）、章节骨架纪律保留"""
+        tpl = _get_module_template("output", "study_chapters")
+        for kw in ("标注方式跟随所选认知模式", "本模板不另立标签",
+                   "不提改进建议", "按话题推进的逻辑顺序排",
+                   "多个不连续片段", "章节标题实指"):
+            assert kw in tpl, kw
+        assert "改进建议" not in tpl.replace("不提改进建议", "")
 
     def test_theoretical_rule_exists_for_humanities(self):
         """rules 新增「理论审视」档：与 critical 平级，专管理论/思想史文本"""
@@ -622,8 +650,8 @@ class TestPromptTextRestored:
         """输出模块的段落标题与维度展示名一致（2026-10-11 用户明确授权同步为【输出形态】；
         此前正文仍是【输出格式】，是"只改展示名未动正文"的过渡状态）"""
         for key in ("summary", "bullets", "qa", "timeline", "chapters",
-                    "process_ledger", "viewpoints", "comparison", "dialogue",
-                    "steps", "freeform"):
+                    "study_chapters", "process_ledger", "viewpoints",
+                    "comparison", "dialogue", "steps", "freeform"):
             assert _get_module_template("output", key).startswith("【输出形态】"), key
 
     def test_summary_not_merged_with_bullets(self):
