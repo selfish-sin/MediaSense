@@ -248,6 +248,44 @@ def get_model_by_key(key: str) -> Optional[Dict[str, Any]]:
     return dict(row)
 
 
+def model_display_labels(keys) -> Dict[str, str]:
+    """批量把模型 key 映射成展示名「引擎-名称」（模型管理页的叫法）。
+
+    ★ 2026-10-18：日志/进度文案此前直接打印内部 key（`兜底环生效，候选顺序:
+      ['gemini-4-argon-ultra-0-5x', 'gpt-6-astra', ...]`），而页面上同一模型叫
+      「美年达-gemini-4-argon-ultra-0.5x」——两套叫法让用户以为日志里的 ID
+      是错的/硬编码、没跟着模型管理更新。展示名解析必须与前端同源：引擎 + 名称。
+      查不到的 key（模型已删）原样返回，宁可露出 key 也不能显示空白。
+    """
+    wanted = [str(k or '').strip() for k in (keys or [])]
+    wanted = [k for k in dict.fromkeys(wanted) if k]
+    if not wanted:
+        return {}
+    conn = get_connection()
+    try:
+        placeholders = ','.join('?' * len(wanted))
+        rows = conn.execute(
+            f"SELECT key, name, engine FROM model_configs WHERE key IN ({placeholders})",
+            wanted,
+        ).fetchall()
+    finally:
+        conn.close()
+    found: Dict[str, str] = {}
+    for r in rows:
+        name = (r['name'] or '').strip() or r['key']
+        engine = (r['engine'] or '').strip()
+        found[r['key']] = f'{engine}-{name}' if engine else name
+    return {k: found.get(k, k) for k in wanted}
+
+
+def model_display_label(key: str) -> str:
+    """单个模型 key → 展示名「引擎-名称」（查不到退回 key）。"""
+    k = str(key or '').strip()
+    if not k:
+        return ''
+    return model_display_labels([k]).get(k, k)
+
+
 def add_model(key: str, name: str, endpoint: str, api_key: Optional[str] = None,
               model_id: Optional[str] = None, auth_type: str = "bearer",
               temperature: float = 0.3, max_tokens: Optional[int] = None,

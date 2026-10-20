@@ -5,6 +5,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Search, Loader2, ExternalLink, FileText, Cpu, RefreshCcw, ChevronUp, ChevronDown } from 'lucide-vue-next'
 import { jobsApi, exportApi } from '../utils/api'
 import { useModelStore } from '../stores/modelStore'
+import { effectiveModelKey, modelKeyLabel } from '../utils/modelDisplay'
+import { summaryTypeLabel } from '../utils/summaryType'
 import { useRafMarkdown } from '../composables/useMarkdownRender'
 import { renderInline } from '../utils/markdown'
 import { copyText } from '../utils/clipboard'
@@ -106,11 +108,47 @@ const activeSummaryType = computed(() => {
   return job.value?.summary_type || '-'
 })
 
-const activeModel = computed(() => {
+// ★ 实际产出这份正文的模型：早期数据里 job.model 记「首选」（请求的那个），
+//   真正生成正文的是调用链里最后一个成功的模型。直接显示 job.model 时，首选 503、
+//   兜底成功的结果页仍写着首选模型 —— 用户看到的就是「换了模型但实际没换」。
+const actualModelKey = computed(() =>
+  effectiveModelKey(job.value?.ai_call_chain, job.value?.model))
+
+// 本次请求的模型（候选链第一项；没有链时就是 job.model）
+const requestedModelKey = computed(() => {
+  const chain = job.value?.ai_call_chain
+  if (Array.isArray(chain) && chain.length) return chain[0]?.model || ''
+  return job.value?.model || ''
+})
+
+// 历史版本存的是该版本自己的模型（调用链只属于最新一次运行，不能拿来推断旧版本）
+const activeModelKey = computed(() => {
   if (activeVersion.value > 0 && activeVersionResult.value) {
-    return activeVersionResult.value.model || '-'
+    return activeVersionResult.value.model || ''
   }
-  return job.value?.model || '-'
+  return actualModelKey.value
+})
+
+const activeModel = computed(() => modelKeyLabel(modelStore.models, activeModelKey.value) || '-')
+
+// 版本 chip 里的模型：最新版对应 job 的最近一次运行，可用它的调用链还原实际模型
+// （历史数据只把「首选」写进了版本行，直接显示会指向一个已经 503 的模型）
+function versionModelKey(item) {
+  if (!item) return ''
+  if (item.version === job.value?.summary_version) {
+    return effectiveModelKey(job.value?.ai_call_chain, item.model)
+  }
+  return item.model || ''
+}
+
+// 发生了换模型重试时，给「模型」补一句可解释说明（hover 可见）
+const modelFallbackHint = computed(() => {
+  if (activeVersion.value > 0) return ''
+  const chain = job.value?.ai_call_chain
+  const requested = requestedModelKey.value
+  if (!Array.isArray(chain) || chain.length < 2) return ''
+  if (!requested || !activeModelKey.value || requested === activeModelKey.value) return ''
+  return `首选 ${modelKeyLabel(modelStore.models, requested)} 失败后已兜底到当前模型`
 })
 
 // rAF 节流渲染 Markdown（重新总结流式输出逐 token 追加，避免每次追加全量重渲染）
@@ -272,6 +310,13 @@ function handleResummarize(model) {
       job.value.result_text = res.result_text
       if (res.summary_type) job.value.summary_type = res.summary_type
       if (res.dimensions) job.value.dimensions = res.dimensions
+      // ★ 模型/版本号/调用链必须一起回填：此前只更新正文，页面上「模型」还停在
+      //   上一次的 key、版本号也停在旧值 —— 换了模型重跑，看到的仍是旧标签。
+      if (res.model) job.value.model = res.model
+      if (res.summary_version) job.value.summary_version = res.summary_version
+      if (Array.isArray(res.ai_call_chain)) {
+        job.value.ai_call_chain = res.ai_call_chain.length > 1 ? res.ai_call_chain : null
+      }
     }
     isStreaming.value = false
     streamingText.value = ''
@@ -838,10 +883,16 @@ async function copyTranscript() {
       <el-descriptions v-if="job" :column="3" border size="small">
       <el-descriptions-item label="平台">{{ job.platform || '-' }}</el-descriptions-item>
       <el-descriptions-item label="总结类型">
-        {{ activeSummaryType }}
+        {{ summaryTypeLabel(activeSummaryType) }}
         <el-tag v-if="activeVersion > 0" size="small" type="warning" style="margin-left: 4px;">v{{ activeVersion }}</el-tag>
       </el-descriptions-item>
-      <el-descriptions-item label="模型">{{ activeModel }}</el-descriptions-item>
+      <el-descriptions-item label="模型">
+        {{ activeModel }}
+        <!-- 兜底过就说清楚：这里显示的是真正生成正文的模型，不是任务记录里的首选 -->
+        <el-tooltip v-if="modelFallbackHint" :content="modelFallbackHint" placement="top">
+          <el-tag size="small" type="warning" effect="plain" style="margin-left: 4px;">兜底</el-tag>
+        </el-tooltip>
+      </el-descriptions-item>
       <el-descriptions-item label="创建时间">{{ formatTime(job.created_at) }}</el-descriptions-item>
       <el-descriptions-item label="链接" :span="2">
         <el-link
@@ -903,7 +954,13 @@ async function copyTranscript() {
           <span style="font-weight: 500;">v{{ item.version }}</span>
           <el-tag v-if="item.version === 1" size="small" type="success" effect="plain" style="margin: 0 4px; font-size: 10px;">基础</el-tag>
           <el-tag v-if="item.version === job?.summary_version" size="small" type="info" effect="plain" style="margin: 0 4px; font-size: 10px;">最新</el-tag>
-          <span style="font-size: 11px; color: var(--app-text-secondary);">{{ item.summary_type }}</span>
+          <span style="font-size: 11px; color: var(--app-text-secondary);">{{ summaryTypeLabel(item.summary_type) }}</span>
+          <!-- ★ 版本 chip 必须带模型：这排 chip 的用途就是「换模型重生后对比」，
+               只写类型的话几版看起来一模一样，用户没法判断换模型到底有没有生效 -->
+          <span
+            class="version-chip__model"
+            :title="modelKeyLabel(modelStore.models, versionModelKey(item))"
+          >{{ modelKeyLabel(modelStore.models, versionModelKey(item)) }}</span>
           <span style="font-size: 10px; color: var(--app-text-placeholder); margin-left: 4px;">{{ formatTime(item.created_at) }}</span>
           <span style="font-size: 10px; color: var(--app-text-secondary); margin-left: 4px;">{{ item.char_count }}字</span>
         </div>
@@ -1178,6 +1235,16 @@ async function copyTranscript() {
 .version-chip.active {
   border-color: var(--app-accent-1);
   background: rgba(var(--app-accent-1-rgb, 56, 189, 248), 0.15);
+}
+/* 版本 chip 里的模型名：太长时省略，完整名走 title 悬停 */
+.version-chip__model {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--app-text-secondary);
+  margin-left: 4px;
 }
 
 /* 搜索命中高亮：<mark> 由脚本在渲染后的 DOM 上插入

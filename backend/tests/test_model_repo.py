@@ -10,6 +10,7 @@ from db.model_repo import (
     update_model, delete_model,
     get_default_model_key, set_default_model,
     get_default_correct_model_key, set_default_correct_model,
+    model_display_label, model_display_labels,
 )
 
 
@@ -197,3 +198,35 @@ class TestDefaultCorrectModel:
         set_default_correct_model("b")
         assert get_default_model_key() == "a"
         assert get_default_correct_model_key() == "b"
+
+
+class TestModelDisplayLabel:
+    """日志/进度文案里的模型名必须与模型管理页同源（引擎-名称）。
+
+    回归背景（2026-10-18）：日志直接打印内部 key（`候选顺序: ['gpt-6-astra', ...]`），
+    而页面上同一模型叫「浮生云算-gpt-6.1-sol」——用户以为是硬编码的错 ID。
+    """
+
+    def test_engine_prefix(self):
+        add_model("gpt-6-astra", "gpt-6.1-sol", "https://x.com", engine="浮生云算")
+        assert model_display_label("gpt-6-astra") == "浮生云算-gpt-6.1-sol"
+
+    def test_no_engine_uses_name(self):
+        add_model("bare", "裸名称", "https://x.com")
+        assert model_display_label("bare") == "裸名称"
+
+    def test_unknown_key_returns_key(self):
+        """模型已删：宁可露出 key，也不能显示空白（否则日志看不出是谁）"""
+        assert model_display_label("ghost") == "ghost"
+        assert model_display_label("") == ""
+
+    def test_batch_preserves_order_and_fills_missing(self):
+        add_model("m1", "M1", "https://x.com", engine="引擎A")
+        labels = model_display_labels(["ghost", "m1", "m1", ""])
+        assert list(labels) == ["ghost", "m1"]
+        assert labels["m1"] == "引擎A-M1"
+        assert labels["ghost"] == "ghost"
+
+    def test_empty_input(self):
+        assert model_display_labels([]) == {}
+        assert model_display_labels(None) == {}

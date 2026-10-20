@@ -13,7 +13,8 @@ from typing import Optional, Tuple, Dict, Any, List
 import httpx
 
 from config import DEFAULT_MODEL
-from db.model_repo import get_model_by_key, get_default_model_key, NO_MODEL_HINT
+from db.model_repo import (get_model_by_key, get_default_model_key, NO_MODEL_HINT,
+                           model_display_label)
 from db.database import get_connection
 from services import ai_cache
 from services.prompts import (
@@ -444,11 +445,15 @@ async def _call_ai_with_fallback(
 
     call_chain（可选 list）：每次尝试都追加 {model, ok, reason}，供任务结果展示实际调用链。
     """
-    from db.model_repo import resolve_ai_candidates
+    from db.model_repo import resolve_ai_candidates, model_display_labels
 
     candidates = resolve_ai_candidates(model)
+    # ★ 日志一律用「引擎-名称」（模型管理页的叫法），不打印内部 key：
+    #   两套叫法会让用户以为日志里的 ID 是错的/硬编码（2026-10-18）
+    labels = model_display_labels(candidates)
     if len(candidates) > 1:
-        logger.info(f'[{job_id}] 兜底环生效，候选顺序: {candidates}')
+        logger.info(f'[{job_id}] 兜底环生效，候选顺序: '
+                    f'{" → ".join(labels.get(c, c) for c in candidates)}')
 
     content, in_tok, out_tok = '', 0, 0
     used = candidates[0]
@@ -460,16 +465,17 @@ async def _call_ai_with_fallback(
     usage_state: dict = {}
 
     for idx, cand in enumerate(candidates):
+        cand_label = labels.get(cand, cand)
         if idx > 0:
             # 换模型决策同时落盘（logger）与推送（socket）：纯 socket 日志服务端排障时不可见
-            logger.info(f'[{job_id}] 换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand}')
+            logger.info(f'[{job_id}] 换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand_label}')
             if sio:
                 from socket_handlers import emit_log
-                await emit_log(sio, job_id, f'🔄 自动换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand}')
+                await emit_log(sio, job_id, f'🔄 自动换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand_label}')
 
         model_cfg = get_model_by_key(cand)
         if not model_cfg:
-            reason = f'模型 {cand} 不存在'
+            reason = f'模型 {cand_label} 不存在'
             logger.warning(f'[{job_id}] {reason}')
             failures.append((cand, reason))
             if call_chain is not None:
@@ -503,7 +509,7 @@ async def _call_ai_with_fallback(
                 call_chain.append({'model': cand, 'ok': True, 'reason': ''})
             if idx > 0 and sio:
                 from socket_handlers import emit_log
-                await emit_log(sio, job_id, f'✅ 已自动切换到模型 {cand} 完成')
+                await emit_log(sio, job_id, f'✅ 已自动切换到模型 {cand_label} 完成')
             return content, in_tok, out_tok, used
 
         reason = _strip_sentinel(content)
@@ -513,7 +519,7 @@ async def _call_ai_with_fallback(
 
         if state.get('emitted'):
             # 已吐字：换模型会造成内容混血，放弃兜底
-            logger.warning(f'[{job_id}] 模型 {cand} 在已输出内容后失败，不再换模型: {reason}')
+            logger.warning(f'[{job_id}] 模型 {cand_label} 在已输出内容后失败，不再换模型: {reason}')
             return content, in_tok, out_tok, cand
         if idx == len(candidates) - 1:
             break
@@ -721,13 +727,15 @@ async def ai_process(
             )
         if sio:
             from socket_handlers import emit_progress, emit_log
-            await emit_progress(sio, job_id, 'ai', 0, f'正在调用 AI ({model})...')
+            await emit_progress(sio, job_id, 'ai', 0,
+                                f'正在调用 AI ({model_display_label(model)})...')
             legacy_label = dimensions_to_legacy_summary_type(dimensions)
             await emit_log(sio, job_id, f'模块化提示词 | 等效类型: {legacy_label}')
     else:
         if sio:
             from socket_handlers import emit_progress, emit_log
-            await emit_progress(sio, job_id, 'ai', 0, f'正在调用 AI ({model})...')
+            await emit_progress(sio, job_id, 'ai', 0,
+                                f'正在调用 AI ({model_display_label(model)})...')
             await emit_log(sio, job_id, f'总结类型: {summary_type}')
 
         # 旧路径：从 SUMMARY_PROMPTS 查找（保留兼容）
@@ -1087,8 +1095,9 @@ async def correct_transcript(
 
     if sio:
         from socket_handlers import emit_progress, emit_log
-        await emit_progress(sio, job_id, 'correct', 0, f'AI 校正转录文本（{model}）...')
-        await emit_log(sio, job_id, f'🔧 开始 AI 校正（模型: {model}，领域: {_CORRECTION_DOMAIN_LABELS.get(domain, domain)}）')
+        _model_label = model_display_label(model)
+        await emit_progress(sio, job_id, 'correct', 0, f'AI 校正转录文本（{_model_label}）...')
+        await emit_log(sio, job_id, f'🔧 开始 AI 校正（模型: {_model_label}，领域: {_CORRECTION_DOMAIN_LABELS.get(domain, domain)}）')
 
     # ★ 按行/标记边界分块，避免在时间戳标记中间硬切。
     #   块必须小：实测商汤系模型流式 ~18-40 token/s，600s 单轮总超时下
@@ -1245,6 +1254,9 @@ async def correct_transcript_with_fallback(
         candidates = [model] + [k for k in fallback_models if k != model]
         if max_fallbacks is not None:
             candidates = candidates[:max_fallbacks + 1]
+    # 日志统一「引擎-名称」（与模型管理页同一叫法），不打印内部 key
+    from db.model_repo import model_display_labels
+    labels = model_display_labels(candidates)
     last_error: Optional[Exception] = None
     # ★ 跨候选累计的 token（2026-10-13）：失败候选跑掉的 token 也是真金白银
     spent_in = 0
@@ -1253,12 +1265,13 @@ async def correct_transcript_with_fallback(
     async def _try_candidates():
         nonlocal last_error, spent_in, spent_out
         for idx, cand in enumerate(candidates):
+            cand_label = labels.get(cand, cand)
             if idx > 0:
                 # 换模型决策同时落盘（logger）与推送（socket）：纯 socket 日志服务端排障时不可见
-                logger.info(f'[{job_id}] 校正换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand}')
+                logger.info(f'[{job_id}] 校正换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand_label}')
                 if sio:
                     from socket_handlers import emit_log
-                    await emit_log(sio, job_id, f'🔄 自动换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand}')
+                    await emit_log(sio, job_id, f'🔄 自动换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand_label}')
             try:
                 corrected, in_tok, out_tok, stats = await correct_transcript(
                     text, model=cand, sio=sio, job_id=job_id, domain=domain,
@@ -1268,10 +1281,10 @@ async def correct_transcript_with_fallback(
                 raise
             except Exception as e:
                 last_error = e
-                logger.warning(f'[{job_id}] 校正模型 {cand} 抛异常：{e}')
+                logger.warning(f'[{job_id}] 校正模型 {cand_label} 抛异常：{e}')
                 if sio:
                     from socket_handlers import emit_log
-                    await emit_log(sio, job_id, f'⚠ 模型 {cand} 校正失败：{e}')
+                    await emit_log(sio, job_id, f'⚠ 模型 {cand_label} 校正失败：{e}')
                 continue
 
             spent_in += in_tok
@@ -1280,7 +1293,7 @@ async def correct_transcript_with_fallback(
             total = stats.get('total_chunks', 0)
             dead = stats.get('failed_chunks', 0) + stats.get('integrity_warnings', 0)
             if total > 0 and dead >= total:
-                last_error = Exception(f'模型 {cand} 全部批次校正无效（失败 {stats.get("failed_chunks", 0)}/完整性 {stats.get("integrity_warnings", 0)}/共 {total} 批）')
+                last_error = Exception(f'模型 {cand_label} 全部批次校正无效（失败 {stats.get("failed_chunks", 0)}/完整性 {stats.get("integrity_warnings", 0)}/共 {total} 批）')
                 logger.warning(f'[{job_id}] {last_error}，视为该模型不可用')
                 if sio:
                     from socket_handlers import emit_log
@@ -1289,10 +1302,13 @@ async def correct_transcript_with_fallback(
 
             if idx > 0 and sio:
                 from socket_handlers import emit_log
-                await emit_log(sio, job_id, f'✅ 已自动切换到模型 {cand} 完成校正')
+                await emit_log(sio, job_id, f'✅ 已自动切换到模型 {cand_label} 完成校正')
             return corrected, spent_in, spent_out, stats, cand
 
-        raise Exception(f'所有候选模型均无法完成校正（尝试: {"、".join(candidates)}）；最后原因: {last_error}')
+        raise Exception(
+            f'所有候选模型均无法完成校正'
+            f'（尝试: {"、".join(labels.get(c, c) for c in candidates)}）；最后原因: {last_error}'
+        )
 
     # ★ 整体超时外壳（2026-10-13）：与 ai_process 的 1800s 同级，防止长转录
     #   按块累加挂数小时；超限抛可行动异常（不是裸 TimeoutError）。
@@ -1384,30 +1400,34 @@ async def run_with_fallback(
     on_success(content, model_key, in_tok, out_tok) -> Any：成功后的处理与返回值。
     返回 on_success 的结果；全部候选失败则抛出最后一个异常。
     """
-    from db.model_repo import resolve_ai_candidates
+    from db.model_repo import resolve_ai_candidates, model_display_labels
 
     candidates = resolve_ai_candidates(model)
+    # 与流式路径同一规则：日志用「引擎-名称」，不打印内部 key
+    labels = model_display_labels(candidates)
     if len(candidates) > 1:
-        logger.info(f'[{job_id}] {step_name} 兜底环生效，候选顺序: {candidates}')
+        logger.info(f'[{job_id}] {step_name} 兜底环生效，候选顺序: '
+                    f'{" → ".join(labels.get(c, c) for c in candidates)}')
 
     last_error: Optional[Exception] = None
     last_detail: str = ''
     for idx, cand in enumerate(candidates):
+        cand_label = labels.get(cand, cand)
         # ★ 每个候选尝试前查取消（2026-10-06 排查）：非流式路径此前全程不查取消，
         #   思考期取消的任务会继续把打标签/导图的剩余候选烧完（实测 d5615485）
         _check_cancelled(job_id)
         model_cfg = get_model_by_key(cand)
         if not model_cfg:
-            last_error = Exception(f'模型 {cand} 不存在')
+            last_error = Exception(f'模型 {cand_label} 不存在')
             last_detail = '模型不存在'
             if call_chain is not None:
                 call_chain.append({'model': cand, 'ok': False, 'reason': last_detail})
             continue
         if idx > 0:
-            logger.info(f'[{job_id}] {step_name} 换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand}')
+            logger.info(f'[{job_id}] {step_name} 换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand_label}')
             if sio:
                 from socket_handlers import emit_log
-                await emit_log(sio, job_id, f'🔄 {step_name}自动换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand}')
+                await emit_log(sio, job_id, f'🔄 {step_name}自动换模型重试（候选 {idx + 1}/{len(candidates)}）：{cand_label}')
         try:
             content, in_tok, out_tok = await _post_chat_once(
                 model_cfg, build_payload(model_cfg), timeout,
@@ -1422,7 +1442,7 @@ async def run_with_fallback(
             #   （如"无权访问 xxx 分组""账号池耗尽"）。最终抛给上层/推给前端的是这个 detail，
             #   否则一次具体的鉴权/额度失败会被降级成人看不懂的状态码。
             last_detail = describe_http_error(e) if isinstance(e, httpx.HTTPStatusError) else str(e)
-            logger.warning(f'[{job_id}] {step_name} 模型 {cand} 失败: {last_detail}')
+            logger.warning(f'[{job_id}] {step_name} 模型 {cand_label} 失败: {last_detail}')
             if call_chain is not None:
                 call_chain.append({'model': cand, 'ok': False, 'reason': last_detail})
             continue
@@ -1432,7 +1452,7 @@ async def run_with_fallback(
         if not (content or '').strip():
             last_error = Exception('模型返回空内容（可能只输出了思考过程）')
             last_detail = str(last_error)
-            logger.warning(f'[{job_id}] {step_name} 模型 {cand} 返回空内容，视为失败换下一候选')
+            logger.warning(f'[{job_id}] {step_name} 模型 {cand_label} 返回空内容，视为失败换下一候选')
             if call_chain is not None:
                 call_chain.append({'model': cand, 'ok': False, 'reason': last_detail})
             continue
@@ -1441,11 +1461,13 @@ async def run_with_fallback(
             call_chain.append({'model': cand, 'ok': True, 'reason': ''})
         if idx > 0 and sio:
             from socket_handlers import emit_log
-            await emit_log(sio, job_id, f'✅ {step_name}已自动切换到模型 {cand} 完成')
+            await emit_log(sio, job_id, f'✅ {step_name}已自动切换到模型 {cand_label} 完成')
         return on_success(content, cand, in_tok, out_tok) if on_success else content
 
     raise Exception(
-        f'{step_name}所有候选模型均失败（尝试: {"、".join(candidates)}）；最后原因: {last_detail or last_error}'
+        f'{step_name}所有候选模型均失败'
+        f'（尝试: {"、".join(labels.get(c, c) for c in candidates)}）；'
+        f'最后原因: {last_detail or last_error}'
     )
 
 

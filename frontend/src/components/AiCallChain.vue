@@ -8,7 +8,7 @@
 import { computed } from 'vue'
 import { RefreshCcw } from 'lucide-vue-next'
 import { useModelStore } from '../stores/modelStore'
-import { modelDisplayName } from '../utils/modelDisplay'
+import { modelKeyLabel } from '../utils/modelDisplay'
 
 const props = defineProps({
   // [{ model, ok, reason }, ...]
@@ -21,8 +21,7 @@ const visible = computed(() => Array.isArray(props.chain) && props.chain.length 
 
 /** 调用链里存的是模型 key；能查到配置就显示「引擎-名称」，查不到（模型已删）就退回 key */
 function modelLabel(key) {
-  const m = modelStore.models.find((x) => x.key === key)
-  return m ? modelDisplayName(m) : key
+  return modelKeyLabel(modelStore.models, key)
 }
 </script>
 

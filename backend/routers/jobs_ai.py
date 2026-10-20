@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException
 from models.schemas import SuccessResponse
 from db.job_repo import (get_job, update_job, save_summary_version, get_summary_history,
                          get_summary_version, append_summary_version)
-from db.model_repo import get_default_model_key
+from db.model_repo import get_default_model_key, model_display_label
 from services.naming import derived_sibling
 
 logger = logging.getLogger(__name__)
@@ -52,6 +52,12 @@ async def resummarize_job(job_id: str, body: dict):
     opts = body.get('options') or job.get('options') or {}
     # ★ 模块化提示词：优先使用请求体中的 dimensions，其次原始 job 的 options.dimensions
     dimensions = body.get('dimensions') or opts.get('dimensions')
+    # ★ 类型闸门：历史任务的 options.dimensions 可能是字符串（外部脚本/旧前端把对象
+    #   存成了 "@{role=...}" 文本）。直接传给 build_modular_prompt 会在 dict.update
+    #   处抛 ValueError → 重新总结 500，用户以为是"换模型没生效"。非 dict 一律当作
+    #   未配置，退回 summary_type 的旧模板。
+    if not isinstance(dimensions, dict):
+        dimensions = None
 
     summary_options = {
         'word_count': opts.get('word_count', '不限'),
@@ -98,20 +104,28 @@ async def resummarize_job(job_id: str, body: dict):
                 logger.info(f"任务 {job_id} v{current_version} 已存档到 summary_history")
 
     # 更新job状态
+    # ★ 同时清掉上一轮的调用链：这次重跑还没产生新的链，留着旧链会让结果页
+    #   显示「上次调用了谁」（换模型后尤其误导，看起来像模型没换）
     update_job(job_id, status='summarizing', progress_msg='重新AI处理中...',
-               summary_type=summary_type, model=model)
+               summary_type=summary_type, model=model, ai_call_chain=None)
 
     # 运行AI处理
     try:
         from services.ai_processor import ai_process, generate_tags
         from main import sio
 
+        ai_ctx: dict = {}
         result_text, in_tok, out_tok = await ai_process(
             text_content, summary_type=summary_type, model=model,
             sio=sio, job_id=job_id, summary_options=summary_options,
-            dimensions=dimensions,
+            dimensions=dimensions, ctx=ai_ctx,
             bypass_cache=True,  # ★ 显式重跑（"重新总结"）不读缓存：用户要的是重新生成
         )
+        # 本次实际调用链（换过模型才有展示价值，与 main.py 的落库口径一致）
+        ai_chain = ai_ctx.get('call_chain') or []
+        # ★ 真正产出正文的模型：兜底成功时首选已失败，继续写首选会让「模型」标签、
+        #   版本记录和导出文档信息全都指向一个没跑成的模型（用户看到的就是"换模型没生效"）
+        used_model = next((s.get('model') for s in reversed(ai_chain) if s.get('ok')), model)
 
         # ★ 契约检查（镜像 main.py）：AI 层失败返回 [处理失败: ...] 哨兵串时必须显式失败，
         #   否则会被当作正常结果写盘并标记 completed
@@ -134,7 +148,7 @@ async def resummarize_job(job_id: str, body: dict):
         #     此前一律当 [] 写库，用户点一次「生成标签」就把已有标签清空了。
         tags = None
         try:
-            tags = await generate_tags(text_content, model=model, sio=sio, job_id=job_id,
+            tags = await generate_tags(text_content, model=used_model, sio=sio, job_id=job_id,
                                        bypass_cache=True)
         except Exception as e:
             logger.warning(f"任务 {job_id} 自动打标签异常: {e}")
@@ -155,10 +169,11 @@ async def resummarize_job(job_id: str, body: dict):
         _written = update_job(job_id, status='completed',
                               result_text=result_text,
                               summary_type=summary_type,
-                              model=model,
+                              model=used_model,
                               files=new_files,
                               token_usage={'input': in_tok, 'output': out_tok},
                               tags=tags,
+                              ai_call_chain=ai_chain if len(ai_chain) > 1 else None,
                               error=None)
         if not _written:
             logger.warning(
@@ -173,7 +188,7 @@ async def resummarize_job(job_id: str, body: dict):
         #   版本号互相覆盖，且 current_version 可能与历史表脱节。
         new_version = append_summary_version(
             job_id=job_id,
-            summary_type=summary_type, model=model,
+            summary_type=summary_type, model=used_model,
             result_text=result_text,
             tags=tags,
             token_usage={'input': in_tok, 'output': out_tok},
@@ -184,11 +199,22 @@ async def resummarize_job(job_id: str, body: dict):
         else:
             update_job(job_id, summary_version=new_version)
 
-        logger.info(f"任务 {job_id} 重新总结完成 v{new_version}: type={summary_type}, tokens in={in_tok} out={out_tok}")
+        # 模型用「引擎-名称」打印（与模型管理页/结果页同一叫法）；内部 key 只在两者不同时附注
+        logger.info(f"任务 {job_id} 重新总结完成 v{new_version}: type={summary_type}, "
+                    f"model={model_display_label(used_model)}"
+                    f"{'' if used_model == model else f'(请求 {model_display_label(model)})'}"
+                    f", tokens in={in_tok} out={out_tok}")
         return {
             "success": True,
             "job_id": job_id,
             "result_text": result_text,
+            # ★ 模型/类型/版本号/调用链一起回传：前端只拿 result_text 的话，
+            #   页面上「模型」和「最新版本」标签会停在重跑前的旧值。
+            "model": used_model,
+            "requested_model": model,
+            "summary_type": summary_type,
+            "summary_version": new_version,
+            "ai_call_chain": ai_chain,
             "token_usage": {"input": in_tok, "output": out_tok},
             "tags": tags,
             "message": "重新总结完成"

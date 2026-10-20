@@ -11,12 +11,15 @@ import {
   getJobActionModel,
 } from '../utils/jobActions'
 import { jobStatusLabel, jobStatusTagType } from '../utils/jobStatus'
+import { effectiveModelKey, modelKeyLabel } from '../utils/modelDisplay'
+import { useModelStore } from '../stores/modelStore'
 import { failureLabel, failureTitle } from '../utils/jobFailure'
 import { isDialogCancel } from '../utils/errorNotice'
 import { useContainerWidth } from '../composables/useContainerWidth'
 import { HISTORY_COLUMN_BREAKPOINTS, resolveTableLayout } from '../utils/tableLayout'
 
 const router = useRouter()
+const modelStore = useModelStore()
 
 const jobs = ref([])
 const total = ref(0)
@@ -463,6 +466,8 @@ const layout = computed(() => resolveTableLayout(tableWidth.value, HISTORY_COLUM
 
 onMounted(() => {
   loadJobs()
+  // 模型列要显示「引擎-名称」：模型列表为空时先拉一次（幂等，失败只影响列文案退回 key）
+  if (!modelStore.models.length) modelStore.loadModels()
 })
 </script>
 
@@ -570,7 +575,13 @@ onMounted(() => {
             >{{ failureLabel(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="layout === 'full'" prop="model" label="模型" min-width="120" show-overflow-tooltip />
+        <!-- 模型列：列表接口给的是 key，直接渲染会出现裸 key（与下拉里的「引擎-名称」两套叫法）；
+             兜底过的任务显示真正产出结果的模型（链里最后一个成功项） -->
+        <el-table-column v-if="layout === 'full'" label="模型" min-width="120" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ modelKeyLabel(modelStore.models, effectiveModelKey(row.ai_call_chain, row.model)) || '-' }}
+          </template>
+        </el-table-column>
         <el-table-column v-if="layout === 'full'" label="创建时间" min-width="150">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>

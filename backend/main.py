@@ -32,7 +32,7 @@ from config import (
 import config
 from db.database import init_db, get_connection
 from db.job_repo import get_job, update_job, finish_job, fail_interrupted_jobs
-from db.model_repo import get_default_model_key
+from db.model_repo import get_default_model_key, model_display_label
 from services.naming import derived_sibling as _derived_sibling
 from socket_handlers import emit_log, register_socket_events
 
@@ -1070,7 +1070,10 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
 
         await emit_log(sio, job_id, '=' * 60)
         await emit_log(sio, job_id, f'开始处理任务 {job_id}')
-        await emit_log(sio, job_id, f'输入类型: {input_type} | 模型: {model} | 总结类型: {summary_type}')
+        # ★ 模型用「引擎-名称」（模型管理页叫法）：此前打印内部 key，与页面上
+        #   看到的模型名对不上，用户会误以为日志里的 ID 是错的/没更新（2026-10-18）
+        _model_label = model_display_label(model)
+        await emit_log(sio, job_id, f'输入类型: {input_type} | 模型: {_model_label} | 总结类型: {summary_type}')
 
         # ===== Step 1: 获取转录文本（按输入类型分发到策略函数） =====
         if input_type == 'text':
@@ -1144,7 +1147,9 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
             #   （实测 default_correct_model=longcat-2-0 已不在模型表）——环会跳过它但
             #   每次白耗一个候选槽位并刷"模型不存在"，直接落回总结模型
             if not get_model_by_key(correct_model):
-                await emit_log(sio, job_id, f'⚠ 校正模型 {correct_model} 不存在（已被删除），改用总结模型 {model}')
+                await emit_log(sio, job_id,
+                               f'⚠ 校正模型 {model_display_label(correct_model)} 不存在（已被删除），'
+                               f'改用总结模型 {model_display_label(model)}')
                 logger.warning(f'[{job_id}] 校正模型 {correct_model} 不存在，回退总结模型 {model}')
                 correct_model = model
             # 校正领域模板：default=通用 / tcm=中医（未知值由 correct_transcript 回退 default）
@@ -1309,7 +1314,11 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
             }
 
             # ★ 模块化提示词：从 options 中提取 dimensions（由 create_job 存入）
+            #   类型闸门：外部脚本可能把对象存成字符串（"@{role=...}"），直接进
+            #   build_modular_prompt 会在 dict.update 抛 ValueError → 任务 500。
             dimensions = options.get('dimensions')
+            if not isinstance(dimensions, dict):
+                dimensions = None
 
             # ★ 深度研究模式检测
             # 2026-10-17：删除「长文本 ≥5000 字自动切成某个写死模型」的旧策略——
@@ -1324,6 +1333,8 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
             _bypass_cache = bool(options.get('bypass_cache', False))
             if _bypass_cache:
                 await emit_log(sio, job_id, '⏭ 已忽略 AI 缓存（用户勾选），将全新生成')
+            # ctx 收实际 AI 调用链：兜底环换过模型时，任务结果里能看到"这次实际调了谁"
+            ai_ctx: dict = {}
             if is_research:
                 result_text, in_tok, out_tok = await asyncio.wait_for(
                     research_process(
@@ -1333,8 +1344,6 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
                     timeout=3600.0,
                 )
             else:
-                # ctx 收实际 AI 调用链：兜底环换过模型时，任务结果里能看到"这次实际调了谁"
-                ai_ctx: dict = {}
                 result_text, in_tok, out_tok = await asyncio.wait_for(
                     ai_process(
                         text_content, summary_type=summary_type, model=model,
@@ -1343,12 +1352,16 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
                     ),
                     timeout=1800.0,
                 )
-                if ai_ctx.get('call_chain'):
-                    result['ai_call_chain'] = ai_ctx['call_chain']
-                    # 落库：兜底环换过模型时，结果页要能看到"这次实际调了谁、哪个挂了"。
-                    # 有换模型（>1 次尝试）才存，单次成功没有展示价值。
-                    if len(ai_ctx['call_chain']) > 1:
-                        update_job(job_id, ai_call_chain=ai_ctx['call_chain'])
+                _chain = ai_ctx.get('call_chain') or []
+                if _chain:
+                    result['ai_call_chain'] = _chain
+                    # ★ model 记「真正产出正文的那个」：兜底成功时首选模型已 503，
+                    #   继续记首选会让列表/导出/结果页都写着没跑成的模型（用户看到的就是"换模型没生效"）。
+                    #   首选与失败原因仍完整保留在 ai_call_chain 里。
+                    model = next((s.get('model') for s in reversed(_chain) if s.get('ok')), model)
+                    # 落库：有换模型（>1 次尝试）才存，单次成功没有展示价值。
+                    update_job(job_id, model=model,
+                               ai_call_chain=_chain if len(_chain) > 1 else None)
 
             # ★ 契约检查：AI 层失败时返回哨兵串（[处理失败: ...]）而非抛异常，
             #   若不拦截会被当作正常结果写盘并标记 success=True，用户看到的“总结”其实是错误。

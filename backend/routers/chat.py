@@ -1063,11 +1063,13 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
             #   追问全线 400，点「重新生成」只是再撞一次同一个 400。
             #   候选顺序走 model_repo.resolve_ai_candidates 单点：环未启用 = 只有首选，
             #   行为与改动前完全一致（失败即失败，不擅自改语义）。
-            from db.model_repo import resolve_ai_candidates
+            from db.model_repo import resolve_ai_candidates, model_display_labels
 
             candidates = resolve_ai_candidates(model_key)
             if len(candidates) > 1:
-                logger.info(f"[chat] 兜底环生效，候选顺序: {candidates}")
+                _labels = model_display_labels(candidates)
+                logger.info(f"[chat] 兜底环生效，候选顺序: "
+                            f"{' → '.join(_labels.get(c, c) for c in candidates)}")
 
             async def _stream_one(cand_cfg: dict, cand_key: str, sink: dict):
                 """推流单个候选，结果写回 sink（async generator 拿不到 return 值）。

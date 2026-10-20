@@ -30,6 +30,11 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }))
 vi.mock('../utils/api', () => ({ jobsApi: apiMocks, exportApi: { batch: vi.fn() } }))
+// HistoryView 的「模型」列要显示「引擎-名称」，为此引入了 modelStore（2026-10-18）。
+// 本用例只关心全选逻辑，桩掉 store 即可：不装 pinia，也就不碰真实模型列表接口。
+vi.mock('../stores/modelStore', () => ({
+  useModelStore: () => ({ models: [], loadModels: vi.fn() }),
+}))
 
 function job(id, title) {
   return { id, title, status: 'completed', platform: 'bili', model: 'm', created_at: '2026-10-13 10:00:00' }

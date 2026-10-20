@@ -526,6 +526,69 @@ class TestResummarizeRouter:
 
     @patch("routers.jobs_ai.get_job")
     @patch("routers.jobs_ai.update_job")
+    def test_fallback_persists_actual_model_and_chain(self, mock_update, mock_get, client, tmp_path):
+        """兜底成功时：落库/返回都记实际产出模型，首选只留在调用链里。
+
+        回归背景：此前一律写请求模型，结果页「模型」永远显示那个已经 503 的首选，
+        用户换了模型重跑也看不出变化。
+        """
+        mock_get.return_value = self._job(tmp_path, status="failed")
+        chain = [
+            {"model": "m1", "ok": False, "reason": "HTTP 503: All available accounts exhausted"},
+            {"model": "m2", "ok": True, "reason": ""},
+        ]
+
+        async def fake_ai(*args, **kwargs):
+            kwargs["ctx"]["call_chain"] = chain
+            return "结果内容", 10, 20
+
+        with patch("services.ai_processor.ai_process", new=fake_ai), \
+             patch("services.ai_processor.generate_tags", new=AsyncMock(return_value=[])), \
+             patch("routers.jobs_ai.append_summary_version", return_value=2) as mock_append, \
+             patch("main.sio", None):
+            resp = client.post("/api/jobs/j1/summarize", json={"model": "m1"})
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["model"] == "m2", "返回的应是实际产出模型"
+        assert body["requested_model"] == "m1", "请求模型必须单独保留（排障要看首选是谁）"
+        assert body["ai_call_chain"] == chain
+        assert body["summary_version"] == 2
+
+        completed = [c for c in mock_update.call_args_list if c.kwargs.get("status") == "completed"]
+        assert completed, "必须写入 completed"
+        assert completed[0].kwargs["model"] == "m2"
+        assert completed[0].kwargs["ai_call_chain"] == chain
+        assert mock_append.call_args.kwargs["model"] == "m2"
+
+    @patch("routers.jobs_ai.get_job")
+    @patch("routers.jobs_ai.update_job")
+    def test_non_dict_dimensions_falls_back_to_legacy(self, mock_update, mock_get, client, tmp_path):
+        """options.dimensions 是字符串（旧数据/外部脚本）时不能 500。
+
+        回归背景：直接把它交给 build_modular_prompt 会在 dict.update 抛 ValueError，
+        用户点「重新总结」只看到失败，自然以为"换模型没生效"。
+        """
+        job = self._job(tmp_path, status="completed")
+        job["options"] = {"dimensions": "@{role=academic; output=summary}"}
+        mock_get.return_value = job
+        captured = {}
+
+        async def fake_ai(*args, **kwargs):
+            captured["dimensions"] = kwargs.get("dimensions")
+            return "结果内容", 1, 1
+
+        with patch("services.ai_processor.ai_process", new=fake_ai), \
+             patch("services.ai_processor.generate_tags", new=AsyncMock(return_value=[])), \
+             patch("routers.jobs_ai.append_summary_version", return_value=2), \
+             patch("main.sio", None):
+            resp = client.post("/api/jobs/j1/summarize", json={})
+
+        assert resp.status_code == 200, resp.text
+        assert captured["dimensions"] is None, "非 dict 的 dimensions 必须当作未配置"
+
+    @patch("routers.jobs_ai.get_job")
+    @patch("routers.jobs_ai.update_job")
     def test_sentinel_failure_not_written_as_result(self, mock_update, mock_get, client, tmp_path):
         """AI 层返回 [处理失败: ...] 哨兵串时不得写盘并标记 completed"""
         mock_get.return_value = self._job(tmp_path, status="failed")

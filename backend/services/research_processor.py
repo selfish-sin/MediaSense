@@ -12,7 +12,8 @@ YouTube Tool V2 - 深度研究模式处理器
 import logging
 from typing import Dict, List, Optional, Tuple
 
-from db.model_repo import get_model_by_key, get_default_model_key, NO_MODEL_HINT
+from db.model_repo import (get_model_by_key, get_default_model_key, NO_MODEL_HINT,
+                           model_display_label)
 from services import web_search as web_search_service
 from services.ai_processor import _call_ai, _record_token_usage
 
@@ -220,7 +221,7 @@ async def _research_process_impl(
         from socket_handlers import emit_progress, emit_log
         await emit_progress(sio, job_id, 'ai', 0, '🔬 深度研究模式启动...')
         await emit_log(sio, job_id, f'🔬 搜索方式: {search_label}')
-        await emit_log(sio, job_id, f'🔬 AI 模型: {model}')
+        await emit_log(sio, job_id, f'🔬 AI 模型: {model_display_label(model)}')
 
     # ★ token 累计（2026-10-13 修复 P1-5）：深度研究是单任务最贵路径（1 次提取主题 +
     #   N 次扩展写作），此前全程丢弃 `_call_ai` 的 usage 并 `return article_md, 0, 0`，
