@@ -21,6 +21,7 @@ from models.schemas import (
 from db.job_repo import create_job, get_job, get_jobs, get_running_jobs, get_queue_snapshot, delete_job, clear_jobs, clear_jobs_by_status, update_job, find_job_by_url, delete_jobs_batch, get_jobs_disk_info, claim_staged_upload, get_cleanup_jobs
 from db.model_repo import get_default_model_key, NO_MODEL_HINT
 from config import DOWNLOAD_DIR, MAX_CONCURRENT_JOBS
+from services.naming import safe_filename, staged_original_name
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -128,6 +129,36 @@ def _resolve_staged_upload(raw_path: Optional[str]) -> Path:
     if resolved.suffix.lower() not in ALLOWED_UPLOAD_EXTS:
         raise HTTPException(status_code=400, detail='staged upload type is not supported')
     return resolved
+
+
+def attach_staged_upload(job_id: str, staged: Path) -> Path:
+    '''把暂存上传文件移进任务目录，并把 job.input_file 改写成新位置。
+
+    ★ 单任务提交（POST /api/jobs）与批量文件提交（POST /api/jobs/batch-files）
+      **共用这一份实现**——两处各自搬文件会各自漂移（谁忘了回滚谁就丢文件）。
+
+    ★ 任务目录里用**原名**（剥掉暂存的 8 位 hex 前缀，见 naming.staged_original_name）：
+      任务标题取的是文件名主干，带前缀会让历史页/批量面板显示成 ``a1b2c3d4_第01讲``，
+      用户在自己的文件列表里认不出它。
+
+    ★ 失败必须回滚：把文件搬回暂存位置并删掉刚建的 job，绝不留下"文件没了任务还在"。
+    '''
+    job_dir = DOWNLOAD_DIR / job_id
+    canonical = job_dir / safe_filename(staged_original_name(staged.name))
+    try:
+        job_dir.mkdir(parents=True, exist_ok=False)
+        staged.rename(canonical)
+        if not claim_staged_upload(job_id, str(staged), str(canonical.resolve())):
+            raise RuntimeError('job no longer owns the staged upload')
+    except Exception as exc:
+        try:
+            if canonical.exists() and not staged.exists():
+                canonical.rename(staged)
+            delete_job(job_id, delete_files=True)
+        except Exception:
+            logger.exception('failed to roll back staged upload claim for job %s', job_id)
+        raise HTTPException(status_code=409, detail=f'failed to claim staged upload: {exc}')
+    return canonical
 
 
 # ★ 批量端点的 job_ids 数量上限（2026-10-13）。跨域共享的纯校验放核心 jobs.py，
@@ -297,21 +328,8 @@ async def submit_job(job: JobCreate):
         dimensions=job.dimensions,
     )
     if staged_upload:
-        job_dir = DOWNLOAD_DIR / job_id
-        canonical = job_dir / staged_upload.name
-        try:
-            job_dir.mkdir(parents=True, exist_ok=False)
-            staged_upload.rename(canonical)
-            if not claim_staged_upload(job_id, str(staged_upload), str(canonical.resolve())):
-                raise RuntimeError('job no longer owns the staged upload')
-        except Exception as exc:
-            try:
-                if canonical.exists() and not staged_upload.exists():
-                    canonical.rename(staged_upload)
-                delete_job(job_id, delete_files=True)
-            except Exception:
-                logger.exception('failed to roll back staged upload claim for job %s', job_id)
-            raise HTTPException(status_code=409, detail=f'failed to claim staged upload: {exc}')
+        # 暂存文件归属到本任务（搬进任务目录 + 改写 input_file），批量提交走同一份实现
+        attach_staged_upload(job_id, staged_upload)
 
     # 启动后台处理
     from main import start_job

@@ -22,6 +22,14 @@ _WHITESPACE = re.compile(r'\s+')
 _BV_RE = re.compile(r'BV[0-9A-Za-z]{10}')
 # YouTube：watch?v= / youtu.be/ / shorts/ / embed/ / live/
 _YT_RE = re.compile(r'(?:v=|youtu\.be/|shorts/|embed/|live/)([0-9A-Za-z_-]{11})')
+# 上传暂存名前缀：<8位hex>_原名.ext（routers/jobs.py 生成，标识"服务端创建的暂存文件"）
+_STAGED_PREFIX_RE = re.compile(r'^[0-9a-f]{8}_')
+# Windows 保留设备名（不能直接当文件名主干）
+_RESERVED_NAMES = frozenset(
+    ['CON', 'PRN', 'AUX', 'NUL']
+    + [f'COM{i}' for i in range(1, 10)]
+    + [f'LPT{i}' for i in range(1, 10)]
+)
 
 DEFAULT_MAX_LEN = 80
 
@@ -39,6 +47,41 @@ def safe_basename(name, *, max_len: int = DEFAULT_MAX_LEN, fallback: str = '') -
     if len(text) > max_len:
         text = text[:max_len].strip(' .')
     return text or fallback
+
+
+def staged_original_name(name) -> str:
+    """上传暂存名 → 原始文件名（剥掉 8 位 hex 前缀）。
+
+    暂存名形如 ``a1b2c3d4_第01讲.mp4``（前缀是"服务端创建的暂存文件"标识，
+    见 ``routers/jobs.STAGED_UPLOAD_PATTERN``）。任务目录里要用**原名**：
+    任务标题取的是文件名主干，带前缀会让历史页/批量面板显示成
+    ``a1b2c3d4_第01讲``，用户认不出自己的文件。
+    """
+    text = str(name or '')
+    return _STAGED_PREFIX_RE.sub('', text) or text
+
+
+def safe_filename(name, *, max_len: int = DEFAULT_MAX_LEN, fallback: str = 'file') -> str:
+    """完整文件名（含扩展名）清洗：主干走 ``safe_basename``，扩展名原样保留。
+
+    - 保留原扩展名大小写（``.mp4`` / ``.MP4`` 不互相改写，避免与来源文件对不上）；
+    - 主干命中 Windows 保留设备名（``CON`` / ``NUL`` / ``COM1``…）时加下划线前缀：
+      暂存目录里因为带 hex 前缀所以合法，剥掉前缀后直接用会创建失败；
+    - ★ 不走 ``Path`` 解析扩展名：Windows 上 ``Path('a:b.mp4')`` 被当成「盘符 a: 的
+      相对路径」，主干/扩展名会解析成完全另一回事（``b`` / ``.mp4``），文件名直接错位。
+      这里自己按最后一个点切。
+    """
+    text = str(name or '').strip()
+    stem, dot, ext = text.rpartition('.')
+    if not dot or not stem:
+        stem, ext = text, ''
+    cleaned = safe_basename(stem, max_len=max_len)
+    if cleaned.upper() in _RESERVED_NAMES:
+        cleaned = f'_{cleaned}'
+    if not cleaned:
+        cleaned = fallback
+    suffix = _ILLEGAL_CHARS.sub('', ext).strip(' .')
+    return f'{cleaned}.{suffix}' if suffix else cleaned
 
 
 def extract_video_id(url) -> str:

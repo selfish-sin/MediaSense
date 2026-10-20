@@ -10,7 +10,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from services.naming import export_basename, extract_video_id, safe_basename, derived_sibling
+from services.naming import (export_basename, extract_video_id, safe_basename, derived_sibling,
+                             staged_original_name, safe_filename)
 
 
 # ============ 纯函数 ============
@@ -232,3 +233,41 @@ class TestDerivedSibling:
         assert out.is_file()
         assert src.exists(), "原文件必须保持不动"
         assert src.read_text(encoding="utf-8") == "原文"
+
+
+# ============ 上传暂存名 → 原名（2026-10-20）============
+
+class TestStagedOriginalName:
+    def test_strips_hex_prefix(self):
+        """暂存名带 8 位 hex 前缀（服务端创建标识），任务目录里要用原名。"""
+        assert staged_original_name('a1b2c3d4_第01讲.mp4') == '第01讲.mp4'
+
+    def test_keeps_name_without_prefix_untouched(self):
+        assert staged_original_name('clip.mp3') == 'clip.mp3'
+
+    def test_prefix_only_name_keeps_something(self):
+        """只有前缀也要给出可用结果，不能返回空串。"""
+        assert staged_original_name('a1b2c3d4_') != ''
+
+    def test_empty_input(self):
+        assert staged_original_name('') == ''
+        assert staged_original_name(None) == ''
+
+
+class TestSafeFilename:
+    def test_keeps_extension_and_cleans_stem(self):
+        assert safe_filename('第01讲.mp4') == '第01讲.mp4'
+        assert safe_filename('a:b.mp4') == 'ab.mp4'   # 非法字符剔掉，扩展名保留
+
+    def test_keeps_extension_case(self):
+        """扩展名大小写不擅自改写，否则和来源文件对不上。"""
+        assert safe_filename('讲义.MP4') == '讲义.MP4'
+
+    def test_reserved_windows_name_gets_prefix(self):
+        """剥掉 hex 前缀后可能撞 Windows 保留设备名（暂存时合法、原名不合法）。"""
+        assert safe_filename('CON.mp4') == '_CON.mp4'
+        assert safe_filename('nul.txt') == '_nul.txt'
+
+    def test_empty_name_falls_back(self):
+        assert safe_filename('', fallback='file') == 'file'
+        assert safe_filename('...mp4') == 'file.mp4'   # 主干被清空 → 走兜底

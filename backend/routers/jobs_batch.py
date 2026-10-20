@@ -5,12 +5,14 @@ YouTube Tool V2 - 任务批量域路由（批量提交 / 批量状态 / 转录�
 """
 import asyncio
 import logging
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Query
 
-from db.job_repo import create_job, get_batch_summary
+from db.job_repo import create_job, get_batch_summary, delete_job, get_job
 from db.model_repo import get_default_model_key, NO_MODEL_HINT
 from services.downloader import sanitize_input_url
+from routers.jobs import _resolve_staged_upload, attach_staged_upload
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -21,6 +23,10 @@ router = APIRouter()
 #   （player/v2 返回 subtitle_url="/" 占位），用户明确要求"批量=任务序列"。
 #   批量内串行，不影响单个任务；全局 MAX_CONCURRENT_JOBS 上限仍然生效。
 _batch_seq_tasks: set = set()
+
+# ★ 批量文件一次最多提交多少个（2026-10-20）。比批量 URL（200）保守：
+#   文件批量每个都要占一个处理槽位跑完整条链（转录+总结），且上传体积不受控。
+MAX_BATCH_FILES = 30
 
 
 async def _run_batch_sequential(job_ids):
@@ -154,6 +160,130 @@ async def get_batch_status(batch_id: str):
     if not summary:
         raise HTTPException(status_code=404, detail=f"批量任务 {batch_id} 不存在")
     return summary
+
+
+def _rollback_batch_files(created_pairs):
+    """回滚批量建任务：文件搬回暂存目录，再删 job 行。
+
+    ★ 顺序很关键：先把已搬进任务目录的**文件搬回暂存目录**再删 job。
+      直接 ``delete_job(delete_files=True)`` 会把用户的文件一起删掉——
+      上传一个大文件却因为另一个文件出错而白传，用户还得重传。
+
+    ★ 文件没搬回去时**不删任务目录**（删了就是删用户文件）；残留目录由
+      存储清理的孤儿目录回收兜底（``orphan_ttl_days``）。
+    """
+    for job_id, staged in created_pairs:
+        moved_back = False
+        try:
+            job = get_job(job_id)
+            current = Path(job['input_file']) if (job and job.get('input_file')) else None
+            if current and current.exists() and not staged.exists():
+                current.rename(staged)
+                moved_back = True
+        except Exception:
+            logger.exception('批量文件提交回滚：文件搬回暂存目录失败 %s', job_id)
+        try:
+            delete_job(job_id, delete_files=moved_back)
+        except Exception:
+            logger.exception('批量文件提交回滚：删除 job 失败 %s', job_id)
+
+
+@router.post("/batch-files")
+async def batch_submit_files(request: Request):
+    """批量提交**已上传的本地文件**（多选上传后一次排进队列）。
+
+    body: {"file_paths": ["/abs/staged/path", ...], "options": {...}, "model": ..., ...}
+          file_paths 是 ``POST /api/jobs/upload`` 返回的 ``file_path``（服务端暂存文件）。
+
+    与 ``POST /api/jobs/batch``（批量 URL）的三点区别：
+      - 输入是**暂存文件**不是 URL：路径必须过 ``_resolve_staged_upload``
+        （服务端创建的暂存文件、扩展名白名单、位于 uploads/ 直属）；
+      - 走**全局处理槽位**（``MAX_CONCURRENT_JOBS``，默认 2），其余任务停在 pending 排队。
+        URL 批量之所以严格串行，是 2026-09-08 为躲 B 站风控降级定的（见本文件顶部注释），
+        本地文件不碰平台，用不着串行；这也正是"排一个队列"该有的样子；
+      - 固定不做转录预览确认（与 URL 批量一致）：等人工确认会把整批堵在第一个任务上。
+
+    ★ 失败必须回滚：已建的 job 全删（连文件），暂存文件搬回暂存目录，
+      绝不留下"建了一半、文件也丢了"的野状态。
+    """
+    import uuid
+
+    body = await request.json()
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail='批量文件请求必须是对象')
+
+    file_paths = body.get('file_paths') or []
+    if not isinstance(file_paths, list):
+        raise HTTPException(status_code=400, detail='file_paths 必须是数组')
+    if not file_paths:
+        raise HTTPException(status_code=400, detail='没有待提交的文件')
+    if len(file_paths) > MAX_BATCH_FILES:
+        raise HTTPException(status_code=413, detail=f'单次最多提交 {MAX_BATCH_FILES} 个文件')
+
+    opts = body.get('options') or {}
+    if not isinstance(opts, dict):
+        raise HTTPException(status_code=400, detail='options 必须是对象')
+    model = body.get('model') or get_default_model_key()
+    if not model:
+        raise HTTPException(status_code=400, detail=NO_MODEL_HINT)
+    summary_type = body.get('summary_type') or 'summary'
+    do_summary = body.get('do_summary', True)
+    dimensions = body.get('dimensions') or opts.get('dimensions')
+    if not isinstance(dimensions, dict):
+        dimensions = None
+
+    # 解析 + 去重：认领暂存文件 = 把文件搬走，同一个文件不能被两个任务认领
+    staged_list = []
+    seen: set = set()
+    for raw in file_paths:
+        if not isinstance(raw, str) or not raw.strip():
+            raise HTTPException(status_code=400, detail='file_paths 含空值')
+        resolved = _resolve_staged_upload(raw)
+        key = str(resolved).lower()
+        if key in seen:
+            raise HTTPException(status_code=400, detail=f'同一文件重复提交: {resolved.name}')
+        seen.add(key)
+        staged_list.append(resolved)
+
+    batch_id = str(uuid.uuid4())[:8]
+    created: list = []          # [(job_id, staged_path)] —— 回滚时要把文件搬回暂存目录
+    try:
+        for staged in staged_list:
+            job_id = create_job(
+                input_type='file',
+                input_file=str(staged),
+                model=model,
+                summary_type=summary_type,
+                options=opts,
+                do_summary=do_summary,
+                # ★ 批量固定不做转录预览确认（与 URL 批量一致）
+                preview_before_summary=False,
+                dimensions=dimensions,
+                batch_id=batch_id,
+            )
+            created.append((job_id, staged))
+            # 暂存文件归属到该任务（搬进任务目录 + 改写 input_file）
+            attach_staged_upload(job_id, staged)
+    except HTTPException:
+        _rollback_batch_files(created)
+        raise
+    except Exception as exc:
+        _rollback_batch_files(created)
+        logger.exception('批量文件提交失败: %s', exc)
+        raise HTTPException(status_code=500, detail=f'批量文件提交失败: {exc}')
+
+    # 全部交给全局槽位：2 个在跑，其余排队（GET /api/jobs/queue 可见）
+    from main import start_job
+    for job_id, _staged in created:
+        start_job(job_id)
+
+    logger.info(f'批量文件任务已提交: batch={batch_id} count={len(created)}')
+    return {
+        'batch_id': batch_id,
+        'job_ids': [job_id for job_id, _ in created],
+        'count': len(created),
+        'message': f'已提交 {len(created)} 个文件任务，进入处理队列',
+    }
 
 
 # ============ 转录文本全文搜索 ============

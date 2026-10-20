@@ -109,7 +109,10 @@ class TestJobsRouter:
                 'input_file_path': str(staged),
             })
 
-        canonical = downloads / '1234abcd' / staged.name
+        # ★ 任务目录里用**原名**（剥掉暂存的 8 位 hex 前缀，2026-10-20）：
+        #   任务标题取的是文件名主干，带前缀会让历史页/批量面板显示成
+        #   「1234abcd_clip」，用户在自己的文件里认不出它。
+        canonical = downloads / '1234abcd' / 'clip.mp3'
         assert resp.status_code == 200
         assert not staged.exists()
         assert canonical.read_bytes() == b'audio'
