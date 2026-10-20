@@ -124,7 +124,9 @@ function scrollToBatchProgress() {
 
 // 批量任务进行期间，进度统一由 BatchResultPanel（大进度条 + 当前子任务详情）承载，
 // 单任务进度卡隐藏，避免同一时刻两处「任务进度」互相干扰
-const showSingleProgress = computed(() => !(inputType.value === 'batch' && batchResult.value))
+// ★ 批量文件（文件上传页多选提交）与批量 URL 共用同一个批量面板，同样隐藏单任务进度卡
+const showSingleProgress = computed(() =>
+  !(batchResult.value && (inputType.value === 'batch' || inputType.value === 'file')))
 
 // ★ 等待确认的转录预览任务（同一时刻可以有多个）：后端进入 preview 会**释放处理槽位**
 //   （backend/main.py:1195-1200），所以任务 A 停在待确认时，任务 B 照样能跑到预览。
@@ -337,6 +339,27 @@ async function handleSubmit() {
   const baseCustom = (settings.advancedOptions.custom_prompt || '').trim()
   const mergedCustom = [dimCustom, baseCustom].filter(Boolean).join('\n\n')
 
+  // 批量提交（批量 URL / 批量文件）共用的 options 构造：与单任务同一套参数
+  function buildBatchOptions() {
+    // ★ 完全自定义提示词库 + 维度自定义指引（同单任务处理）
+    const opts = { ...settings.advancedOptions, dimensions: { ...settings.selectedDimensions } }
+    // ★ 输出素材与单任务对齐：结果过滤字段 + 视频→download_video（既有后端选项）
+    opts.output_options = [...settings.outputOptions]
+    opts.download_video = settings.outputOptions.includes('video')
+    if (settings.useFullOverride && settings.fullOverride) {
+      opts.full_override = settings.fullOverride
+    } else {
+      delete opts.full_override
+    }
+    if (mergedCustom) {
+      opts.custom_prompt = mergedCustom
+    }
+    if (!(usePromptOverride.value && promptOverride.value)) {
+      delete opts.edited_prompt
+    }
+    return opts
+  }
+
   const jobData = {
     input_type: inputType.value,
     model: settings.selectedModel,
@@ -360,8 +383,44 @@ async function handleSubmit() {
     if (!inputUrl.value.trim()) { ElMessage.warning('请输入视频URL'); return }
     jobData.input_url = inputUrl.value.trim()
   } else if (inputType.value === 'file') {
-    if (!uploadedFilePath.value) { ElMessage.warning('请先上传文件'); return }
-    jobData.input_file_path = uploadedFilePath.value
+    // ★ 多选上传：已上传完成的文件（上传队列由输入面板持有）
+    const ready = inputPanelRef.value?.getReadyFiles?.() || []
+    if (ready.length === 0) {
+      // 没有待提交文件：可能是回填的历史任务（路径不在暂存目录，只能重新上传）
+      if (!uploadedFilePath.value) { ElMessage.warning('请先上传文件'); return }
+      jobData.input_file_path = uploadedFilePath.value
+    } else if (ready.length === 1) {
+      // ★ 单个文件走既有单任务路径（行为与从前完全一致）
+      jobData.input_file_path = ready[0].filePath
+    } else {
+      // 多个文件 → 一次排进处理队列（后端建共享 batch_id 的子任务，并发 2 其余排队）
+      try {
+        const res = await jobsApi.batchFiles({
+          file_paths: ready.map(f => f.filePath),
+          options: buildBatchOptions(),
+          model: settings.selectedModel,
+          summary_type: settings.selectedSummaryType,
+          dimensions: { ...settings.selectedDimensions },
+          do_summary: settings.doSummary,
+        })
+        batchResult.value = {
+          batch_id: res.batch_id,
+          count: res.count,
+          skipped: 0,
+          invalidLines: [],
+          summary: null,
+        }
+        // 已提交的文件从列表里摘掉（没传成功的留在列表里可重试）
+        inputPanelRef.value?.removeSubmitted?.(ready.map(f => f.filePath))
+        ElMessage.success(`已提交 ${res.count} 个文件任务，进入处理队列（其余排队等待）`)
+        refreshBatchStatus()
+        syncWithSocket(socket.connected)
+        scrollToBatchProgress()
+      } catch (err) {
+        ElMessage.error(err.message); return
+      }
+      return
+    }
   } else if (inputType.value === 'text') {
     if (!inputText.value.trim()) { ElMessage.warning('请输入文本内容'); return }
     jobData.input_text = inputText.value.trim()
@@ -370,25 +429,9 @@ async function handleSubmit() {
     if (urls.length === 0) { ElMessage.warning('请输入至少一个URL'); return }
     // ★ 传完整参数（和单任务一致），后端负责去重+batch_id聚合
     try {
-      // ★ 完全自定义提示词库 + 维度自定义指引（同单任务处理）
-      const batchOptions = { ...settings.advancedOptions, dimensions: { ...settings.selectedDimensions } }
-      // ★ 输出素材与单任务对齐：结果过滤字段 + 视频→download_video（既有后端选项）
-      batchOptions.output_options = [...settings.outputOptions]
-      batchOptions.download_video = settings.outputOptions.includes('video')
-      if (settings.useFullOverride && settings.fullOverride) {
-        batchOptions.full_override = settings.fullOverride
-      } else {
-        delete batchOptions.full_override
-      }
-      if (mergedCustom) {
-        batchOptions.custom_prompt = mergedCustom
-      }
-      if (!(usePromptOverride.value && promptOverride.value)) {
-        delete batchOptions.edited_prompt
-      }
       const res = await jobsApi.batch({
         urls,
-        options: batchOptions,
+        options: buildBatchOptions(),
         model: settings.selectedModel,
         summary_type: settings.selectedSummaryType,
         dimensions: { ...settings.selectedDimensions },
@@ -462,10 +505,14 @@ function handleShortcutKeydown(e) {
 }
 
 // ============ 文件上传 ============
-// 交互逻辑（进行中状态/校验/请求）已随输入区迁至 components/HomeInputPanel.vue（2026-09-12 slice-A）；
-// 父组件仅保留路径/文件名状态（输入区经 v-model 写回，handleSubmit/useJobRestore 读取）
+// 上传交互（多选/上传队列/进度/重试）在 components/HomeInputPanel.vue 内部，
+// 父组件只在提交时通过 ref 取「已上传完成的文件」。
+// uploadedFilePath/Name 仅供 useJobRestore 回填历史任务用（回填的路径在任务目录里，
+// 不能直接再提交——需要用户重新选文件）。
 const uploadedFilePath = ref('')
 const uploadedFileName = ref('')
+// 输入面板模板引用（取已上传文件 / 提交后摘掉已提交项）
+const inputPanelRef = ref(null)
 
 // ============ 转录预览确认/取消 ============
 function handleConfirmPreview() {
@@ -624,12 +671,11 @@ const tokenPanelRef = ref(null)
 
     <!-- 输入区（已拆为 HomeInputPanel 组件，2026-09-12 slice-A） -->
     <HomeInputPanel
+      ref="inputPanelRef"
       v-model:input-type="inputType"
       v-model:input-url="inputUrl"
       v-model:input-text="inputText"
       v-model:batch-urls="batchUrls"
-      v-model:uploaded-file-path="uploadedFilePath"
-      v-model:uploaded-file-name="uploadedFileName"
       :batch-result="batchResult"
       @refresh="refreshBatchStatus"
       @view-job="viewBatchJob"

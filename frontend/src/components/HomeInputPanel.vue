@@ -2,25 +2,24 @@
 /**
  * 输入区卡片（HomeView 拆分二阶段 slice-A，2026-09-12）
  * - 输入类型/内容状态由父组件持有（handleSubmit/useJobRestore/sessionStorage 依赖），
- *   经 6 个 v-model 双向绑定（inputType/inputUrl/inputText/batchUrls/uploadedFilePath/uploadedFileName）
- * - 上传交互（进行中状态/文件名校验/请求）内聚本组件，成功/移除经 v-model 写回父组件
+ *   经 4 个 v-model 双向绑定（inputType/inputUrl/inputText/batchUrls）
+ * - 上传交互内聚本组件：多选 → 逐个上传（并发 2）→ 列表显示每个文件的状态；
+ *   队列逻辑在 composables/useFileUploadQueue，父组件通过 expose 取已上传好的文件
  * - 批量面板 BatchResultPanel 事件原样转发：refresh / view-job / confirm-preview / cancel-preview / cancel-job / cancel-batch
  * - 提交不落在本组件：URL 单行框回车 / 头部快捷键提示均只 emit('submit')，由 HomeView 走同一套 handleSubmit
  */
 import { ref, computed } from 'vue'
-import { ElMessage } from 'element-plus'
-import { UploadCloud, Check, X } from 'lucide-vue-next'
-import { uploadRejectReason } from '../utils/uploadRules'
+import { UploadCloud } from 'lucide-vue-next'
+import { useFileUploadQueue } from '../composables/useFileUploadQueue'
 import { shortcutHint } from '../utils/shortcut'
 import BatchResultPanel from './BatchResultPanel.vue'
+import HomeFileUploadList from './HomeFileUploadList.vue'
 
 const props = defineProps({
   inputType: { type: String, required: true },
   inputUrl: { type: String, required: true },
   inputText: { type: String, required: true },
   batchUrls: { type: String, required: true },
-  uploadedFilePath: { type: String, required: true },
-  uploadedFileName: { type: String, required: true },
   batchResult: { type: Object, default: null },
 })
 
@@ -29,8 +28,6 @@ const emit = defineEmits([
   'update:inputUrl',
   'update:inputText',
   'update:batchUrls',
-  'update:uploadedFilePath',
-  'update:uploadedFileName',
   'refresh',
   'view-job',
   'confirm-preview',
@@ -61,54 +58,34 @@ const batchUrlsModel = computed({
   set: (v) => emit('update:batchUrls', v),
 })
 
-// ── 文件上传 ──
-// 上传区可见状态只由上传结果驱动：成功才显示「已上传」，失败/超限不留任何痕迹
-const uploading = ref(false)
-const uploadingFileName = ref('')
+// ── 文件上传（多选 → 逐个上传 → 列表） ──
+// 队列逻辑（并发 2 / 进度 / 重试 / 移除）全在 composable 里，本组件只负责接线与展示
 const uploadRef = ref(null)
+const queue = useFileUploadQueue()
+// 解构出顶层 ref：模板里会自动 unwrap（queue.items 是对象里的 ref，模板不会自动解）
+const {
+  items: uploadItems,
+  remove: removeUploadFile,
+  retry: retryUploadFile,
+  clear: clearUploadFiles,
+  getReadyFiles,
+  removeByPaths,
+} = queue
 
-async function handleFileUpload(file) {
+/** 选中新文件：入队并开始上传（每个文件独立状态，失败不影响其它文件） */
+function handleFileChange(file) {
   if (file.status !== 'ready') return
+  queue.addFiles([file.raw])
   // 内部列表始终清空：不展示未上传成功的文件，也保证同一文件可以重新选择
-  uploadRef.value?.clearFiles()
-  const reject = uploadRejectReason(file.name, file.raw?.size || 0)
-  if (reject) {
-    ElMessage.error({ message: reject, duration: 6000 })
-    return
-  }
-  if (uploading.value) { ElMessage.warning('文件正在上传中，请稍候'); return }
-  uploading.value = true
-  uploadingFileName.value = file.name
-  try {
-    const formData = new FormData()
-    formData.append('file', file.raw)
-    const api = (await import('../utils/api.js')).default
-    const res = await api.post('/jobs/upload', formData, {
-      timeout: 120000,
-    })
-    if (res.success) {
-      emit('update:uploadedFilePath', res.file_path)
-      emit('update:uploadedFileName', res.file_name)
-      ElMessage.success(`文件上传成功: ${res.file_name}`)
-    } else {
-      ElMessage.error(res.message || '上传失败')
-    }
-  } catch (err) {
-    if (err.response) {
-      console.error('[上传失败]', err.response.status, JSON.stringify(err.response.data, null, 2))
-      console.error('[请求头]', err.config?.headers)
-    }
-    ElMessage.error(err.message)
-  } finally {
-    uploading.value = false
-    uploadingFileName.value = ''
-  }
+  uploadRef.value?.clearFiles?.()
 }
 
-function handleFileRemove() {
-  emit('update:uploadedFilePath', '')
-  emit('update:uploadedFileName', '')
+// ── 供父组件（HomeView 提交时）取用 ──
+/** 已上传完成、可提交的文件 */
+function removeSubmitted(paths) {
+  removeByPaths(paths)
 }
+defineExpose({ getReadyFiles, removeSubmitted })
 
 // 单行 URL 输入框内回车直接提交（多行输入框不接管回车，避免吞掉换行；
 // 多行场景统一用全局 Ctrl + Enter）。输入法候选确认的回车不触发。
@@ -150,27 +127,35 @@ function handleUrlEnter(e) {
       <template #prepend>URL</template>
     </el-input>
 
-    <!-- 文件上传：内部列表隐藏，状态区只展示真实上传结果（成功才有「已上传」） -->
+    <!-- 文件上传：可多选，内部列表隐藏，状态区自绘列表（每个文件一行） -->
     <el-upload
       v-else-if="inputType === 'file'"
       ref="uploadRef"
       class="input-upload"
       drag
+      multiple
       :auto-upload="false"
       :show-file-list="false"
-      :on-change="handleFileUpload"
+      :on-change="handleFileChange"
       accept="audio/*,video/*,.srt,.vtt,.txt,.md"
     >
       <el-icon class="upload-icon"><UploadCloud /></el-icon>
-      <div class="upload-title">拖拽文件到此处，或点击上传</div>
+      <div class="upload-title">拖拽文件到此处，或点击上传（可多选）</div>
       <template #tip>
         <div class="upload-tip">
-          支持音频、视频、字幕、TXT、Markdown，单个文件不超过 2GB
-          <span v-if="uploading && uploadingFileName" class="upload-busy">上传中: {{ uploadingFileName }}…</span>
-          <span v-else-if="uploadedFileName" class="upload-ok"><el-icon :size="12" style="vertical-align: -1px;"><Check /></el-icon> 已上传: {{ uploadedFileName }}<el-icon class="upload-remove" :size="12" title="移除" @click.stop="handleFileRemove"><X /></el-icon></span>
+          支持音频、视频、字幕、TXT、Markdown，单个文件不超过 8GB；上传完成后统一提交进处理队列
         </div>
       </template>
     </el-upload>
+
+    <!-- 已选文件列表（上传状态 / 进度 / 失败重试） -->
+    <HomeFileUploadList
+      v-if="inputType === 'file'"
+      :items="uploadItems"
+      @remove="removeUploadFile"
+      @retry="retryUploadFile"
+      @clear="clearUploadFiles"
+    />
 
     <!-- 文本粘贴 -->
     <el-input
@@ -194,9 +179,9 @@ function handleUrlEnter(e) {
       class="input-main"
     />
 
-    <!-- 批量任务进度面板 -->
+    <!-- 批量任务进度面板（批量 URL 与批量文件共用同一套面板） -->
     <BatchResultPanel
-      v-if="inputType === 'batch' && batchResult"
+      v-if="batchResult && (inputType === 'batch' || inputType === 'file')"
       :batch-result="batchResult"
       @refresh="emit('refresh')"
       @view-job="(id) => emit('view-job', id)"
@@ -256,24 +241,5 @@ function handleUrlEnter(e) {
   font-size: 12px;
   color: var(--app-text-secondary);
   margin-top: 6px;
-}
-.upload-ok {
-  color: #67c23a;
-  margin-left: 8px;
-  font-weight: 600;
-}
-.upload-busy {
-  color: var(--el-color-primary, #409eff);
-  margin-left: 8px;
-  font-weight: 600;
-}
-.upload-remove {
-  margin-left: 6px;
-  cursor: pointer;
-  vertical-align: -1px;
-  color: var(--app-text-secondary);
-}
-.upload-remove:hover {
-  color: var(--el-color-danger, #f56c6c);
 }
 </style>

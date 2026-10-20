@@ -13,6 +13,8 @@
 ### 组件纪律
 
 - 视图文件超过 ~800 行考虑拆分：逻辑块抽 composable（`src/composables/`）、UI 块抽子组件
+- **新增子组件优先"纯展示 + 事件上抛"**（受控组件）：数据由父组件/状态源提供，操作以 `emit` 上抛，父组件保留实际逻辑。范例：`BatchResultPanel`、`HomeFileUploadList`（上传文件列表：每行 文件名/大小/状态/进度条/移除/重试，只用既有 `--app-*` token，不新造色系与卡片样式）
+- **批量面板的"当前任务"跟踪要防并行抖动**：`BatchResultPanel` 原按"批量严格串行"设计（任何时刻至多一个子任务在跑）。批量文件走全局处理槽位时可能有 2 个子任务同时在跑，两个子任务的事件交错会让详情块来回跳 → 规则：**当前跟踪的任务未终态时不抢切**（终态后由 `pickActiveJobId` 顺延）
 - socket 监听解绑函数收进数组，`onUnmounted`/`onDeactivated` 统一清理，禁止跨组件残留监听
 - 定时器（轮询）同样必须在 `onDeactivated`/`onUnmounted` 回收；HomeView 被 `keep-alive` 缓存，恢复逻辑放 `onActivated`
 
@@ -50,9 +52,11 @@
 
 ### Composable（2026-08-27 从 HomeView 拆出）
 
-- `useBackendLogs`：日志面板——增量拉取（delta 超界回退全量重载，禁止静默丢弃）、连续失败 ≥3 次才告警一次（成功重置计数）
+- `useBackendLogs`：日志面板——增量拉取(delta 超界回退全量重载，禁止静默丢弃)、连续失败 ≥3 次才告警一次(成功重置计数)
 - `useBatchProgress`：批量进度——默认订阅 Socket.IO `batch_progress` 事件，断线降级 10s 轮询、恢复后停表；新增批量面板字段改 summary 结构即可
-- `useJobRestore`：路由参数回填（`?rerun=jobId` 等），依赖通过参数注入（route/router/store 等），不直接 import
+- `useFileUploadQueue`：**多选上传队列**（2026-10-20）——`addFiles/remove/retry/clear/getReadyFiles/removeByPaths`；上传并发 2、逐文件进度、单个失败不阻断其余、失败可单独重试；**上传请求不设客户端超时**（单文件允许 8GB，120s 写死超时会让 1GB 以上必失败，上限由后端 `MAX_UPLOAD_SIZE` 兜底）；**api 必须静态 import**（动态 `import()` 在并发上传时第二个请求不 settle，表现为第二个文件永远停在「上传中 0%」）；依赖注入 `upload/notify` 供单测替换
+- `useJobRestore`：路由参数回填(`?rerun=jobId` 等)，依赖通过参数注入(route/router/store 等)，不直接 import
+- `useJobQueue`：处理队列快照(`GET /api/jobs/queue`)，progress/log 事件 debounce 刷新，断线降级 10s 轮询
 - 新 composable 必须先补 `src/__tests__/` 测试再迁移视图代码；mock 用注入/stub，不引真实后端
 
 ### 复制与格式化（2026-09-17 固化）

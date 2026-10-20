@@ -59,6 +59,11 @@ watch(activeJobId, () => {
 function shouldTrack(jobId) {
   if (!batchJobIds.value.has(jobId)) return false
   if (jobId === activeJobId.value) return true
+  // ★ 当前跟踪的任务还在跑时**不抢切**：批量文件走全局处理槽位，可能同时有
+  //   两个子任务在跑，两个子任务的事件交错会让详情块在两者间来回跳。
+  //   （批量 URL 是严格串行，任何时刻只有一个未终态任务，行为与从前一致。）
+  const current = jobs.value.find(j => j.id === activeJobId.value)
+  if (current && !isTerminalStatus(current.status)) return false
   const job = jobs.value.find(j => j.id === jobId)
   if (!job || isTerminalStatus(job.status)) return false
   switchTo(jobId)

@@ -82,6 +82,8 @@ export const jobsApi = {
   getLogs: (lines = 300) => api.get('/logs', { params: { lines } }),
   running: () => api.get('/jobs/running'),
   batch: (data) => api.post('/jobs/batch', data),  // data: {urls, options, model, summary_type, do_summary, ...}
+  // 批量文件：一次提交多个已上传文件（file_paths = POST /jobs/upload 返回的 file_path）
+  batchFiles: (data) => api.post('/jobs/batch-files', data),
   batchStatus: (batchId) => api.get(`/jobs/batch/${batchId}`),
   // 处理队列快照（running + pending，FIFO）：串行队列的单一数据源
   queue: () => api.get('/jobs/queue'),

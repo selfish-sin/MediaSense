@@ -9,9 +9,10 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Query
 
-from db.job_repo import create_job, get_batch_summary, delete_job, get_job
+from db.job_repo import create_job, get_batch_summary, delete_job, get_job, update_job
 from db.model_repo import get_default_model_key, NO_MODEL_HINT
 from services.downloader import sanitize_input_url
+from services.naming import staged_original_name
 from routers.jobs import _resolve_staged_upload, attach_staged_upload
 
 logger = logging.getLogger(__name__)
@@ -262,6 +263,11 @@ async def batch_submit_files(request: Request):
                 batch_id=batch_id,
             )
             created.append((job_id, staged))
+            # 先把标题写上（原始文件名主干）：批量面板的子任务列表立刻能认出是哪个文件，
+            # 不用等处理流程跑到取标题那一步（媒体文件要等抽完音频才有标题）
+            title = Path(staged_original_name(staged.name)).stem
+            if title:
+                update_job(job_id, title=title)
             # 暂存文件归属到该任务（搬进任务目录 + 改写 input_file）
             attach_staged_upload(job_id, staged)
     except HTTPException:

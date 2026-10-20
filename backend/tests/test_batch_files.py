@@ -70,6 +70,10 @@ class TestBatchFiles:
             assert job_dir.joinpath(origin).exists()
             assert not job_dir.joinpath(f'a1b2c3d4_{origin}').exists()
 
+        # ★ 标题立刻是原始文件名主干（批量面板不用等处理流程跑到取标题那一步）
+        assert jobs[data['job_ids'][0]]['title'] == '第01讲'
+        assert jobs[data['job_ids'][1]]['title'] == '第02讲'
+
         # 暂存目录已清空（文件被搬走，不是复制）
         assert not first.exists() and not second.exists()
 
