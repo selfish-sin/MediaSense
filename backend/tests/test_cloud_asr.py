@@ -65,6 +65,11 @@ def _config_only_providers(monkeypatch):
     monkeypatch.setattr('db.asr_repo.get_provider', lambda key: None)
     monkeypatch.setattr('db.asr_repo.get_provider_for_engine', lambda engine: _DEFAULT_SLOTS.get(engine))
     monkeypatch.setattr('db.asr_repo.get_default_engine', lambda: '')
+    # provider 级限流器是跨用例的模块单例：429 冷却会污染后续用例（实测踩过），
+    # 每个用例前后都清空。
+    cloud_asr.reset_throttles()
+    yield
+    cloud_asr.reset_throttles()
 
 
 # ============ parse_silences ============
@@ -121,6 +126,123 @@ class TestDetectSilences:
         with caplog.at_level(logging.WARNING, logger='services.cloud_asr'):
             assert detect_silences('a.m4a', 300.0) == []
         assert any('静音探测返回 0 段' in r.message for r in caplog.records)
+
+
+# ============ 并发/限流（2026-10-21 provider 级可管理） ============
+
+class TestEffectiveConcurrency:
+    def test_slot_default_paid_vs_free(self, monkeypatch):
+        """未配置时按槽位给默认值：付费档 4（实测 16 路叠打即 429），免费档 8。"""
+        monkeypatch.delenv('ASR_CLOUD_CONCURRENCY', raising=False)
+        monkeypatch.delattr('config.ASR_CLOUD_CONCURRENCY', raising=False)
+        assert cloud_asr._effective_concurrency('mimo') == 4
+        assert cloud_asr._effective_concurrency('xingchen') == 8
+
+    def test_provider_value_overrides_slot_default(self, monkeypatch):
+        cfg = {'enabled': True, 'endpoint': 'x', 'api_key': 'k', 'model': 'm',
+               'api': 'chat', 'name': 'mimo', 'engine': 'cloud', 'concurrency': 2,
+               'timeout': 90, 'rate_limit_qps': None, 'cooldown_seconds': None,
+               'max_retries': None}
+        monkeypatch.setattr(cloud_asr, '_provider_cfg', lambda p='mimo': cfg)
+        assert cloud_asr._effective_concurrency('mimo') == 2
+        assert cloud_asr._call_timeout('mimo') == 90
+
+    def test_env_still_wins_over_slot_default(self, monkeypatch):
+        # 环境变量是显式运维覆盖（config.py 的全局值则让位给槽位默认，见函数注释）
+        monkeypatch.setenv('ASR_CLOUD_CONCURRENCY', '6')
+        assert cloud_asr._effective_concurrency('mimo') == 6
+
+
+class TestProviderThrottle:
+    def test_429_sets_global_cooldown(self):
+        t = cloud_asr._ProviderThrottle()
+        t.configure(qps=0, cooldown=5)
+        t.note_result(429, None)
+        snap = t.snapshot()
+        assert snap['rate_limited'] == 1
+        assert snap['cooldown_remaining'] > 0
+        assert snap['cooldown_seconds'] == 5
+
+    def test_retry_after_extends_cooldown(self):
+        t = cloud_asr._ProviderThrottle()
+        t.configure(qps=0, cooldown=5)
+        t.note_result(429, 30)
+        assert t.snapshot()['cooldown_remaining'] > 5
+
+    def test_cooldown_blocks_and_is_cancellable(self):
+        """冷却期内 acquire 必须阻塞（不再齐射），且能被取消打断。"""
+        t = cloud_asr._ProviderThrottle()
+        t.configure(qps=0, cooldown=5)
+        t.note_result(429, 5)
+        ev = threading.Event()
+        threading.Timer(0.1, ev.set).start()
+        start = time.monotonic()
+        with pytest.raises(TranscriptionCancelledError):
+            t.acquire(ev)
+        assert time.monotonic() - start < 2
+
+    def test_unlimited_acquire_is_immediate(self):
+        t = cloud_asr._ProviderThrottle()
+        t.configure(qps=0, cooldown=20)
+        start = time.monotonic()
+        for _ in range(20):
+            t.acquire()
+        assert time.monotonic() - start < 0.2
+        assert t.snapshot()['in_flight'] == 20
+
+    def test_snapshot_counts_success_and_failure(self):
+        t = cloud_asr._ProviderThrottle()
+        t.configure()
+        t.acquire()
+        t.note_result(200)
+        t.acquire()
+        t.note_result(500)
+        t.acquire()
+        t.note_result(None)
+        snap = t.snapshot()
+        assert snap['success'] == 1 and snap['failures'] == 2
+        assert snap['in_flight'] == 0
+
+    def test_throttle_is_shared_per_provider(self):
+        a = cloud_asr._throttle('mimo')
+        b = cloud_asr._throttle('mimo')
+        c = cloud_asr._throttle('xingchen')
+        assert a is b and a is not c
+
+
+class TestTranscribeFileThrottleIntegration:
+    def test_429_enters_cooldown_and_counts(self, asr_enabled, monkeypatch):
+        monkeypatch.setattr(cloud_asr, '_do_request',
+                            lambda cfg, p, t: _resp(429, 'Too many requests'))
+        with pytest.raises(CloudASRUnavailableError, match='429'):
+            transcribe_file('a.mp3', provider='mimo', max_retries=1)
+        snap = cloud_asr.throttle_snapshot('mimo')
+        assert snap['rate_limited'] == 1
+        assert snap['cooldown_remaining'] > 0
+
+    def test_max_retries_from_provider_config(self, asr_enabled, monkeypatch, no_sleep):
+        calls = []
+
+        def fake(cfg, p, t):
+            calls.append(1)
+            return _resp(500, 'server error')
+
+        cfg = {'enabled': True, 'endpoint': 'x', 'api_key': 'k', 'model': 'm',
+               'api': 'chat', 'name': 'mimo', 'engine': 'cloud', 'concurrency': 4,
+               'timeout': 60, 'rate_limit_qps': None, 'cooldown_seconds': None,
+               'max_retries': 2}
+        monkeypatch.setattr(cloud_asr, '_provider_cfg', lambda p='mimo': dict(cfg))
+        monkeypatch.setattr(cloud_asr, '_do_request', fake)
+        with pytest.raises(CloudASRUnavailableError):
+            transcribe_file('a.mp3', provider='mimo')
+        assert len(calls) == 2  # 用 provider 配置的 2 次，不是全局默认 3
+
+    def test_backoff_has_jitter_and_caps(self):
+        base = cloud_asr._backoff_delay(0)
+        assert 1.0 <= base <= 1.25
+        capped = cloud_asr._backoff_delay(10)
+        assert capped <= cloud_asr._BACKOFF_CAP * 1.25
+        assert cloud_asr._backoff_delay(0, 30) == 30
 
 
 # ============ plan_cuts ============
@@ -577,7 +699,7 @@ class TestTranscribeAudioCloud:
 
     def test_srt_timeline_monotonic_even_with_reversed_completion(self, monkeypatch, tmp_path, fake_audio):
         """并发乱序完成（倒序返回）时 SRT 时间轴仍单调递增。"""
-        monkeypatch.setattr(cloud_asr, '_concurrency', lambda: 1)
+        monkeypatch.setattr(cloud_asr, '_effective_concurrency', lambda provider=None: 1)
         _, calls = _setup_orchestration(monkeypatch, tmp_path)
 
         texts = ['文本一', '文本二', '文本三', '文本四', '文本五']
@@ -633,7 +755,7 @@ class TestTranscribeAudioCloud:
 
     def test_cancel_between_chunks(self, monkeypatch, tmp_path, fake_audio):
         chunk_paths, _ = _setup_orchestration(monkeypatch, tmp_path)
-        monkeypatch.setattr(cloud_asr, '_concurrency', lambda: 1)
+        monkeypatch.setattr(cloud_asr, '_effective_concurrency', lambda provider=None: 1)
         # 串行 + 每片 10ms 真实延迟：取消发生在中途而非全部跑完
         def slow_transcribe(path, **kw):
             time.sleep(0.01)
@@ -659,7 +781,7 @@ class TestTranscribeAudioCloud:
         """时间轴按 ffmpeg 实测分片时长累计（而非计划切点），根治 4vs3 类偏差。"""
         monkeypatch.setattr(cloud_asr, '_get_audio_duration_seconds', lambda p: 100.0)
         monkeypatch.setattr(cloud_asr, 'detect_silences', lambda p, d: [])
-        monkeypatch.setattr(cloud_asr, '_concurrency', lambda: 1)
+        monkeypatch.setattr(cloud_asr, '_effective_concurrency', lambda provider=None: 1)
         chunks = []
         for name in ['fake_audio_cloud_000.mp3', 'fake_audio_cloud_001.mp3']:
             cp = tmp_path / name
@@ -1067,7 +1189,7 @@ class TestInFlightCancel:
                 time.sleep(0.01)
             return '不该走到的兜底文本'
 
-        monkeypatch.setattr(cloud_asr, '_concurrency', lambda: 4)
+        monkeypatch.setattr(cloud_asr, '_effective_concurrency', lambda provider=None: 4)
         monkeypatch.setattr(cloud_asr, 'transcribe_file', slow_transcribe)
 
         def cancel_check():

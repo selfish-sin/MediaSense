@@ -149,8 +149,11 @@ class AsrProviderUpsert(BaseModel):
     api_key: Optional[str] = Field(None, description="API密钥（编辑时留空或含 **** = 不修改）")
     model: str = Field("", description="模型名")
     enabled: bool = Field(True, description="是否启用（停用后该 provider 不参与引擎路由）")
-    concurrency: Optional[int] = Field(None, description="并发路数（留空=用全局默认）")
-    timeout: Optional[int] = Field(None, description="单次调用超时秒（留空=用全局默认）")
+    concurrency: Optional[int] = Field(None, description="并发路数（留空/0=用槽位默认：付费 4 / 免费 8）")
+    timeout: Optional[int] = Field(None, description="单次调用超时秒（留空/0=用全局默认）")
+    rate_limit_qps: Optional[float] = Field(None, description="每秒最多发出的请求数（留空/0=不限速）")
+    cooldown_seconds: Optional[int] = Field(None, description="收到 429 后全局暂停秒数（留空/0=默认 20）")
+    max_retries: Optional[int] = Field(None, description="单片重试次数（留空/0=默认 3）")
     sort_order: int = Field(100, description="槽位内优先级，小者先用")
     remark: str = Field("", description="备注（如密钥获取地址）")
 

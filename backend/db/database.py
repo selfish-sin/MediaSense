@@ -322,6 +322,21 @@ def init_db():
         )
     """)
 
+    # ★ provider 级限流/重试可配置（2026-10-21，MiMo 429 风暴后从硬编码改为可管理）
+    #   rate_limit_qps：每秒最多发出多少个请求（NULL/0 = 不限速，只靠并发数约束）
+    #   cooldown_seconds：收到 429 后该 provider 全局暂停多少秒（NULL = 默认 20s）
+    #   max_retries：单片重试次数上限（NULL = 默认 3）
+    #   旧库（建表早于本改动）靠这些 ALTER 补齐；新库建表语句里也已包含。
+    for _stmt in (
+        "ALTER TABLE asr_providers ADD COLUMN rate_limit_qps REAL",
+        "ALTER TABLE asr_providers ADD COLUMN cooldown_seconds INTEGER",
+        "ALTER TABLE asr_providers ADD COLUMN max_retries INTEGER",
+    ):
+        try:
+            cursor.execute(_stmt)
+        except sqlite3.OperationalError:
+            pass  # 字段已存在
+
     # ★ AI/转录结果缓存池（2026-10-06）：key=sha256(输入要素)，读写单点 services/ai_cache.py。
     #   op='llm'（AI 文本：endpoint+model_id+提示词+内容）/ op='asr'（转录：音频哈希+引擎+语言）。
     #   相同输入直接复用上次结果，不重跑计费调用；只缓存成功且非空的结果。

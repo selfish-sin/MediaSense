@@ -48,11 +48,14 @@ BUILTIN_PROVIDERS = (
 # update_provider 允许写的列（白名单，防动态 SQL 注入到列名）
 _WRITABLE_COLUMNS = (
     'name', 'engine', 'api', 'endpoint', 'api_key', 'model',
-    'enabled', 'concurrency', 'timeout', 'sort_order', 'remark',
+    'enabled', 'concurrency', 'timeout',
+    'rate_limit_qps', 'cooldown_seconds', 'max_retries',
+    'sort_order', 'remark',
 )
 
 _SELECT_COLUMNS = (
     'key, name, engine, api, endpoint, api_key, model, enabled, concurrency, timeout, '
+    'rate_limit_qps, cooldown_seconds, max_retries, '
     'is_builtin, sort_order, remark, created_at, updated_at'
 )
 
@@ -109,7 +112,10 @@ def add_provider(key: str, name: str, engine: str = 'cloud', api: str = 'chat',
                  endpoint: str = '', api_key: str = '', model: str = '',
                  enabled: bool = True, concurrency: Optional[int] = None,
                  timeout: Optional[int] = None, is_builtin: bool = False,
-                 sort_order: int = 100, remark: str = '') -> bool:
+                 sort_order: int = 100, remark: str = '',
+                 rate_limit_qps: Optional[float] = None,
+                 cooldown_seconds: Optional[int] = None,
+                 max_retries: Optional[int] = None) -> bool:
     """新增 provider（key 重复返回 False）"""
     conn = get_connection()
     try:
@@ -117,11 +123,13 @@ def add_provider(key: str, name: str, engine: str = 'cloud', api: str = 'chat',
             """
             INSERT INTO asr_providers
                 (key, name, engine, api, endpoint, api_key, model, enabled,
-                 concurrency, timeout, is_builtin, sort_order, remark)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 concurrency, timeout, rate_limit_qps, cooldown_seconds, max_retries,
+                 is_builtin, sort_order, remark)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (key, name, engine, api, endpoint, api_key, model, int(bool(enabled)),
-             concurrency, timeout, int(bool(is_builtin)), sort_order, remark),
+             concurrency, timeout, rate_limit_qps, cooldown_seconds, max_retries,
+             int(bool(is_builtin)), sort_order, remark),
         )
         conn.commit()
         logger.info(f"添加 ASR provider: {key} ({name}) engine={engine} api={api}")

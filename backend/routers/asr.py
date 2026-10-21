@@ -43,6 +43,28 @@ def mask_provider(row: dict) -> dict:
     out['runtime'] = provider_for_engine(out.get('engine', '')) == out.get('key')
     # 收费标识单点在这里给出（前端只显示不推断）：cloud=收费 / cloud_free=免费
     out['fee'] = '免费' if out.get('engine') == 'cloud_free' else '收费'
+
+    # ★ 限流/重试的**实际生效值**（NULL 时回落到槽位/全局默认）+ 运行时画像
+    #   （2026-10-21）：管理页据此显示"实际并发 4 / 冷却中 8s"，不再让用户猜
+    #   DB 里的 NULL 到底代表什么。运行画像来自 provider 级共享限流器。
+    key = out.get('key') or ''
+    try:
+        from services.cloud_asr import _call_timeout, _effective_concurrency, \
+            _provider_max_retries, throttle_snapshot
+        out['effective'] = {
+            'concurrency': _effective_concurrency(key),
+            'timeout': int(_call_timeout(key)),
+            'max_retries': _provider_max_retries(key),
+            'rate_limit_qps': float(out.get('rate_limit_qps') or 0),
+            'cooldown_seconds': float(
+                out.get('cooldown_seconds')
+                if out.get('cooldown_seconds') is not None else 20),
+        }
+        out['throttle'] = throttle_snapshot(key)
+    except Exception as e:  # 画像失败不能拖垮管理页
+        logger.warning(f'读取 provider 限流画像失败（{key}）: {type(e).__name__}: {e}')
+        out['effective'] = {}
+        out['throttle'] = {}
     return out
 
 

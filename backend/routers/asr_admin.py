@@ -84,6 +84,8 @@ async def add_provider_api(body: AsrProviderUpsert):
         endpoint=body.endpoint.strip(), api_key=(body.api_key or '').strip(),
         model=(body.model or '').strip(), enabled=body.enabled,
         concurrency=body.concurrency, timeout=body.timeout,
+        rate_limit_qps=body.rate_limit_qps, cooldown_seconds=body.cooldown_seconds,
+        max_retries=body.max_retries,
         sort_order=body.sort_order, remark=(body.remark or '').strip(),
     )
     if not ok:
@@ -110,6 +112,8 @@ async def update_provider_api(key: str, body: AsrProviderUpsert):
         endpoint=body.endpoint.strip(), api_key=new_api_key,
         model=(body.model or '').strip(), enabled=body.enabled,
         concurrency=body.concurrency, timeout=body.timeout,
+        rate_limit_qps=body.rate_limit_qps, cooldown_seconds=body.cooldown_seconds,
+        max_retries=body.max_retries,
         sort_order=body.sort_order, remark=(body.remark or '').strip(),
     )
     if not ok:

@@ -32,6 +32,7 @@ import base64
 import logging
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -76,6 +77,8 @@ _BACKOFF_CAP = 8.0
 # 有界并发：SiliconFlow 限流为账号级 RPM/TPM（L0 免费档 RPM 1000），
 # 8 路并发 + 429 退避重试自适应兜底；env ASR_CLOUD_CONCURRENCY 可调（上限 16）
 _DEFAULT_CONCURRENCY = 8
+# 429 后 provider 级全局冷却默认秒数（实测 MiMo 限流窗口约 45s，20s 起步 + 退避可覆盖）
+_DEFAULT_COOLDOWN = 20.0
 # 取消/失败后等待在飞分片线程收尾的上限（秒）。超过就放弃等待并记日志：
 # 一次在飞的云端请求最长 _call_timeout()（默认 180s），不能为收尾把「取消」卡成更久。
 _INFLIGHT_DRAIN_TIMEOUT = float(os.getenv('ASR_CLOUD_DRAIN_SECONDS') or 30.0)
@@ -146,22 +149,34 @@ def _provider_cfg(provider: str = 'mimo') -> dict:
     - DB（`asr_providers` 表，模型管理页可改）命中即返回，改配置无需重启服务；
     - 未命中（表未初始化/回滚到旧版本）回退 config.py，行为与改造前一致。
 
-    返回结构固定：enabled / endpoint / api_key / model / api / name。
+    返回结构固定：enabled / endpoint / api_key / model / api / name / engine /
+    concurrency / timeout / rate_limit_qps / cooldown_seconds / max_retries。
+    后六项是 2026-10-21 起可管理的限流与重试参数（NULL = 用槽位/全局默认）。
     """
     from db import asr_repo
     row = asr_repo.get_provider(provider)
     if row:
+        data = dict(row)
         return {
-            'enabled': bool(row['enabled']),
-            'endpoint': row['endpoint'] or '',
-            'api_key': row['api_key'] or '',
-            'model': row['model'] or '',
+            'enabled': bool(data.get('enabled')),
+            'endpoint': data.get('endpoint') or '',
+            'api_key': data.get('api_key') or '',
+            'model': data.get('model') or '',
             # 请求姿势决定请求体构造与响应解析分支（见 _do_request / _extract_asr_text）
-            'api': 'multipart' if row['api'] == 'multipart' else 'chat',
-            'name': row['name'] or provider,
+            'api': 'multipart' if data.get('api') == 'multipart' else 'chat',
+            'name': data.get('name') or provider,
+            'engine': data.get('engine') or 'cloud',
+            'concurrency': data.get('concurrency'),
+            'timeout': data.get('timeout'),
+            'rate_limit_qps': data.get('rate_limit_qps'),
+            'cooldown_seconds': data.get('cooldown_seconds'),
+            'max_retries': data.get('max_retries'),
         }
     cfg = _config_provider_cfg(provider)
     cfg['name'] = _PROVIDER_LABELS.get(provider, provider)
+    cfg['engine'] = 'cloud_free' if provider == 'xingchen' else 'cloud'
+    cfg.update({'concurrency': None, 'timeout': None, 'rate_limit_qps': None,
+                'cooldown_seconds': None, 'max_retries': None})
     return cfg
 
 
@@ -212,29 +227,246 @@ def cloud_asr_configured(provider: str = 'mimo') -> bool:
     return cfg['enabled'] and bool(cfg['endpoint']) and bool(cfg['api_key'])
 
 
-def _concurrency() -> int:
-    """并发上传路数（config/env 可调，钳制 1~16）。
-
-    实测：硅基流动免费档单次请求排队延迟抖动大（同一段音频 3 片分别 2s/26s/90s），
-    而账号级 RPM 上限（L0 免费 1000/min）远高于本默认值——长视频提高并发能让
-    总耗时贴近「最慢单片」而非分片累加，故上限放宽到 16。
-    """
-    import config as _config
-    raw = os.getenv('ASR_CLOUD_CONCURRENCY') or getattr(_config, 'ASR_CLOUD_CONCURRENCY', None)
+def _coerce_int(raw, default: int, low: int = 1, high: int = 16) -> int:
     try:
-        return max(1, min(int(raw), 16))
+        return max(low, min(int(raw), high))
     except (TypeError, ValueError):
-        return _DEFAULT_CONCURRENCY
+        return default
 
 
-def _call_timeout() -> float:
-    """单次云端调用超时秒数（env ASR_CLOUD_TIMEOUT 可调）。"""
+# 槽位默认并发（2026-10-21 实测依据）：
+#   付费档 MiMo：单任务 8 路时 0 次 429；两个长任务（2×8=16 路）同时启动后
+#   1 秒内开始 100% 429（568/715 次请求）。上限窗口约 8~10 路，留一半余量取 4。
+#   免费档 SiliconFlow：账号级 RPM 高，8 路实测稳定（188 片补录零失败）。
+_SLOT_DEFAULT_CONCURRENCY = {'cloud': 4, 'cloud_free': 8}
+
+
+def _effective_concurrency(provider: Optional[str] = None) -> int:
+    """实际并发路数：provider.concurrency → env（显式运维覆盖）→ 槽位默认 → config 兜底。
+
+    单点：分片线程池与补录线程池都走这里，不要再各自读 env。
+
+    为什么槽位默认优先于 config.py 的 `ASR_CLOUD_CONCURRENCY`：那是历史遗留的**全局**
+    值（本机为 8），无法区分"用户显式设置"与"当年随手写的默认值"；若让它压过槽位默认，
+    付费档会继续按 8 路跑（两任务叠加 = 16 路，正是 429 风暴的直接原因）。
+    真要用全局值强行覆盖，设环境变量 `ASR_CLOUD_CONCURRENCY`（进程级、显式）。
+    """
+    cfg = _provider_cfg(provider) if provider else {}
+    raw = cfg.get('concurrency')
+    if raw:
+        return _coerce_int(raw, _DEFAULT_CONCURRENCY)
+    env_raw = os.getenv('ASR_CLOUD_CONCURRENCY')
+    # 用「非空」判断而非真值：env 显式设 0 要按旧语义钳到 1（0 不代表"走默认"）
+    if env_raw is not None and env_raw != '':
+        return _coerce_int(env_raw, _DEFAULT_CONCURRENCY)
+    engine = cfg.get('engine') or ''
+    if engine in _SLOT_DEFAULT_CONCURRENCY:
+        return _SLOT_DEFAULT_CONCURRENCY[engine]
+    # 无槽位信息（provider=None，兼容入口/历史调用）：沿用 config 全局值
+    import config as _config
+    cfg_raw = getattr(_config, 'ASR_CLOUD_CONCURRENCY', None)
+    if cfg_raw is not None and cfg_raw != '':
+        return _coerce_int(cfg_raw, _DEFAULT_CONCURRENCY)
+    return _DEFAULT_CONCURRENCY
+
+
+def _concurrency(provider: Optional[str] = None) -> int:
+    """兼容入口（历史调用/测试）：不传 provider 时按全局默认。"""
+    return _effective_concurrency(provider)
+
+
+def _call_timeout(provider: Optional[str] = None) -> float:
+    """单次云端调用超时秒数：provider.timeout → env ASR_CLOUD_TIMEOUT → 180s。"""
+    if provider:
+        raw = _provider_cfg(provider).get('timeout')
+        try:
+            value = float(raw)
+            if value > 0:
+                return value
+        except (TypeError, ValueError):
+            pass
     raw = os.getenv('ASR_CLOUD_TIMEOUT')
     try:
         value = float(raw)
         return value if value > 0 else _TIMEOUT_PER_CALL
     except (TypeError, ValueError):
         return _TIMEOUT_PER_CALL
+
+
+def _provider_max_retries(provider: Optional[str] = None) -> int:
+    """单片重试次数：provider.max_retries → 默认 3。"""
+    if provider:
+        raw = _provider_cfg(provider).get('max_retries')
+        try:
+            value = int(raw)
+            if value > 0:
+                return min(value, 10)
+        except (TypeError, ValueError):
+            pass
+    return _MAX_RETRIES
+
+
+# ============ provider 级共享限流（令牌桶 + 429 全局冷却） ============
+
+class _ProviderThrottle:
+    """同一 provider 的所有并发分片共享一个限流器。
+
+    为什么需要（2026-10-21 实测）：429 后每片各自按 1s/2s 退避重试，**没有全局协调**，
+    16 片在同一秒一起重试 → QPS 冲到 21（高于在飞线程数，即重试叠加）→ 限流窗口
+    从数十秒被拖成 45 秒，568 次请求全撞 429，最终 60% 的分片由免费档补录。
+    这里做两件事：
+    1. `rate_limit_qps > 0` 时用令牌桶把**总**发出速率压到配置值（重试也要取令牌）；
+    2. 收到 429 立刻进入 provider 级冷却窗（`cooldown_seconds`），冷却期内所有分片
+       在 acquire 处等待，不再齐射。
+
+    qps 未配置（NULL/0）时不限速，保持旧行为——只有并发数约束。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tokens = 0.0
+        self._last_refill = time.monotonic()
+        self._qps = 0.0
+        self._cooldown = _DEFAULT_COOLDOWN
+        self._cooldown_until = 0.0
+        self.in_flight = 0
+        self.total = 0
+        self.success = 0
+        self.failures = 0
+        self.rate_limited = 0
+        self.last_status = 0
+        self.last_429_at = 0.0
+
+    def configure(self, qps=None, cooldown=None) -> None:
+        with self._lock:
+            try:
+                self._qps = max(0.0, float(qps or 0))
+            except (TypeError, ValueError):
+                self._qps = 0.0
+            try:
+                self._cooldown = max(0.0, float(
+                    cooldown if cooldown is not None else _DEFAULT_COOLDOWN))
+            except (TypeError, ValueError):
+                self._cooldown = _DEFAULT_COOLDOWN
+            # 首次拿到令牌（否则 qps=1 时要白等 1 秒才发第一个请求）
+            self._tokens = max(self._tokens, 1.0)
+            self._last_refill = time.monotonic()
+
+    def acquire(self, cancel_event: Optional[threading.Event] = None) -> None:
+        """取一个发送许可（冷却中/令牌不足时阻塞，可被 cancel_event 打断）。"""
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                if now < self._cooldown_until:
+                    wait = self._cooldown_until - now
+                elif self._qps > 0:
+                    self._tokens = min(
+                        self._qps, self._tokens + (now - self._last_refill) * self._qps)
+                    self._last_refill = now
+                    if self._tokens >= 1.0:
+                        self._tokens -= 1.0
+                        self.in_flight += 1
+                        self.total += 1
+                        return
+                    wait = (1.0 - self._tokens) / self._qps
+                else:
+                    self._last_refill = now
+                    self.in_flight += 1
+                    self.total += 1
+                    return
+            # 分片 sleep：保证取消能在 0.5s 内生效
+            wait = min(max(wait, 0.02), 0.5)
+            if cancel_event is not None:
+                if cancel_event.wait(wait):
+                    raise TranscriptionCancelledError('用户取消，转录中止')
+            else:
+                time.sleep(wait)
+
+    def note_result(self, status_code: Optional[int], retry_after: Optional[float] = None) -> None:
+        """记录一次请求结果；429 触发全局冷却。"""
+        with self._lock:
+            self.in_flight = max(0, self.in_flight - 1)
+            if status_code is None:
+                self.failures += 1
+                return
+            self.last_status = status_code
+            if status_code == 429:
+                self.rate_limited += 1
+                self.last_429_at = time.time()
+                cd = max(self._cooldown, float(retry_after or 0))
+                self._cooldown_until = max(self._cooldown_until, time.monotonic() + cd)
+            elif 200 <= status_code < 300:
+                self.success += 1
+            else:
+                self.failures += 1
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return {
+                'in_flight': self.in_flight,
+                'total': self.total,
+                'success': self.success,
+                'failures': self.failures,
+                'rate_limited': self.rate_limited,
+                'last_status': self.last_status,
+                'cooldown_remaining': round(max(0.0, self._cooldown_until - time.monotonic()), 1),
+                'qps_limit': round(self._qps, 2),
+                'cooldown_seconds': round(self._cooldown, 1),
+            }
+
+
+_throttles: dict = {}
+_throttles_lock = threading.Lock()
+
+
+def _throttle(provider: str) -> _ProviderThrottle:
+    """provider → 单例限流器（跨任务共享：两个任务同时打同一家时也受同一套节流）。"""
+    with _throttles_lock:
+        throttle = _throttles.get(provider)
+        if throttle is None:
+            throttle = _ProviderThrottle()
+            _throttles[provider] = throttle
+        return throttle
+
+
+def reset_throttles() -> None:
+    """清空限流器（测试隔离用；生产不需调用）。"""
+    with _throttles_lock:
+        _throttles.clear()
+
+
+def throttle_snapshot(provider: str) -> dict:
+    """供 /api/asr/overview 展示：冷却中/在飞数/累计 429。"""
+    with _throttles_lock:
+        throttle = _throttles.get(provider)
+    return throttle.snapshot() if throttle else {
+        'in_flight': 0, 'total': 0, 'success': 0, 'failures': 0,
+        'rate_limited': 0, 'last_status': 0, 'cooldown_remaining': 0.0,
+        'qps_limit': 0.0, 'cooldown_seconds': 0.0,
+    }
+
+
+def _retry_after_seconds(resp) -> Optional[float]:
+    """读 Retry-After 响应头（秒）。服务端限流窗口的权威值，优先于本地退避。"""
+    try:
+        raw = resp.headers.get('Retry-After')
+        if not raw:
+            return None
+        return max(0.0, float(str(raw).strip()))
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _backoff_delay(attempt: int, retry_after: Optional[float] = None) -> float:
+    """第 attempt 次重试前的等待：Retry-After 优先，否则指数退避 + ±25% 抖动。
+
+    抖动是防同步重试风暴的关键：16 片同时失败时，无抖动会让它们在**同一毫秒**
+    再次齐射（2026-10-21 实测 QPS 21 > 在飞 16 就是这个形态）。
+    """
+    if retry_after is not None:
+        return min(max(retry_after, 0.2), 60.0)
+    base = min(2 ** attempt, _BACKOFF_CAP)
+    return base + base * random.uniform(0.0, 0.25)
 
 
 def strip_rich_tags(text: str) -> str:
@@ -637,7 +869,8 @@ def extract_sample(audio_path: str, max_seconds: float = 90.0) -> str:
     return str(out)
 
 
-def transcribe_file(path: str, timeout: Optional[float] = None, max_retries: int = _MAX_RETRIES,
+def transcribe_file(path: str, timeout: Optional[float] = None,
+                    max_retries: Optional[int] = None,
                     provider: Optional[str] = None,
                     cancel_event: Optional[threading.Event] = None) -> str:
     """单文件一次云端转写，返回清洗后的纯文本。
@@ -648,6 +881,11 @@ def transcribe_file(path: str, timeout: Optional[float] = None, max_retries: int
     401/402/403/404 配置与计费类错误立即抛 CloudASRConfigError（重试无意义）；
     400/429/5xx/网络错误指数退避重试，耗尽抛 CloudASRUnavailableError。
     供完整转录与 B站字幕抽查共用。
+
+    **限流（2026-10-21 起）**：每次请求前从该 provider 的共享令牌桶取许可
+    （`rate_limit_qps`，未配置则不限速），429 进入 provider 级全局冷却
+    （`cooldown_seconds`）。重试同样要取令牌——这是压住同步重试风暴的关键。
+    `max_retries` / `timeout` 省略时取 provider 配置（DB 可管理）→ env → 全局默认。
 
     cancel_event（B3 修复，2026-10-13）：并发分片任务的**协作式取消**闸门。
     用户取消时调用方置位本事件，各分片在「每次重试前 / 退避 sleep 前后」检查并抛
@@ -668,8 +906,13 @@ def transcribe_file(path: str, timeout: Optional[float] = None, max_retries: int
             f'云端 ASR「{cfg.get("name", provider)}」未配置（endpoint/api_key 缺失或已停用）'
             f'——请在「模型管理 → ASR 模型 → 云端 ASR」中补全'
         )
+    if max_retries is None:
+        max_retries = _provider_max_retries(provider)
     if timeout is None:
-        timeout = _call_timeout()
+        timeout = _call_timeout(provider)
+
+    throttle = _throttle(provider)
+    throttle.configure(cfg.get('rate_limit_qps'), cfg.get('cooldown_seconds'))
 
     label = provider_label(provider)
     last_reason = ''
@@ -677,12 +920,21 @@ def transcribe_file(path: str, timeout: Optional[float] = None, max_retries: int
         if cancel_event is not None and cancel_event.is_set():
             # 取消不回退：直接上抛，由调用方按取消语义收尾（不消耗本次额度）
             raise TranscriptionCancelledError('用户取消，转录中止')
+        # 全局冷却 + 令牌桶：所有分片（含重试）都必须先过这道闸
+        throttle.acquire(cancel_event)
+        resp = None
         try:
             resp = _do_request(cfg, path, timeout)
         except (httpx.TimeoutException, httpx.TransportError) as e:
             last_reason = f'{type(e).__name__}: {e}'
             logger.warning(f'云端 ASR 网络错误（第 {attempt + 1}/{max_retries} 次）: {last_reason}')
-        else:
+        finally:
+            throttle.note_result(
+                resp.status_code if resp is not None else None,
+                _retry_after_seconds(resp) if resp is not None else None,
+            )
+
+        if resp is not None:
             if resp.status_code == 200:
                 try:
                     text = _extract_asr_text(cfg.get('api', 'chat'), resp.json() or {})
@@ -717,8 +969,17 @@ def transcribe_file(path: str, timeout: Optional[float] = None, max_retries: int
                 logger.warning(f'云端 ASR 服务错误（第 {attempt + 1}/{max_retries} 次）: {last_reason}')
 
         if attempt < max_retries - 1:
-            if cancel_event is not None and cancel_event.wait(min(2 ** attempt, _BACKOFF_CAP)):
-                raise TranscriptionCancelledError('用户取消，转录中止')
+            delay = _backoff_delay(
+                attempt, _retry_after_seconds(resp) if resp is not None else None)
+            logger.info(
+                f'云端 ASR 第 {attempt + 1}/{max_retries} 次失败（{label}），'
+                f'{delay:.1f}s 后重试: {last_reason[:80]}'
+            )
+            if cancel_event is not None:
+                if cancel_event.wait(delay):
+                    raise TranscriptionCancelledError('用户取消，转录中止')
+            else:
+                time.sleep(delay)
     raise CloudASRUnavailableError(f'云端 ASR 重试 {max_retries} 次后仍失败: {last_reason}')
 
 
@@ -783,43 +1044,76 @@ def _rescue_failed_chunks(
 
     lang = language or 'zh'
     zh_prompt = _ZH_RESCUE_PROMPT if lang == 'zh' else None
-    used: List[str] = []
-    out: List[Tuple[float, float, str]] = []
-    for cp, seg_start, seg_end in failed_chunks:
+
+    def _rescue_one(cp: str) -> Tuple[str, str]:
+        """单片补录：返回 (文本, 实际引擎标签)；全失败返回 ('', '')。"""
         if cancel_check and cancel_check():
             raise TranscriptionCancelledError('用户取消，转录中止')
-        text = None
         if free_ok:
             try:
                 text = transcribe_file(cp, provider=free_provider)
-                if text and free_label not in used:
-                    used.append(free_label)
+                if text:
+                    return text, free_label
+            except TranscriptionCancelledError:
+                raise
             except Exception as e:
                 logger.warning(
                     f'{free_label}补录失败（{Path(cp).name}: {type(e).__name__}: {e}），改用本地引擎')
-                text = None
-        if not text and use_firered:
+        if use_firered:
             try:
                 text = local_asr.transcribe_chunk_text(
                     cp, language=lang if lang in ('zh', 'en') else None)
-                if text and 'FireRedASR' not in used:
-                    used.append('FireRedASR')
+                if text:
+                    return text, 'FireRedASR'
+            except TranscriptionCancelledError:
+                raise
             except Exception as e:
                 logger.warning(
                     f'本地 FireRedASR 补录失败（{Path(cp).name}: {type(e).__name__}: {e}），改用 Whisper base')
-                text = None
-        if not text:
-            try:
-                text = transcribe_audio_sample(
-                    cp, max_seconds=90.0, language=lang, initial_prompt=zh_prompt)
-                if text and 'Whisper(base)' not in used:
-                    used.append('Whisper(base)')
-            except Exception as e:
-                logger.error(
-                    f'本地 Whisper 补录失败（{Path(cp).name}: {type(e).__name__}: {e}），该段留空')
-                continue
+        try:
+            text = transcribe_audio_sample(
+                cp, max_seconds=90.0, language=lang, initial_prompt=zh_prompt)
+            if text:
+                return text, 'Whisper(base)'
+        except TranscriptionCancelledError:
+            raise
+        except Exception as e:
+            logger.error(
+                f'本地 Whisper 补录失败（{Path(cp).name}: {type(e).__name__}: {e}），该段留空')
+        return '', ''
+
+    # ★ 并发补录（2026-10-21）：原来是串行 for 循环——实测 100 片补录要 3~5 分钟，
+    #   而免费档本身就是 8 路并发的服务。并发上限 4：XingChen 侧稳定，
+    #   FireRed/Whisper 有各自引擎锁/CPU 争用，再多只会互相排队。
+    used: List[str] = []
+    out_by_idx: dict = {}
+    if failed_chunks:
+        workers = max(1, min(4, len(failed_chunks)))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='asr-rescue') as pool:
+            future_idx = {pool.submit(_rescue_one, cp): idx
+                          for idx, (cp, _s, _e) in enumerate(failed_chunks)}
+            for future in as_completed(future_idx):
+                idx = future_idx[future]
+                try:
+                    text, engine = future.result()
+                except TranscriptionCancelledError:
+                    raise
+                except Exception as e:
+                    logger.error(
+                        f'补录线程异常（{Path(failed_chunks[idx][0]).name}: '
+                        f'{type(e).__name__}: {e}），该段留空')
+                    continue
+                if text:
+                    out_by_idx[idx] = text.strip()
+                    if engine and engine not in used:
+                        used.append(engine)
+
+    # 按原始分片顺序（音频时间序）输出，补录并发完成顺序不影响 SRT 顺序
+    out: List[Tuple[float, float, str]] = []
+    for idx, (_cp, seg_start, seg_end) in enumerate(failed_chunks):
+        text = out_by_idx.get(idx)
         if text:
-            out.append((seg_start, seg_end, text.strip()))
+            out.append((seg_start, seg_end, text))
     return ('、'.join(used) if used else 'Whisper(base)'), out
 
 
@@ -895,8 +1189,12 @@ def transcribe_audio_cloud(
                 step = duration / len(chunk_paths) if len(chunk_paths) else 0.0
                 segments = [(i * step, (i + 1) * step) for i in range(len(chunk_paths))]
 
+    # 并发按 provider 配置取（DB → env → 槽位默认）：付费档与免费档的限流窗口不同，
+    # 不能再用一个全局值（2026-10-21 实测：16 路叠打 MiMo 直接 100% 429）。
+    concurrency = _effective_concurrency(provider)
     if progress_callback:
-        progress_callback(8, f'开始云端转录：{len(chunk_paths)} 个分片，{_concurrency()} 路并发上传识别...')
+        progress_callback(
+            8, f'开始云端转录：{len(chunk_paths)} 个分片，{concurrency} 路并发上传识别...')
 
     results: List[Tuple[float, float, str]] = []
     transcribe_start = time.time()
@@ -905,7 +1203,7 @@ def transcribe_audio_cloud(
     chunk_latencies: List[float] = []  # 每片墙钟耗时（含重试），用于延迟画像
     submit_epoch = transcribe_start
 
-    executor = ThreadPoolExecutor(max_workers=_concurrency(),
+    executor = ThreadPoolExecutor(max_workers=concurrency,
                                   thread_name_prefix='cloud-asr')
     # ★ B3：全部分片共享一个协作式取消闸门。取消/失败时置位，在飞的 transcribe_file
     #   在下一个重试边界退出，不再在任务已结束后继续烧付费额度。
@@ -1014,7 +1312,7 @@ def transcribe_audio_cloud(
             f'[{provider_label(provider)}] 云端分片延迟画像: n={n} '
             f'min={lat_sorted[0]:.1f}s 中位={lat_sorted[n // 2]:.1f}s '
             f'p90={lat_sorted[min(int(n * 0.9), n - 1)]:.1f}s max={lat_sorted[-1]:.1f}s '
-            f'（并发 {_concurrency()}，总耗时 {time.time() - transcribe_start:.1f}s）'
+            f'（并发 {concurrency}，总耗时 {time.time() - transcribe_start:.1f}s）'
         )
 
     # 全部成功但文本全空（纯音乐/静音）时 seg_count=0 但不算失败；
