@@ -80,9 +80,13 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
-function syncState(payload) {
+/**
+ * @param {{keepPolicy?: boolean}} [opts] keepPolicy=true 时不拿服务端策略覆盖本地表单
+ *   （切回本页的后台刷新：用户在页面上改过的 TTL/配额不能被冲掉）
+ */
+function syncState(payload, { keepPolicy = false } = {}) {
   state.value = payload
-  if (payload.policy) {
+  if (payload.policy && !keepPolicy) {
     Object.assign(policy, payload.policy)
     maxBytesGiB.value = Number(payload.policy.max_bytes || policy.max_bytes) / 1024 ** 3
   }
@@ -95,9 +99,9 @@ function syncState(payload) {
 const statusNotifier = createFailureNotifier('连续读取存储状态失败，请确认后端服务是否正常')
 const statusError = ref('')
 
-async function loadStatus() {
+async function loadStatus(opts) {
   try {
-    syncState(await storageCleanupApi.status())
+    syncState(await storageCleanupApi.status(), opts)
     statusNotifier.ok()
     statusError.value = ''
   } catch (error) {
@@ -159,9 +163,21 @@ onMounted(loadStatus)
 //   让 1.2s 的 setInterval 在切去别的页面后继续打接口。
 //   切走即停；切回时若清理仍在进行（previewing/running）再续上。
 onDeactivated(stopPolling)
+// keep-alive 首次挂载也会触发 onActivated（onMounted 已经拉过一次）→ 跳过避免重复请求
+let _firstActivation = true
 onActivated(() => {
+  if (_firstActivation) {
+    _firstActivation = false
+    return
+  }
   const phase = state.value?.phase
-  if (['previewing', 'running'].includes(phase)) startPolling()
+  if (['previewing', 'running'].includes(phase)) {
+    startPolling()
+    return
+  }
+  // ★ 切回时重扫一次磁盘状态：暂存/导出/孤儿目录是外部过程随时会产生的东西，
+  //   只靠 onMounted 会一直显示上次进页面时的旧候选项。保留本地未提交的策略输入。
+  loadStatus({ keepPolicy: true })
 })
 onBeforeUnmount(stopPolling)
 </script>

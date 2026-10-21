@@ -1,10 +1,10 @@
 <script setup>
-import { ref, computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useJobStore } from './stores/jobStore'
 import { useThemeStore } from './stores/themeStore'
 import { useScrollMemory } from './composables/useScrollMemory'
-import { HISTORY_ROOT, inHistoryDomain, resolveHistoryMenuTarget, historyMenuJumpState } from './utils/navMemory'
+import { HISTORY_ROOT, inHistoryDomain } from './utils/navMemory'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 import BilibiliCard from './components/BilibiliCard.vue'
 import BackgroundPanel from './components/BackgroundPanel.vue'
@@ -40,9 +40,8 @@ function viewKey(r) {
 }
 
 const activeMenu = computed(() => {
-  // 结果页仍高亮「历史」更合理；工作台处理中高亮视频处理
-  if (route.path.startsWith('/result')) return '/history'
-  return route.path
+  // 结果页仍高亮「历史」更合理（历史域 = 列表 + 详情）；工作台处理中高亮视频处理
+  return inHistoryDomain(route.path) ? HISTORY_ROOT : route.path
 })
 
 /** 侧栏角标：有任务在跑时显示 */
@@ -57,29 +56,11 @@ const liveJobLabel = computed(() => {
   return map[jobStore.jobStatus] || '…'
 })
 
-// ============ 历史域记忆：回「历史记录」时回到上次看的那一页 ============
-// 历史域 = /history（列表）+ /result/*（详情，侧栏高亮本来就把结果页算作历史）。
-// 在详情页切去模型管理再点「历史记录」，期望的是刚才那篇详情，而不是列表第一页；
-// 但人已经在历史域里点「历史」，仍回列表——否则没有入口离开详情页。
-const lastHistoryPath = ref('')
-watch(() => route.fullPath, () => {
-  if (inHistoryDomain(route.path)) lastHistoryPath.value = route.fullPath
-}, { immediate: true })
-
+// ============ 侧栏菜单 ============
+// ★ 菜单 = 区块入口，一律去该区块的根页面：点「历史记录」永远进列表（不再按记忆跳回上次详情，
+//   规则与原因见 utils/navMemory.js 顶部注释）。列表实例被 keep-alive 缓存，
+//   切回来仍是上次的页码/关键词/滚动位置，「丢上下文」的原始诉求已经不需要靠跳详情来满足。
 const handleMenuSelect = (path) => {
-  if (path === HISTORY_ROOT) {
-    const target = resolveHistoryMenuTarget(route.path, lastHistoryPath.value)
-    if (target === HISTORY_ROOT) {
-      router.push(target)
-      return
-    }
-    // ★ 记忆跳转回详情页必须打标记：详情页的「返回」据此回列表。
-    //   否则 back() 退回刚才那个菜单页，再点「历史记录」又回到详情 —— 菜单页 ⇄ 详情页死循环。
-    //   resolve 一下再 push，是因为记忆里可能带 query，直接塞进 path 会被转义成 %3F。
-    const loc = router.resolve(target)
-    router.push({ path: loc.path, query: loc.query, hash: loc.hash, state: historyMenuJumpState() })
-    return
-  }
   router.push(path)
 }
 

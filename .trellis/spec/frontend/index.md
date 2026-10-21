@@ -34,15 +34,16 @@
   会把 `scrollTop` 归零并**异步派发 scroll**（实测切页后 ~60ms 才到），那时 `route.path` 已是新页面。
   不屏蔽就会把旧页记忆删成 0 / 写到新页上，表现为「切回来仍在顶部」。同理，`watch` 里补记旧页位置时
   读到的 0 不能当成「用户滚回顶部」清记忆，只有真实 `scroll` 事件（不在静默窗内）才清。
-- **菜单跳转有域记忆**（`utils/navMemory.js`）：历史域＝`/history` + `/result/*`。从详情页切去别的菜单
-  再点「历史记录」，回到刚才那篇详情；**已经在历史域内点「历史」则回列表**（否则没有入口离开详情页）。
-  改侧栏菜单语义时先看这个纯函数的单测。
-- **★ 结果页「返回」禁止裸 `router.back()`**（2026-10-21 修）：记忆跳转进来的详情页，上一页是**别的菜单**，
-  back() 会退回那个菜单；用户再点「历史记录」又被送回详情 —— 菜单页 ⇄ 详情页死循环，永远到不了列表。
-  统一走 `navMemory.resolveResultBackTarget(window.history.state)`：`state.fromHistoryMenu`（记忆跳转标记）
-  或 `back == null`（深链/刷新，back 会把用户甩出应用）→ `push('/history')`；其余才 back
-  （列表→详情、工作台批量面板→详情都靠这条）。App.vue 的记忆跳转因此必须用
-  `router.push({ ...router.resolve(target), state: historyMenuJumpState() })`（resolve 是因为记忆路径可能带 query）。
+- **菜单 = 区块入口，永远去该区块的根页面**（`utils/navMemory.js` 顶部注释有完整来龙去脉）：
+  点「历史记录」**永远进列表**，不做任何「回到上次详情」的记忆跳转。
+  2026-10-18 曾按记忆跳回详情（起因是「从详情切去模型管理再点历史，回了列表第一页」丢位置），
+  但实测副作用更糟：从工作台点历史会落到一篇旧详情；详情页「返回」只能 back() 回菜单页，
+  形成「菜单页 ⇄ 详情页」死循环（2026-10-21 用户报告）。丢位置的原始诉求已由
+  keep-alive + `useScrollMemory` 覆盖（列表实例带页码/关键词/滚动位置一起缓存）。
+- **★ 结果页「返回」禁止裸 `router.back()`**（2026-10-21 修）：深链/刷新进来时没有应用内上一页
+  （`history.state.back == null`），back() 会把用户甩出应用或原地不动。
+  统一走 `navMemory.resolveResultBackTarget(window.history.state)`：无上一页 → `push('/history')`，
+  其余才 back（列表→详情、工作台批量面板→详情、详情→详情都靠这条）。
 - **★ 缓存的结果页实例不能被全局路由带着跑**：`route` 是全局响应式对象，keep-alive 挂起的旧 `ResultView`
   同样会收到 `route.params.jobId` 变化。`watch` 里必须双保险：`route.path !== ownPath` 直接 return
   （已被新实例接管），`newId === job.value?.id` 也 return（切回来是同一条任务，不重拉、不重置 tab/版本/搜索）。

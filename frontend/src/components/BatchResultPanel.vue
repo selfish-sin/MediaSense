@@ -28,6 +28,13 @@ const activeLogs = ref([])
 const listRef = ref(null)
 
 const activeJob = computed(() => jobs.value.find(j => j.id === activeJobId.value) || null)
+/**
+ * ★ 只有终态子任务才可点开详情：进行中的子任务在详情页没有任何进度可看（详情页不订阅
+ *   progress 事件），点进去等于离开批量面板、又看不到进度。它的实时进度就在面板上方。
+ */
+function canOpenJob(job) {
+  return isTerminalStatus(job.status)
+}
 const activeJobDone = computed(() => isTerminalStatus(activeJob.value?.status))
 const activeJobIndex = computed(() => jobs.value.findIndex(j => j.id === activeJobId.value) + 1)
 // 未终态子任务（pending/running/preview…）可取消；有才显示「取消剩余」
@@ -151,8 +158,8 @@ onUnmounted(() => {
           v-for="j in batchResult.summary.jobs"
           :key="j.id"
           class="batch-job-row"
-          :class="{ preview: j.status === 'preview', clickable: j.status !== 'preview', active: j.id === activeJobId }"
-          @click="j.status !== 'preview' && emit('view-job', j.id)"
+          :class="{ preview: j.status === 'preview', clickable: canOpenJob(j), active: j.id === activeJobId }"
+          @click="canOpenJob(j) && emit('view-job', j.id)"
         >
           <span class="batch-job-name">{{ j.title || j.input_url || j.id }}</span>
           <div class="batch-job-actions">
@@ -170,7 +177,7 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-      <p class="adv-field-hint">点击子任务查看详情 · 待确认可直接操作</p>
+      <p class="adv-field-hint">已结束的子任务可点开详情 · 进行中的看上方进度 · 待确认可直接操作</p>
     </template>
     <div v-else class="adv-field-hint">加载进度中...</div>
   </div>
