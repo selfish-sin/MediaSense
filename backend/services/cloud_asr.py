@@ -57,11 +57,15 @@ logger = logging.getLogger(__name__)
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _FFMPEG_BIN = str(_PROJECT_ROOT / "bin" / "ffmpeg.exe")
 
-# 分片参数：句级字幕粒度
-_SEG_MIN = 3.0    # 分片下限：短于 3s 的静音间隔不切（并入前段）
-_SEG_MAX = 30.0   # 分片上限：无静音可切时强制等分（保证单片远小于 API 限制）
+# 分片参数：句级字幕粒度（env 可调，2026-10-21 起可管理）
+# ★ 下限从 3s 提到 8s：静音探测修好之后，3s 下限会把正常换气切成一堆 3~5s 碎片，
+#   请求数暴涨（长视频每次请求都要过限流阀），反而更容易 429；8s 让片均落在 8~30s。
+_SEG_MIN = float(os.getenv('ASR_CHUNK_MIN_SECONDS') or 8.0)   # 短于该值的静音间隔不切（并入前段）
+_SEG_MAX = float(os.getenv('ASR_CHUNK_MAX_SECONDS') or 30.0)  # 上限：无静音可切时强制等分
 _SILENCE_NOISE_DB = -35  # 静音判定阈值
 _SILENCE_MIN_D = 0.5     # 静音最短时长
+# 超过该时长却探测到 0 段静音 → 打可行动告警（正常语音不可能全程无停顿）
+_SILENCE_WARN_MIN_DURATION = 120.0
 
 # API 调用
 # 旧 SenseVoice 是排队式推理（单片延迟 1s~360s 随机抖动）；mimo 中位 ~4s，
@@ -406,7 +410,16 @@ def _ffmpeg_bin() -> str:
 
 
 def detect_silences(audio_path: str, total_duration: Optional[float]) -> List[Tuple[float, float]]:
-    """跑 ffmpeg silencedetect，返回静音区间列表。失败按无静音处理（切点走强制等分）。"""
+    """跑 ffmpeg silencedetect，返回静音区间列表。失败按无静音处理（切点走强制等分）。
+
+    ★ 2026-10-21 修复（静音探测静默全灭）：`text=True` 在中文 Windows 上按 locale
+      （cp936/GBK）解码 ffmpeg 的 **UTF-8** stderr，而 stderr 里带中文文件名/元数据，
+      解码在 subprocess 的 reader 线程里抛 UnicodeDecodeError —— 异常既不上抛也不进
+      `result.stderr`，拿到空串 → 解析出 0 段静音 → **全程 30s 强制等分硬切**，且无任何
+      告警。实测同一 47min 音频：中文名 0 段静音 / 同名 ASCII 副本 169 段。
+      修法：显式 `encoding='utf-8'`（ffmpeg 输出恒为 UTF-8）+ `errors='replace'` 兜底。
+      同类写法在 local_asr / screenshot / format_converter / asr_admin 一并修正。
+    """
     cmd = [
         _ffmpeg_bin(), '-v', 'info', '-nostats',
         '-i', audio_path,
@@ -414,8 +427,26 @@ def detect_silences(audio_path: str, total_duration: Optional[float]) -> List[Tu
         '-f', 'null', '-',
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        return parse_silences(result.stderr, total_duration)
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+            timeout=300,
+        )
+        silences = parse_silences(result.stderr, total_duration)
+        if not silences and (total_duration or 0) > _SILENCE_WARN_MIN_DURATION:
+            # 可行动告警：区分「真的全程无静音」与「探测链路坏了」——后者会让切点
+            # 100% 落在语音中间（切词），是用户可感知的字幕错字来源。
+            logger.warning(
+                f'静音探测返回 0 段（音频 {_format_duration(total_duration)}，'
+                f'阈值 {_SILENCE_NOISE_DB}dB/{_SILENCE_MIN_D}s）：'
+                f'将全程按 {_SEG_MAX:.0f}s 强制等分切分（可能切在词中）——'
+                f'如内容正常有声请检查 ffmpeg 是否可用/音轨是否过轻'
+            )
+        elif silences:
+            logger.info(
+                f'静音探测完成：{len(silences)} 段静音（阈值 '
+                f'{_SILENCE_NOISE_DB}dB/{_SILENCE_MIN_D}s）'
+            )
+        return silences
     except Exception as e:
         logger.warning(f'静音探测失败（按无静音处理，切点走强制等分）: {e}')
         return []

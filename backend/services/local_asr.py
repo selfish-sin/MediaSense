@@ -702,7 +702,9 @@ def _to_wav_16k_mono(audio_path: str, progress_callback=None) -> str:
     os.close(fd)
     Path(tmp).unlink(missing_ok=True)  # 只要路径名，ffmpeg 自己写
     cmd = [_ffmpeg_bin(), '-y', '-i', audio_path, '-ac', '1', '-ar', '16000', '-f', 'wav', tmp]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    # ffmpeg 输出为 UTF-8；显式编码，避免中文路径在 GBK locale 下解码失败（2026-10-21）
+    proc = subprocess.run(cmd, capture_output=True, text=True,
+                          encoding='utf-8', errors='replace')
     if proc.returncode != 0 or not Path(tmp).is_file():
         raise Exception(f'ffmpeg 音频预处理失败（exit {proc.returncode}）: {proc.stderr[-300:]}')
     return tmp

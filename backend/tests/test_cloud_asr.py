@@ -21,6 +21,7 @@ from services.cloud_asr import (
     CloudASRConfigError,
     CloudASRUnavailableError,
     cloud_asr_configured,
+    detect_silences,
     distribute_times,
     parse_silences,
     plan_cuts,
@@ -87,6 +88,41 @@ class TestParseSilences:
         assert parse_silences(text) == [(1.0, 1.5), (9.2, 10.0)]
 
 
+# ============ detect_silences ============
+
+class TestDetectSilences:
+    def test_uses_utf8_decoding(self, monkeypatch):
+        """回归（2026-10-21）：text=True 在中文 Windows 按 GBK 解 ffmpeg 的 UTF-8 stderr，
+        中文文件名让 reader 线程崩、stderr 变空 → 静音探测静默全灭（实测 47min 音频
+        从 169 段静音变 0 段，全程 30s 硬切）。必须显式 utf-8 + errors=replace。"""
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen.update(kwargs)
+            out = MagicMock()
+            out.stderr = ('silence_start: 1.0\nsilence_end: 1.6\n'
+                          'silence_start: 9.0\nsilence_end: 10.0\n')
+            return out
+
+        monkeypatch.setattr(cloud_asr.subprocess, 'run', fake_run)
+        sil = detect_silences('中文标题_081451.m4a', 120.0)
+        assert seen.get('encoding') == 'utf-8'
+        assert seen.get('errors') == 'replace'
+        assert sil == [(1.0, 1.6), (9.0, 10.0)]
+
+    def test_zero_silence_long_audio_warns(self, monkeypatch, caplog):
+        """长音频解析出 0 段静音必须留下可行动告警（不能静默退化成全硬切）。"""
+        def fake_run(cmd, **kwargs):
+            out = MagicMock()
+            out.stderr = ''
+            return out
+
+        monkeypatch.setattr(cloud_asr.subprocess, 'run', fake_run)
+        with caplog.at_level(logging.WARNING, logger='services.cloud_asr'):
+            assert detect_silences('a.m4a', 300.0) == []
+        assert any('静音探测返回 0 段' in r.message for r in caplog.records)
+
+
 # ============ plan_cuts ============
 
 class TestPlanCuts:
@@ -114,10 +150,18 @@ class TestPlanCuts:
             prev = c
 
     def test_close_silences_merged(self):
-        # 相距 < 3s 的切点只保留第一个
+        # 相距 < _SEG_MIN（默认 8s）的切点只保留第一个
         cuts = plan_cuts(30.0, [10.0, 11.0, 12.0])
         assert 11.0 not in cuts and 12.0 not in cuts
         assert 10.0 in cuts
+
+    def test_seg_min_merged_into_fewer_chunks(self):
+        # 2026-10-21：下限从 3s 提到 8s —— 正常换气不再切出 3~5s 碎片
+        cuts = plan_cuts(60.0, [6.0, 14.0, 22.0])
+        assert 6.0 not in cuts          # 距开头 6s < 8s，丢弃
+        assert 14.0 in cuts             # 距 0 有 14s，保留
+        assert cuts[0] == pytest.approx(14.0)
+        assert all(b - a >= 8.0 - 1e-6 for a, b in zip([0.0] + cuts[:-1], cuts))
 
     def test_no_silence_long_audio_forced_equal_split(self):
         cuts = plan_cuts(90.0, [])
@@ -133,7 +177,7 @@ class TestPlanCuts:
         assert -5.0 not in cuts and 60.0 not in cuts
 
     def test_leading_silence_near_start_skipped(self):
-        # 距开头 < 3s 的切点丢弃
+        # 距开头 < _SEG_MIN 的切点丢弃
         cuts = plan_cuts(20.0, [2.0, 15.0])
         assert 2.0 not in cuts
         assert 15.0 in cuts

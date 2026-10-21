@@ -104,7 +104,9 @@ def _get_duration(video_path: str) -> float | None:
         video_path,
     ]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        # ffprobe 输出为 UTF-8；显式编码，避免中文路径在 GBK locale 下解码失败
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', timeout=15)
         return float(result.stdout.strip())
     except (subprocess.CalledProcessError, ValueError, subprocess.TimeoutExpired):
         return None

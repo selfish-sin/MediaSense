@@ -246,7 +246,9 @@ def _ffmpeg_convert(input_path: str, target: str, quality: str, media_type: str)
                 ]
 
     logger.info(f"[ffmpeg] {' '.join(cmd)}")
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    # ffmpeg 输出为 UTF-8；显式编码，避免中文路径在 GBK locale 下解码失败（2026-10-21）
+    proc = subprocess.run(cmd, capture_output=True, text=True,
+                          encoding='utf-8', errors='replace')
     if proc.returncode != 0:
         err = proc.stderr.strip() or proc.stdout.strip()
         # FFmpeg 错误可能很长，截取最后几行

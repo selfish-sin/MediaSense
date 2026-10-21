@@ -152,7 +152,8 @@ def _make_probe_audio() -> str:
         '-f', 'lavfi', '-i', f'sine=frequency=440:duration={_PROBE_SECONDS}',
         '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '48k', path,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    proc = subprocess.run(cmd, capture_output=True, text=True,
+                          encoding='utf-8', errors='replace', timeout=60)
     if proc.returncode != 0 or not Path(path).is_file():
         raise RuntimeError(
             f'探测音频生成失败（ffmpeg exit {proc.returncode}）：{proc.stderr[-200:]}')
