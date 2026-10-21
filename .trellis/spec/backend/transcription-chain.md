@@ -189,15 +189,22 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
 
 ### 3.1 云端双 provider（cloud_asr.py，2026-09-12 起共存）
 
-公共管线：ffmpeg silencedetect（-35dB，静音≥0.5s，间隔<3s 不切，无静音 30s 强制等分）
-→ 并发 `_concurrency()`（默认 8，env `ASR_CLOUD_CONCURRENCY`，钳制 1~16；实测 c16 更慢勿调高）
-→ 单片 `transcribe_file(path, provider=...)`（timeout 180s，重试 3 次指数退避 ≤8s，
+公共管线：ffmpeg silencedetect（-35dB，静音≥0.5s，静音间隔<8s 不切，无静音 30s 强制等分）
+→ 并发 `_effective_concurrency(provider)`（provider.concurrency → env → **槽位默认：收费 4 / 免费 8**，
+钳制 1~16）→ 单片 `transcribe_file(path, provider=...)`（provider 级 timeout/重试次数，
 401/402/403/404 为 ConfigError 立即抛——402 是计费类错误（余额不足），重试永远不可能成功；
 400 归重试——可能是单片内容问题，耗尽后跳过交本地补录）
 → 写盘前 `split_sentences`+`distribute_times` 句级化（纯本地后处理：句末标点切句、
 短句累积≥4 字、超 40 字强制断、字数比例分配时长）。
+- **分片粒度 2026-10-21 调整**：下限 3s→8s。静音探测修好之后，3s 下限会把正常换气切成
+  3~5s 碎片，请求数暴涨反而更容易撞限流。47min 实测：185 片(3s) → 149 片(8s)，片均 19.5s。
+- **provider 级限流（2026-10-21）**：同一 provider 的所有分片共享一个 `_ProviderThrottle`
+  （`_throttle(provider)` 单例）——令牌桶 `rate_limit_qps`（0=不限速）+ 429 全局冷却
+  `cooldown_seconds`（默认 20s）。**重试同样要取令牌**；退避带 ±25% 抖动并优先读 `Retry-After`。
+  这是为了压住"16 片同一秒一起重试"的同步风暴（实测 568/715 次请求全撞 429）。
 - 失败语义：单片失败 → **分片级本地补录**（§4）；全部失败且补录无收获 → 抛 Unavailable 走回退链。
 - 结束打**延迟画像日志**（带 provider 标签，min/中位/p90/max）——诊断"云端变慢"先看这行。
+  429/冷却状态可经 `/api/asr/overview` 的 `effective` + `throttle` 字段实时查看。
 
 | provider | 引擎值 | API 姿势 | 计费 | 实测 |
 |---|---|---|---|---|
@@ -278,7 +285,9 @@ XingChen（`transcribe_file(provider='xingchen')`，**免费云端先行**：主
 换一家成功率最高；主 provider 就是 xingchen 时跳过此级，不拿同一家限流接口重试）
 → firered（`transcribe_chunk_text`，模型就绪才参与，不触发下载）→ Whisper base
 （`transcribe_audio_sample` 固定 CPU，中文带简中提示词，与字幕抽查同路径）→ 都失败才留空
-（日志可见）。补录文本按原时间轴并入结果并句级化；全失败但补录有收获则不再抛 Unavailable。
+（日志可见）。**补录已并发化（2026-10-21，上限 4）**：原串行 for 循环补 100 片要 3~5 分钟；
+并发完成顺序不影响输出——仍按原分片索引（音频时间序）组装。
+补录文本按原时间轴并入结果并句级化；全失败但补录有收获则不再抛 Unavailable。
 完成文案透出实际用到的引擎，如 `N 片由备用引擎（XingChen（免费））补录`；
 部分失败告警**只列真正未恢复的区间**（09-12 前误列全部失败段，已修）。
 
@@ -328,8 +337,13 @@ Whisper **base 是链路里最弱一环**（`asr_whisper_model` 未设置时即�
 
 | 变量/常量 | 默认 | 说明 |
 |---|---|---|
-| `ASR_CLOUD_CONCURRENCY` | 8（cap 16） | 云端并发；实测调高更慢 |
-| `ASR_CLOUD_TIMEOUT` | 180s | 单片单次超时 |
+| `asr_providers.concurrency`（DB） | NULL | 每 provider 并发；NULL/0 → env → 槽位默认（收费 4 / 免费 8），钳制 1~16 |
+| `asr_providers.timeout`（DB） | NULL | 每 provider 单次超时；NULL → env → 180s |
+| `asr_providers.rate_limit_qps`（DB） | NULL | 令牌桶 QPS（所有分片共享）；NULL/0 = 不限速，只受并发数约束 |
+| `asr_providers.cooldown_seconds`（DB） | NULL | 收到 429 后全局暂停秒数；NULL = 20s |
+| `asr_providers.max_retries`（DB） | NULL | 单片重试次数；NULL = 3 |
+| `ASR_CLOUD_CONCURRENCY`（env） | 无 | 显式运维覆盖，优先于槽位默认；config.py 里的全局值只对无槽位调用生效 |
+| `ASR_CLOUD_TIMEOUT`（env） | 180s | 兜底超时 |
 | `FIRERED_NUM_THREADS` / `FIRERED_DECODE_WORKERS` | 3 / 6 | 本地识别线程/并行度（扫参甜点勿动） |
 | `BILI_API_MIN_INTERVAL` | 1s | B站接口限流间隔 |
 | `BILI_RISK_COOLDOWN` | 20s | 单次 412 后的冷却窗 |
@@ -556,6 +570,32 @@ job_dir——而 job_dir 是可经 `/api/download/file` 对外服务的目录。
   进 `glob`/`rglob`/`fnmatch`，也无动态拼 `re` 模式。
 - **结构防回归**：`tests/test_no_dynamic_glob.py` 用 AST 扫描后端生产代码，
   `glob/rglob` 首参必须是字面量——新增按名字找文件的代码会被这条用例直接拦下。
+
+### 7.6 静音探测在中文路径下静默全灭 + 16 路并发 429 风暴（2026-10-21 修复，勿回退）
+
+**现象**：47min 视频固定切成 95 片（=时长/30s），47min 里 169 段静音一段都没用上，
+字幕在句子中间丢字（medium 对照实验：60s 整段 308 字，切 30+30 后 306 字，
+切点「…但是现在的话**就是**医院里面…」的"就是"被吞）。同时两批长任务并行时
+715 次请求里 568 次 429，60% 的分片最终由免费档补录。
+
+**根因一（编码）**：`detect_silences` 用 `subprocess.run(..., text=True)`，Windows 中文
+locale 是 **cp936**，ffmpeg 输出是 **UTF-8**，stderr 里带中文文件名 →
+解码在 subprocess 的 reader 线程里抛 `UnicodeDecodeError`，异常**既不上抛也不进
+`result.stderr`**，拿到空串 → `parse_silences('')` 返回 `[]` → 全程 30s 强制等分，
+且没有 warning。实测同一文件：中文名 0 段静音 / 同名 ASCII 副本 169 段。
+
+- **规矩**：所有解析 ffmpeg/ffprobe 输出的 `subprocess.run` 必须显式
+  `encoding='utf-8', errors='replace'`（见 `detect_silences` / `local_asr._to_wav_16k_mono` /
+  `screenshot._duration` / `format_converter` / `asr_admin._probe_chunk`）。
+- **可见性**：长音频（>120s）解析出 0 段静音必须打 WARNING——静默退化比崩溃更难查。
+- **回归**：`tests/test_cloud_asr.py::TestDetectSilences` 断言 encoding 参数与告警。
+
+**根因二（限流）**：任务并发 2 × 分片并发 8 = 16 路同时打 MiMo；429 后每片各自按
+1s/2s 指数退避且**无抖动、无全局协调**，16 片同一秒再齐射 → QPS 冲到 21 →
+限流窗口从数十秒被拖成 45 秒。修法见 §3.1 的 provider 级令牌桶 + 全局冷却。
+
+- 并发默认值按槽位区分（收费 4 / 免费 8），**不要再用一个全局 8**。
+- 补录串行改并发（上限 4），输出仍按原分片索引排序。
 
 ## 8. ASR 配置管理 API（模型管理页「ASR 模型」域，2026-09-15）
 
