@@ -37,6 +37,16 @@
 - **菜单跳转有域记忆**（`utils/navMemory.js`）：历史域＝`/history` + `/result/*`。从详情页切去别的菜单
   再点「历史记录」，回到刚才那篇详情；**已经在历史域内点「历史」则回列表**（否则没有入口离开详情页）。
   改侧栏菜单语义时先看这个纯函数的单测。
+- **★ 结果页「返回」禁止裸 `router.back()`**（2026-10-21 修）：记忆跳转进来的详情页，上一页是**别的菜单**，
+  back() 会退回那个菜单；用户再点「历史记录」又被送回详情 —— 菜单页 ⇄ 详情页死循环，永远到不了列表。
+  统一走 `navMemory.resolveResultBackTarget(window.history.state)`：`state.fromHistoryMenu`（记忆跳转标记）
+  或 `back == null`（深链/刷新，back 会把用户甩出应用）→ `push('/history')`；其余才 back
+  （列表→详情、工作台批量面板→详情都靠这条）。App.vue 的记忆跳转因此必须用
+  `router.push({ ...router.resolve(target), state: historyMenuJumpState() })`（resolve 是因为记忆路径可能带 query）。
+- **★ 缓存的结果页实例不能被全局路由带着跑**：`route` 是全局响应式对象，keep-alive 挂起的旧 `ResultView`
+  同样会收到 `route.params.jobId` 变化。`watch` 里必须双保险：`route.path !== ownPath` 直接 return
+  （已被新实例接管），`newId === job.value?.id` 也 return（切回来是同一条任务，不重拉、不重置 tab/版本/搜索）。
+  漏判的实测症状：A→B 发两遍 `GET /api/jobs/B`，回到 A 先闪一帧 B 的正文。
 - **`max` 是全局 LRU 上限，不是「结果页最多 N 个」**：5 个菜单页实例固定占位 + 最近若干结果页
   （`CACHE_MAX=12`）。被淘汰的实例会走真正的 `onUnmounted`，资源正常释放。
 - **★ 被缓存视图里的定时器 / window 监听必须挂 `onActivated`/`onDeactivated`，不能只写

@@ -26,3 +26,33 @@ export function resolveHistoryMenuTarget(currentPath, lastHistoryPath) {
   if (lastHistoryPath && inHistoryDomain(lastHistoryPath.split('?')[0])) return lastHistoryPath
   return HISTORY_ROOT
 }
+
+/** 侧栏「历史记录」跳到详情页时写进 history.state 的标记键 */
+export const HISTORY_MENU_JUMP_KEY = 'fromHistoryMenu'
+
+/** 记忆跳转要带的路由 state（只标记来源，不改路由本身） */
+export function historyMenuJumpState() {
+  return { [HISTORY_MENU_JUMP_KEY]: true }
+}
+
+export function isHistoryMenuJump(historyState) {
+  return Boolean(historyState && historyState[HISTORY_MENU_JUMP_KEY])
+}
+
+/**
+ * 结果详情页「返回」按钮该去哪。
+ *
+ * ★ 不能用裸 `router.back()`：
+ *   1) 从侧栏「历史记录」按记忆跳进详情时，上一页是**别的菜单**（工作台/模型/模板/存储），
+ *      back() 会退回那个菜单；用户再点「历史记录」又被送回本页 —— 菜单页 ⇄ 详情页
+ *      死循环，永远到不了列表（2026-10-21 用户报告）。
+ *   2) 深链/刷新进来时没有应用内上一页（`back == null`），back() 会把用户甩出应用。
+ *
+ * @param {object|null} historyState window.history.state
+ * @returns {{type:'back'}|{type:'push', path:string}}
+ */
+export function resolveResultBackTarget(historyState) {
+  if (isHistoryMenuJump(historyState)) return { type: 'push', path: HISTORY_ROOT }
+  if (!historyState || !historyState.back) return { type: 'push', path: HISTORY_ROOT }
+  return { type: 'back' }
+}

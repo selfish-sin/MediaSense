@@ -13,6 +13,7 @@ import { copyText } from '../utils/clipboard'
 import { createFailureNotifier, isDialogCancel } from '../utils/errorNotice'
 import { buildRerunRoute, buildRestoreRoute, getJobActionModel, buildSamePromptPayload } from '../utils/jobActions'
 import { jobStatusLabel, jobStatusTagType } from '../utils/jobStatus'
+import { resolveResultBackTarget } from '../utils/navMemory'
 import ResummarizeControl from '../components/ResummarizeControl.vue'
 import AiCallChain from '../components/AiCallChain.vue'
 import TranscriptProvenance from '../components/TranscriptProvenance.vue'
@@ -274,6 +275,13 @@ function resetSearch() {
 const currentVersionNo = computed(() => activeVersion.value || 0)
 
 function goBack() {
+  // 判断规则见 utils/navMemory.js 的 resolveResultBackTarget：
+  // 记忆跳转进来的（上一页是菜单页）/ 深链进来的，一律回历史列表，裸 back() 会把人送错地方。
+  const target = resolveResultBackTarget(window.history.state)
+  if (target.type === 'push') {
+    router.push(target.path)
+    return
+  }
   router.back()
 }
 
@@ -372,8 +380,18 @@ onMounted(() => {
   }))
 })
 
+// ★ 本实例属于哪条结果路由（keep-alive 下每个 /result/* 各占一个实例，见 App.vue 的 viewKey）
+const ownPath = route.path
+
 // ★ 路由参数变化时（如从 /result/jobA 跳到 /result/jobB），重新加载数据
 watch(() => route.params.jobId, (newId, oldId) => {
+  // ★ 必须判「这条路由还是不是我」：route 是全局响应式对象，被 keep-alive 挂起的旧实例
+  //   同样会收到 jobId 变化。不判活就会让缓存里的详情页去加载别人家的任务
+  //   （实测 A→B 会发两遍 GET /api/jobs/B，且回到 A 时先闪一帧 B 的内容）。
+  if (route.path !== ownPath) return
+  // ★ 回到同一条任务（keep-alive 从别的页面切回来）不算「换任务」：不重拉、不重置
+  //   版本/搜索/tab/转录滚动 —— 否则「切走再回来还是原样」对结果页就不成立。
+  if (!newId || newId === job.value?.id) return
   if (newId && newId !== oldId) {
     activeVersion.value = 0
     activeVersionResult.value = null

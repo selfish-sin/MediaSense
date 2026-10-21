@@ -4,7 +4,7 @@ import { useRouter, useRoute } from 'vue-router'
 import { useJobStore } from './stores/jobStore'
 import { useThemeStore } from './stores/themeStore'
 import { useScrollMemory } from './composables/useScrollMemory'
-import { HISTORY_ROOT, inHistoryDomain, resolveHistoryMenuTarget } from './utils/navMemory'
+import { HISTORY_ROOT, inHistoryDomain, resolveHistoryMenuTarget, historyMenuJumpState } from './utils/navMemory'
 import zhCn from 'element-plus/dist/locale/zh-cn.mjs'
 import BilibiliCard from './components/BilibiliCard.vue'
 import BackgroundPanel from './components/BackgroundPanel.vue'
@@ -68,7 +68,16 @@ watch(() => route.fullPath, () => {
 
 const handleMenuSelect = (path) => {
   if (path === HISTORY_ROOT) {
-    router.push(resolveHistoryMenuTarget(route.path, lastHistoryPath.value))
+    const target = resolveHistoryMenuTarget(route.path, lastHistoryPath.value)
+    if (target === HISTORY_ROOT) {
+      router.push(target)
+      return
+    }
+    // ★ 记忆跳转回详情页必须打标记：详情页的「返回」据此回列表。
+    //   否则 back() 退回刚才那个菜单页，再点「历史记录」又回到详情 —— 菜单页 ⇄ 详情页死循环。
+    //   resolve 一下再 push，是因为记忆里可能带 query，直接塞进 path 会被转义成 %3F。
+    const loc = router.resolve(target)
+    router.push({ path: loc.path, query: loc.query, hash: loc.hash, state: historyMenuJumpState() })
     return
   }
   router.push(path)
