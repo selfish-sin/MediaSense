@@ -329,6 +329,7 @@ class _ProviderThrottle:
         self._qps = 0.0
         self._cooldown = _DEFAULT_COOLDOWN
         self._cooldown_until = 0.0
+        self._max_in_flight = 0
         self.in_flight = 0
         self.total = 0
         self.success = 0
@@ -336,8 +337,9 @@ class _ProviderThrottle:
         self.rate_limited = 0
         self.last_status = 0
         self.last_429_at = 0.0
+        self.peak_in_flight = 0
 
-    def configure(self, qps=None, cooldown=None) -> None:
+    def configure(self, qps=None, cooldown=None, max_in_flight=None) -> None:
         with self._lock:
             try:
                 self._qps = max(0.0, float(qps or 0))
@@ -348,16 +350,27 @@ class _ProviderThrottle:
                     cooldown if cooldown is not None else _DEFAULT_COOLDOWN))
             except (TypeError, ValueError):
                 self._cooldown = _DEFAULT_COOLDOWN
+            try:
+                self._max_in_flight = max(0, int(max_in_flight or 0))
+            except (TypeError, ValueError):
+                self._max_in_flight = 0
             # 首次拿到令牌（否则 qps=1 时要白等 1 秒才发第一个请求）
             self._tokens = max(self._tokens, 1.0)
             self._last_refill = time.monotonic()
 
     def acquire(self, cancel_event: Optional[threading.Event] = None) -> None:
-        """取一个发送许可（冷却中/令牌不足时阻塞，可被 cancel_event 打断）。"""
+        """取一个发送许可（冷却中/令牌不足/在飞已满时阻塞，可被 cancel_event 打断）。
+
+        ★ `max_in_flight` 是**跨任务**的总闸：两个云端任务各起 4 路线程池时，
+        打同一 provider 的在飞请求总数仍被压到 4——只限单任务线程池等于没限
+        （2026-10-21 实测：两个任务各 8 路叠打即 100% 429）。
+        """
         while True:
             with self._lock:
                 now = time.monotonic()
-                if now < self._cooldown_until:
+                if self._max_in_flight and self.in_flight >= self._max_in_flight:
+                    wait = 0.05
+                elif now < self._cooldown_until:
                     wait = self._cooldown_until - now
                 elif self._qps > 0:
                     self._tokens = min(
@@ -366,12 +379,14 @@ class _ProviderThrottle:
                     if self._tokens >= 1.0:
                         self._tokens -= 1.0
                         self.in_flight += 1
+                        self.peak_in_flight = max(self.peak_in_flight, self.in_flight)
                         self.total += 1
                         return
                     wait = (1.0 - self._tokens) / self._qps
                 else:
                     self._last_refill = now
                     self.in_flight += 1
+                    self.peak_in_flight = max(self.peak_in_flight, self.in_flight)
                     self.total += 1
                     return
             # 分片 sleep：保证取消能在 0.5s 内生效
@@ -412,6 +427,8 @@ class _ProviderThrottle:
                 'cooldown_remaining': round(max(0.0, self._cooldown_until - time.monotonic()), 1),
                 'qps_limit': round(self._qps, 2),
                 'cooldown_seconds': round(self._cooldown, 1),
+                'max_in_flight': self._max_in_flight,
+                'peak_in_flight': self.peak_in_flight,
             }
 
 
@@ -912,7 +929,9 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
         timeout = _call_timeout(provider)
 
     throttle = _throttle(provider)
-    throttle.configure(cfg.get('rate_limit_qps'), cfg.get('cooldown_seconds'))
+    # max_in_flight 让「两个任务各 4 路」叠打时总在飞仍 ≤ 4（跨任务共享闸门）
+    throttle.configure(cfg.get('rate_limit_qps'), cfg.get('cooldown_seconds'),
+                       _effective_concurrency(provider))
 
     label = provider_label(provider)
     last_reason = ''

@@ -200,8 +200,10 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
   3~5s 碎片，请求数暴涨反而更容易撞限流。47min 实测：185 片(3s) → 149 片(8s)，片均 19.5s。
 - **provider 级限流（2026-10-21）**：同一 provider 的所有分片共享一个 `_ProviderThrottle`
   （`_throttle(provider)` 单例）——令牌桶 `rate_limit_qps`（0=不限速）+ 429 全局冷却
-  `cooldown_seconds`（默认 20s）。**重试同样要取令牌**；退避带 ±25% 抖动并优先读 `Retry-After`。
+  `cooldown_seconds`（默认 20s）+ **跨任务在飞总闸 `max_in_flight`（取自有效并发）**。
+  **重试同样要取令牌**；退避带 ±25% 抖动并优先读 `Retry-After`。
   这是为了压住"16 片同一秒一起重试"的同步风暴（实测 568/715 次请求全撞 429）。
+  ★ 只限单任务线程池没用：两个云端任务各 4 路 = 8 路在飞，所以闸门必须在 provider 单例上。
 - 失败语义：单片失败 → **分片级本地补录**（§4）；全部失败且补录无收获 → 抛 Unavailable 走回退链。
 - 结束打**延迟画像日志**（带 provider 标签，min/中位/p90/max）——诊断"云端变慢"先看这行。
   429/冷却状态可经 `/api/asr/overview` 的 `effective` + `throttle` 字段实时查看。

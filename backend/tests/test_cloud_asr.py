@@ -209,6 +209,19 @@ class TestProviderThrottle:
         c = cloud_asr._throttle('xingchen')
         assert a is b and a is not c
 
+    def test_max_in_flight_blocks_across_tasks(self):
+        """跨任务总闸：两个任务各起线程池时，打同一 provider 的在飞数仍受配置约束。"""
+        t = cloud_asr._ProviderThrottle()
+        t.configure(qps=0, cooldown=0, max_in_flight=1)
+        t.acquire()  # 占满唯一空位
+        ev = threading.Event()
+        threading.Timer(0.1, ev.set).start()
+        start = time.monotonic()
+        with pytest.raises(TranscriptionCancelledError):
+            t.acquire(ev)  # 必须阻塞，直到被取消
+        assert time.monotonic() - start < 2
+        assert t.snapshot()['peak_in_flight'] == 1
+
 
 class TestTranscribeFileThrottleIntegration:
     def test_429_enters_cooldown_and_counts(self, asr_enabled, monkeypatch):
@@ -219,6 +232,8 @@ class TestTranscribeFileThrottleIntegration:
         snap = cloud_asr.throttle_snapshot('mimo')
         assert snap['rate_limited'] == 1
         assert snap['cooldown_remaining'] > 0
+        # 付费档默认 4 路，且是跨任务共享的在飞总闸
+        assert snap['max_in_flight'] == 4
 
     def test_max_retries_from_provider_config(self, asr_enabled, monkeypatch, no_sleep):
         calls = []
