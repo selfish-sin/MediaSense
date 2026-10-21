@@ -479,6 +479,9 @@ const tableWrapRef = ref(null)
 const tableWidth = useContainerWidth(tableWrapRef, window.innerWidth)
 const layout = computed(() => resolveTableLayout(tableWidth.value, HISTORY_COLUMN_BREAKPOINTS))
 
+// ★ 失败原因列只在当前页真有失败/取消任务时才占位（常驻空列白吃 200px，把别的列挤到折行/省略）
+const hasFailureRows = computed(() => jobs.value.some(j => Boolean(failureLabel(j))))
+
 onMounted(() => {
   loadJobs()
   // 模型列要显示「引擎-名称」：模型列表为空时先拉一次（幂等，失败只影响列文案退回 key）
@@ -569,7 +572,7 @@ onActivated(() => {
         <el-table-column
           prop="title"
           label="标题"
-          :min-width="layout === 'narrow' ? 168 : 220"
+          :min-width="layout === 'narrow' ? 168 : 240"
           :show-overflow-tooltip="layout !== 'narrow'"
         >
           <template #default="{ row }">
@@ -592,8 +595,15 @@ onActivated(() => {
             </el-tag>
           </template>
         </el-table-column>
-        <!-- 失败原因内联：不必点进详情才知道为什么失败（error 早就在列表接口里，见 jobFailure.js） -->
-        <el-table-column label="失败原因" min-width="200" class-name="failure-col">
+        <!-- 失败原因内联：不必点进详情才知道为什么失败（error 早就在列表接口里，见 jobFailure.js）
+             ★ 只在当前页真有失败/取消任务时才占位：常驻一个 200px 的空列会把标题/时间挤到折行、
+             把模型名挤成省略号（「文字挤到一起」的主要来源），而且绝大多数页根本没失败任务 -->
+        <el-table-column
+          v-if="hasFailureRows"
+          label="失败原因"
+          min-width="180"
+          class-name="failure-col"
+        >
           <template #default="{ row }">
             <span
               v-if="failureLabel(row)"
@@ -609,7 +619,14 @@ onActivated(() => {
             {{ modelKeyLabel(modelStore.models, effectiveModelKey(row.ai_call_chain, row.model)) || '-' }}
           </template>
         </el-table-column>
-        <el-table-column v-if="layout === 'full'" label="创建时间" min-width="150">
+        <!-- ★ 必须 nowrap + tooltip：'2026/10/21 20:19:25' 在 150px 列里会折成两行，
+             第二行还会被行高裁掉半截（看起来像文字糊在一起）。 -->
+        <el-table-column
+          v-if="layout === 'full'"
+          label="创建时间"
+          min-width="165"
+          show-overflow-tooltip
+        >
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
         <!-- 操作列：只保留主操作，「更多」下拉收纳次要操作（重新处理/取消/详情/删除）；

@@ -11,7 +11,11 @@
  * - compact 隐藏次要列，仅留关键列
  * - narrow  次要信息并入主列第二行、操作列不再吸边（列宽总和最小，基本不需要横向滚动）
  */
-export const HISTORY_COLUMN_BREAKPOINTS = { full: 890, compact: 540 }
+// 断点 = 该档位「列宽总和」，低于它 Element Plus 就会按 fixed 布局强行压缩列宽
+// （文字折行/省略/被裁，观感就是「挤到一起」）。改列 min-width 时必须同步改这里。
+// 历史页 full 档（无失败列时）：40+240+80+84+120+165+176 = 905
+// compact 档（含失败列时）：40+220+84+180+176 = 700
+export const HISTORY_COLUMN_BREAKPOINTS = { full: 910, compact: 700 }
 export const MODELS_COLUMN_BREAKPOINTS = { full: 780, compact: 590 }
 
 /**

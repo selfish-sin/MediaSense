@@ -222,7 +222,8 @@ onBeforeUnmount(stopPolling)
 
     <section class='summary-grid' aria-label='预览摘要'>
       <div class='summary-item'><span>候选项</span><strong>{{ plan.candidate_count || 0 }}</strong><small>项</small></div>
-      <div class='summary-item accent-green'><span>预计释放</span><strong>{{ formatBytes(plan.total_bytes) }}</strong><small>{{ plan.total_bytes || 0 }} bytes</small></div>
+      <!-- 只有真占空间时才补原始字节数：0 B 后面再跟一个「0 bytes」纯属重复占位 -->
+      <div class='summary-item accent-green'><span>预计释放</span><strong>{{ formatBytes(plan.total_bytes) }}</strong><small>{{ plan.total_bytes ? `${plan.total_bytes} bytes` : '' }}</small></div>
       <div class='summary-item'><span>受保护路径</span><strong>{{ protectedPaths.length }}</strong><small>项</small></div>
       <div class='summary-item accent-amber'><span>活跃任务</span><strong>{{ state.active_jobs || 0 }}</strong><small>{{ state.active_jobs ? '执行期间暂不可清理' : '可以执行清理' }}</small></div>
     </section>
@@ -416,8 +417,11 @@ onBeforeUnmount(stopPolling)
 .summary-item {
   position: relative;
   display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: end;
+  /* ★ 数值与单位必须紧邻：原来 1fr auto 把「0 B」和「0 bytes」甩到卡片两端，
+     第 4 格的整句状态（可以执行清理）还挤在右上角，读起来像两段无关文字 */
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: baseline;
   min-height: 92px;
   padding: 18px 20px;
   box-sizing: border-box;
@@ -430,7 +434,7 @@ onBeforeUnmount(stopPolling)
 .summary-item.accent-amber::before { background: #e6a23c; }
 .summary-item span { grid-column: 1 / -1; color: var(--app-text-secondary); font-size: 12px; }
 .summary-item strong { font-size: 23px; line-height: 1.2; letter-spacing: 0; }
-.summary-item small { color: var(--app-text-secondary); font-size: 11px; text-align: right; }
+.summary-item small { color: var(--app-text-secondary); font-size: 11px; text-align: left; line-height: 1.4; }
 
 .operation-bar {
   display: flex;

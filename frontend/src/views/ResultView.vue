@@ -1251,14 +1251,18 @@ async function copyTranscript() {
 .version-chip {
   display: inline-flex;
   align-items: center;
-  padding: 6px 10px;
+  /* ★ gap 2px 会把 v1/基础/更新/类型/模型/时间/字数 挤成一串读不出边界（2026-10-21）；
+     长内容允许内部换行，别让整块被压窄 */
+  flex-wrap: wrap;
+  max-width: 100%;
+  padding: 6px 12px;
   border: 1.5px solid var(--app-border);
   border-radius: 8px;
   cursor: pointer;
   transition: all 0.2s ease;
   background: transparent;
   font-size: 12px;
-  gap: 2px;
+  gap: 4px 8px;
 }
 .version-chip:hover {
   border-color: var(--app-accent-1);

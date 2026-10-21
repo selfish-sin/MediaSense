@@ -317,8 +317,10 @@ function downloadPreview() {
 .dimension-selector {
   width: 100%;
 }
+/* 紧凑模式（模板页配方编辑器）也要留出组间距：6px 时上一行 chip 与下一行标题几乎贴在一起，
+   整块看着就是一坨（2026-10-21） */
 .dimension-selector.compact .dim-row {
-  margin-bottom: 6px;
+  margin-bottom: 10px;
 }
 
 /* 顶部完全自定义 bar（用主题变量） */
@@ -439,7 +441,7 @@ function downloadPreview() {
   font-size: 12px;
   color: var(--app-text);
   font-weight: 600;
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 .dim-desc {
   font-size: 11px;
@@ -448,10 +450,10 @@ function downloadPreview() {
   font-weight: normal;
 }
 .dim-row {
-  margin-bottom: 9px;
+  margin-bottom: 12px;
 }
 .dim-header {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
