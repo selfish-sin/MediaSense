@@ -967,7 +967,12 @@ async function copyTranscript() {
           返回最新版
         </el-button>
       </div>
-      <div v-if="summaryHistory.length === 1" style="font-size: 12px; color: var(--app-text-placeholder);">
+      <!-- ★ 说明行与下方版本 chip 之间必须有间距（2026-10-21）：
+           原先说明紧贴 chip，标题/说明/chip 三层文字堆成一坨，单版本时整块读不出层级 -->
+      <div
+        v-if="summaryHistory.length === 1"
+        style="font-size: 12px; color: var(--app-text-placeholder); line-height: 1.65; margin: 0 0 12px;"
+      >
         用「重新总结」换模型再生成一次，这里就会出现可对比的新版本。
       </div>
       <div style="display: flex; flex-wrap: wrap; gap: 6px;">
@@ -1255,14 +1260,15 @@ async function copyTranscript() {
      长内容允许内部换行，别让整块被压窄 */
   flex-wrap: wrap;
   max-width: 100%;
-  padding: 6px 12px;
+  padding: 8px 14px;
   border: 1.5px solid var(--app-border);
   border-radius: 8px;
   cursor: pointer;
   transition: all 0.2s ease;
   background: transparent;
   font-size: 12px;
-  gap: 4px 8px;
+  /* ★ 行内 12px：v1/基础/最新/类型/模型/时间/字数 是 7 段异构信息，8px 时读不出分组边界 */
+  gap: 6px 12px;
 }
 .version-chip:hover {
   border-color: var(--app-accent-1);
