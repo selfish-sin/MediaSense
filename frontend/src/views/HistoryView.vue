@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onActivated, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Eye, Search, ArrowDown } from 'lucide-vue-next'
@@ -63,20 +63,35 @@ function guardSelectAllFresh() {
   return true
 }
 
-async function loadJobs() {
-  loading.value = true
+/**
+ * @param {{silent?: boolean}} [opts] silent=true 时不亮整表 loading
+ *   （keep-alive 切回的后台刷新：已有数据就地更新，避免每次回来都闪一层转圈）
+ */
+async function loadJobs({ silent = false } = {}) {
+  if (!silent) loading.value = true
   try {
-    const params = { limit: pageSize.value, offset: (page.value - 1) * pageSize.value }
     // ★ 关键词过滤：按标题/URL 过滤列表（后端 get_jobs 的 keyword 参数）
     const q = searchQuery.value.trim()
-    if (q) params.keyword = q
-    const res = await jobsApi.list(params)
+    const fetchPage = async (p) => {
+      const params = { limit: pageSize.value, offset: (p - 1) * pageSize.value }
+      if (q) params.keyword = q
+      return jobsApi.list(params)
+    }
+    let res = await fetchPage(page.value)
+    // ★ 删掉末页最后一条后页码会越过末页：表格空着、分页却停在已不存在的第 3 页，
+    //   用户只看到「没有数据」不知为何。回退到真实末页重拉一次（只重试一次，避免递归）。
+    const lastPage = Math.max(1, Math.ceil((res.total || 0) / pageSize.value))
+    if (page.value > lastPage) {
+      page.value = lastPage
+      res = await fetchPage(page.value)
+    }
     jobs.value = res.jobs || []
     total.value = res.total || 0
   } catch (err) {
     ElMessage.error(err.message)
   } finally {
-    loading.value = false
+    // silent 刷新不动 loading：否则会提前关掉并发中的可见加载态
+    if (!silent) loading.value = false
   }
 }
 
@@ -468,6 +483,18 @@ onMounted(() => {
   loadJobs()
   // 模型列要显示「引擎-名称」：模型列表为空时先拉一次（幂等，失败只影响列文案退回 key）
   if (!modelStore.models.length) modelStore.loadModels()
+})
+
+// ★ keep-alive 缓存后 onMounted 只跑一次，而列表数据会被后台任务改变（新任务完成/失败、
+//   在别处删除）：不刷新就会一直显示旧列表（提交完任务回历史找不到它）。切回时重拉，
+//   页码/关键词/勾选/滚动位置都不动。首次挂载也会触发 onActivated，跳过以免重复请求。
+let _firstActivation = true
+onActivated(() => {
+  if (_firstActivation) {
+    _firstActivation = false
+    return
+  }
+  loadJobs({ silent: true })
 })
 </script>
 

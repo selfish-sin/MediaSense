@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
+import { ref, computed, onActivated, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowLeft, Search, Loader2, ExternalLink, FileText, Cpu, RefreshCcw, ChevronUp, ChevronDown } from 'lucide-vue-next'
@@ -12,7 +12,7 @@ import { renderInline } from '../utils/markdown'
 import { copyText } from '../utils/clipboard'
 import { createFailureNotifier, isDialogCancel } from '../utils/errorNotice'
 import { buildRerunRoute, buildRestoreRoute, getJobActionModel, buildSamePromptPayload } from '../utils/jobActions'
-import { jobStatusLabel, jobStatusTagType } from '../utils/jobStatus'
+import { isActiveJobStatus, jobStatusLabel, jobStatusTagType } from '../utils/jobStatus'
 import { resolveResultBackTarget } from '../utils/navMemory'
 import ResummarizeControl from '../components/ResummarizeControl.vue'
 import AiCallChain from '../components/AiCallChain.vue'
@@ -341,6 +341,11 @@ function handleResummarize(model) {
   })
 }
 
+// ★ 本实例绑定的任务/路由（keep-alive 下每个 /result/* 各占一个实例，见 App.vue 的 viewKey）。
+//   缓存期间 `route` 会指向**别的**页面，socket 回调 / 判活都必须用这两个快照，不能用全局 route。
+const ownPath = route.path
+const ownJobId = route.params.jobId
+
 // ============ Socket.IO 流式输出监听 ============
 onMounted(() => {
   loadJob()
@@ -349,7 +354,7 @@ onMounted(() => {
 
   // 监听流式 token（done=true 时 token 是完整全文，必须覆盖而非追加）
   socketUnsubs.push(onAiToken((data) => {
-    if (data.job_id === route.params.jobId && isStreaming.value) {
+    if (data.job_id === ownJobId && isStreaming.value) {
       if (data.done) {
         const full = data.token || (Array.isArray(data.tokens) ? data.tokens.join('') : '')
         if (full) streamingText.value = full
@@ -362,7 +367,7 @@ onMounted(() => {
     }
   }))
   socketUnsubs.push(onAiThinking((data) => {
-    if (data.job_id === route.params.jobId && isStreaming.value) {
+    if (data.job_id === ownJobId && isStreaming.value) {
       if (data.token) {
         streamingThinking.value += data.token
       }
@@ -370,7 +375,7 @@ onMounted(() => {
   }))
 
   socketUnsubs.push(onAiDone((data) => {
-    if (data.job_id === route.params.jobId && isStreaming.value) {
+    if (data.job_id === ownJobId && isStreaming.value) {
       if (data.success) {
         ElMessage.success('重新总结完成')
       } else {
@@ -380,8 +385,12 @@ onMounted(() => {
   }))
 })
 
-// ★ 本实例属于哪条结果路由（keep-alive 下每个 /result/* 各占一个实例，见 App.vue 的 viewKey）
-const ownPath = route.path
+// ★ keep-alive 切回来：已结束的任务保持原样（不重拉、不重置 tab/版本）；
+//   还在跑的任务补拉一次 —— 详情页不订阅 progress 事件，切走期间完成/失败时
+//   不补拉就会一直显示旧状态（「转录中」永远转下去 / 结果出来了也看不到）。
+onActivated(() => {
+  if (job.value && isActiveJobStatus(job.value.status)) loadJob()
+})
 
 // ★ 路由参数变化时（如从 /result/jobA 跳到 /result/jobB），重新加载数据
 watch(() => route.params.jobId, (newId, oldId) => {

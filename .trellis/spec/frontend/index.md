@@ -47,6 +47,16 @@
   同样会收到 `route.params.jobId` 变化。`watch` 里必须双保险：`route.path !== ownPath` 直接 return
   （已被新实例接管），`newId === job.value?.id` 也 return（切回来是同一条任务，不重拉、不重置 tab/版本/搜索）。
   漏判的实测症状：A→B 发两遍 `GET /api/jobs/B`，回到 A 先闪一帧 B 的正文。
+  **同一条纪律适用于 socket 回调**：结果页的 `onAiToken/onAiThinking/onAiDone` 用 setup 期快照的
+  `ownJobId`，不能用 `route.params.jobId`（缓存期间它指向别的页面 → 丢掉自己的流、或把别人的 token 写进本页）。
+- **缓存视图的数据要「切回时自己续上」**：`onMounted` 只跑一次，后台会变的数据必须补拉——
+  `HistoryView` 切回静默重拉列表（`loadJobs({ silent: true })`，不亮整表 loading、不动页码/关键词/勾选），
+  `ResultView` 只在任务**非终态**时补拉（已结束的保持原样，不重置 tab/版本/搜索）。
+  首次挂载也会触发 `onActivated`，要跳过以免与 `onMounted` 重复请求。
+- **列表翻页要防越界**：删掉末页最后一条后页码会停在已不存在的页（表格空白、用户不知为何），
+  `loadJobs` 里按 `Math.ceil(total / pageSize)` 回退到真实末页并重拉一次（只重试一次，别递归）。
+- **路由必须有兜底**：`main.js` 末尾 `{ path: '/:pathMatch(.*)*', redirect: '/' }`。后端 `serve_vue_spa`
+  对任意路径都返回 index.html，缺这条时手输错路径/`/result` 漏 id 会渲染成「壳在、内容空白」的假死页。
 - **`max` 是全局 LRU 上限，不是「结果页最多 N 个」**：5 个菜单页实例固定占位 + 最近若干结果页
   （`CACHE_MAX=12`）。被淘汰的实例会走真正的 `onUnmounted`，资源正常释放。
 - **★ 被缓存视图里的定时器 / window 监听必须挂 `onActivated`/`onDeactivated`，不能只写

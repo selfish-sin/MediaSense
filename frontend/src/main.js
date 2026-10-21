@@ -29,6 +29,9 @@ const router = createRouter({
     { path: '/models', name: 'models', component: () => import('./views/ModelsView.vue') },
     { path: '/templates', name: 'templates', component: () => import('./views/TemplatesView.vue') },
     { path: '/storage', name: 'storage', component: () => import('./views/StorageCleanupView.vue') },
+    // ★ 兜底：后端 SPA fallback 对任意路径都返回 index.html，没有这条会渲染成「壳在、内容空白」的假死页面
+    //   （/result 漏 id、手输错路径、旧书签指向已删路由都会落到这里）。必须放最后一条。
+    { path: '/:pathMatch(.*)*', name: 'not-found', redirect: '/' },
   ],
 })
 
