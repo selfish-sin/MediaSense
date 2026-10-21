@@ -57,6 +57,12 @@
   `loadJobs` 里按 `Math.ceil(total / pageSize)` 回退到真实末页并重拉一次（只重试一次，别递归）。
 - **路由必须有兜底**：`main.js` 末尾 `{ path: '/:pathMatch(.*)*', redirect: '/' }`。后端 `serve_vue_spa`
   对任意路径都返回 index.html，缺这条时手输错路径/`/result` 漏 id 会渲染成「壳在、内容空白」的假死页。
+- **跨页跳转要带目的地参数**：`router.push('/templates')` 只会落到「上次停留的 Tab」（首次是默认 Tab），
+  与按钮文案说的目的地不符。入口一律 `{ path:'/templates', query:{ tab:'library'|'modules' } }`；
+  目标页读 `route.query.tab` 初始化 + `watch` query 变化（同 path 复用缓存实例，只能靠 query 触发），
+  并把手动切 Tab 的当前值 `router.replace` 回 query —— 否则 URL 停在旧 Tab 时，下次同样的 query 不再触发 watch。
+- **「去处理/继续」类按钮必须带任务上下文**：`push('/')` 到的是「没有这个任务」的空白工作台，
+  必须 `push(buildRestoreRoute(id))`（`/?restore=id`）让工作台把该任务/配置载回来。
 - **`max` 是全局 LRU 上限，不是「结果页最多 N 个」**：5 个菜单页实例固定占位 + 最近若干结果页
   （`CACHE_MAX=12`）。被淘汰的实例会走真正的 `onUnmounted`，资源正常释放。
 - **★ 被缓存视图里的定时器 / window 监听必须挂 `onActivated`/`onDeactivated`，不能只写

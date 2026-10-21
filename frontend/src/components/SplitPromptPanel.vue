@@ -36,7 +36,8 @@ function onApplyRecipe(recipe) {
 }
 
 function goTemplates() {
-  router.push('/templates')
+  // 带 tab=modules：配方编辑器在「维度模块编辑器」Tab 里
+  router.push({ path: '/templates', query: { tab: 'modules' } })
 }
 
 function isUserRecipe(key) {

@@ -122,9 +122,9 @@ async function deleteCard(item) {
   }
 }
 
-// 跳转到 TemplatesView 库 Tab 做高级编辑
+// 跳转到 TemplatesView 库 Tab 做高级编辑（必须带 tab，否则会落到上次停留/默认的模块编辑 Tab）
 function editInTemplates() {
-  router.push('/templates')
+  router.push({ path: '/templates', query: { tab: 'library' } })
 }
 
 function previewText(p) {

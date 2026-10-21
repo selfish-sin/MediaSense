@@ -6,7 +6,8 @@
  * 3. 公共输出纪律：跨输出形态的那一段呈现纪律（定位符/引述/依据/记号/层级/篇幅），
  *    不属于任何维度，整段覆盖；恢复默认只清这一块
  */
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Pencil, Trash2, Plus, RefreshCw, FileText, Files } from 'lucide-vue-next'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -18,7 +19,29 @@ import DimensionSelector from '../components/DimensionSelector.vue'
 const settings = useSettingsStore()
 
 // ============ Tab 切换 ============
-const activeTab = ref('modules')  // modules | library | discipline
+// ★ 支持 `?tab=library|modules|discipline`：工作台的「在模板库中编辑」「编辑配方」等入口
+//   必须能直达对应 Tab。只 push('/templates') 的话会落到 keep-alive 上次停留的 Tab
+//   （首次永远是「维度模块编辑器」），与按钮文案说的目的地不一致。
+const TAB_NAMES = ['modules', 'library', 'discipline']
+const route = useRoute()
+const router = useRouter()
+function readTabQuery() {
+  const t = route.query.tab
+  return typeof t === 'string' && TAB_NAMES.includes(t) ? t : null
+}
+const activeTab = ref(readTabQuery() || 'modules')  // modules | library | discipline
+// 已经在模板页（缓存实例）时再点别的入口：path 不变、组件不重挂，只能靠 query 变化切 Tab
+watch(() => route.query.tab, () => {
+  const t = readTabQuery()
+  if (t && t !== activeTab.value) activeTab.value = t
+})
+// 手动切 Tab 时把 query 同步成当前 Tab（用 replace，不新增历史记录）。
+// 否则 URL 会停在旧 tab：之后从工作台点「在模板库中编辑」时 query 值没变 → 上面的 watch
+// 不触发 → 用户还停在模块编辑器上（同一个 bug 从 URL 侧复发）。
+watch(activeTab, (t) => {
+  if (route.query.tab === t) return
+  router.replace({ path: '/templates', query: { ...route.query, tab: t } })
+})
 
 // ============ 预设配方编辑器（在维度模块编辑器顶部） ============
 // 草稿 = 9 维度选择；选择器选中某配方会载入其维度；可保存为本地自定义配方

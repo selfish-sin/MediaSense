@@ -107,9 +107,9 @@ function isUserRecipe(key) {
   return key && String(key).startsWith('usr_')
 }
 
-// 跳转到模板页编辑配方
+// 跳转到模板页编辑配方（带 tab=modules：否则会停在用户上次停留的 Tab，找不到配方编辑器）
 function goToTemplates() {
-  router.push('/templates')
+  router.push({ path: '/templates', query: { tab: 'modules' } })
 }
 
 // ============ Prompt 预览（自动加载） ============
