@@ -80,6 +80,12 @@ const form = reactive({
   enabled: true,
   sort_order: 100,
   remark: '',
+  // 限流与重试（2026-10-21 可管理）：留空或 0 = 用槽位/全局默认
+  concurrency: null,
+  timeout: null,
+  rate_limit_qps: null,
+  cooldown_seconds: null,
+  max_retries: null,
 })
 
 const engineStatusText = computed(() => {
@@ -112,6 +118,8 @@ function openAddDialog() {
   Object.assign(form, {
     key: '', name: '', engine: 'cloud', api: 'chat', endpoint: '',
     api_key: '', model: '', enabled: true, sort_order: 100, remark: '',
+    concurrency: null, timeout: null, rate_limit_qps: null,
+    cooldown_seconds: null, max_retries: null,
   })
   dialogVisible.value = true
 }
@@ -131,6 +139,12 @@ function openEditDialog(row) {
     enabled: !!row.enabled,
     sort_order: row.sort_order ?? 100,
     remark: row.remark || '',
+    // null 表示用默认；数字原样回填
+    concurrency: row.concurrency ?? null,
+    timeout: row.timeout ?? null,
+    rate_limit_qps: row.rate_limit_qps ?? null,
+    cooldown_seconds: row.cooldown_seconds ?? null,
+    max_retries: row.max_retries ?? null,
   })
   if (row.key_broken) {
     ElMessage.warning(`「${row.name}」的密钥已失效（被脱敏串污染），请重新粘贴真实密钥后保存`)
@@ -171,6 +185,12 @@ function rowToPayload(row, overrides = {}) {
     enabled: !!row.enabled,
     sort_order: row.sort_order ?? 100,
     remark: row.remark || '',
+    // 限流/重试原样回传（null = 用默认）；否则开关启用状态时会把这些配置清空
+    concurrency: row.concurrency ?? null,
+    timeout: row.timeout ?? null,
+    rate_limit_qps: row.rate_limit_qps ?? null,
+    cooldown_seconds: row.cooldown_seconds ?? null,
+    max_retries: row.max_retries ?? null,
     ...overrides,
   }
 }
@@ -340,6 +360,24 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
             <span class="mono-tag">{{ row.api }}</span>
           </template>
         </el-table-column>
+        <!-- 实际生效并发 + 限流画像（值来自后端 effective/throttle，不在前端推算默认） -->
+        <el-table-column v-if="!isCompact" label="并发 / 限流" min-width="150">
+          <template #default="{ row }">
+            <span class="mono-tag">{{ row.effective?.concurrency ?? '-' }} 路</span>
+            <el-tag
+              v-if="(row.throttle?.cooldown_remaining || 0) > 0"
+              type="warning" size="small" effect="plain" style="margin-left: 6px;"
+            >
+              冷却 {{ row.throttle.cooldown_remaining }}s
+            </el-tag>
+            <el-tag
+              v-else-if="(row.throttle?.rate_limited || 0) > 0"
+              type="danger" size="small" effect="plain" style="margin-left: 6px;"
+            >
+              429 × {{ row.throttle.rate_limited }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column v-if="!isCompact" label="密钥" min-width="100">
           <template #default="{ row }">
             <el-tag v-if="row.key_broken" type="danger" size="small" effect="plain">需重填</el-tag>
@@ -441,6 +479,34 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
           <p v-if="dialogMode === 'edit'" class="adv-field-hint">
             编辑时留空表示不修改原密钥；含星号的密钥无效，需重新粘贴真实密钥
           </p>
+        </el-form-item>
+        <!-- 限流与重试（2026-10-21）：MiMo 16 路叠打实测 568 次 429，参数改为可按 provider 管理 -->
+        <el-divider content-position="left">限流与重试（留空或 0 = 用默认）</el-divider>
+        <el-form-item label="并发路数">
+          <el-input-number v-model="form.concurrency" :min="0" :max="16" controls-position="right" />
+          <span class="adv-field-hint" style="margin-left: 6px;">
+            默认：收费槽位 4 路 / 免费槽位 8 路
+          </span>
+        </el-form-item>
+        <el-form-item label="单次超时">
+          <el-input-number v-model="form.timeout" :min="0" :max="600" :step="10" controls-position="right" />
+          <span class="adv-field-hint" style="margin-left: 6px;">秒；默认 180</span>
+        </el-form-item>
+        <el-form-item label="每秒请求上限">
+          <el-input-number v-model="form.rate_limit_qps" :min="0" :max="50" :step="0.5" controls-position="right" />
+          <span class="adv-field-hint" style="margin-left: 6px;">
+            QPS，所有分片共享令牌桶；0 = 不限速（只受并发数约束）
+          </span>
+        </el-form-item>
+        <el-form-item label="429 冷却">
+          <el-input-number v-model="form.cooldown_seconds" :min="0" :max="600" :step="5" controls-position="right" />
+          <span class="adv-field-hint" style="margin-left: 6px;">
+            秒；收到 429 后该 provider 全局暂停，防同步重试风暴；默认 20
+          </span>
+        </el-form-item>
+        <el-form-item label="单片重试次数">
+          <el-input-number v-model="form.max_retries" :min="0" :max="10" controls-position="right" />
+          <span class="adv-field-hint" style="margin-left: 6px;">默认 3；退避带抖动并优先读 Retry-After</span>
         </el-form-item>
         <el-form-item label="优先级">
           <el-input-number v-model="form.sort_order" :min="0" :max="9999" controls-position="right" />

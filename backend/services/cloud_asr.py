@@ -1361,7 +1361,8 @@ def transcribe_audio_cloud(
             f'耗时 {_format_duration(elapsed)}'
         )
         if rescued:
-            done_msg += f' | {rescued} 片由本地引擎（{rescue_engine}）补录'
+            # 补录引擎可能是免费云端（XingChen）也可能本地，文案不再写死"本地"
+            done_msg += f' | {rescued} 片由备用引擎（{rescue_engine}）补录'
         still_failed = failures - rescued
         if still_failed:
             done_msg += f' | {still_failed} 段失败未恢复'
