@@ -408,7 +408,10 @@ def _get_audio_duration_seconds(audio_path: str) -> Optional[float]:
         result = subprocess.run(
             [ffprobe, '-v', 'quiet', '-show_entries', 'format=duration',
              '-of', 'csv=p=0', audio_path],
-            capture_output=True, text=True, timeout=15,
+            # 防御性显式编码（2026-10-21）：-v quiet 成功时 stderr 为空，实测不触发；
+            # 一旦换成带日志的 verbosity 或 ffprobe 报错信息含中文路径，GBK 解码会在
+            # reader 线程崩掉、stdout 拿不全 → 返回 None → 静默跳过 Whisper 自动分片
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=15,
         )
         return float(result.stdout.strip())
     except Exception:

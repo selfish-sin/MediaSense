@@ -9,6 +9,7 @@ import logging
 import shutil
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -208,6 +209,38 @@ class TestProviderThrottle:
         b = cloud_asr._throttle('mimo')
         c = cloud_asr._throttle('xingchen')
         assert a is b and a is not c
+
+    def test_reconfigure_does_not_refill_tokens(self):
+        """复查修正：transcribe_file 每片都 configure，若每次补令牌则 QPS 限流被绕过。"""
+        t = cloud_asr._ProviderThrottle()
+        t.configure(qps=1, cooldown=0)
+        t.acquire()  # 用掉首次预置的唯一令牌
+        t.configure(qps=1, cooldown=0)
+        assert t._tokens < 0.5  # 没有被重新补成 1
+
+    def test_token_bucket_actually_limits_rate(self):
+        """真实限速：qps=4 时 5 次请求至少要 ~1s（第 1 个免费，其余各等 0.25s）。"""
+        t = cloud_asr._ProviderThrottle()
+        t.configure(qps=4, cooldown=0)
+        start = time.monotonic()
+        for _ in range(5):
+            t.acquire()
+        assert time.monotonic() - start >= 0.8
+
+    def test_peak_in_flight_never_exceeds_limit(self):
+        """8 个线程抢 4 个许可（模拟两个任务各 4 路），在飞峰值不得超 4。"""
+        t = cloud_asr._ProviderThrottle()
+        t.configure(qps=0, cooldown=0, max_in_flight=4)
+
+        def work(_):
+            t.acquire()
+            time.sleep(0.03)
+            t.note_result(200)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(work, range(8)))
+        assert t.snapshot()['peak_in_flight'] == 4
+        assert t.snapshot()['in_flight'] == 0
 
     def test_max_in_flight_blocks_across_tasks(self):
         """跨任务总闸：两个任务各起线程池时，打同一 provider 的在飞数仍受配置约束。"""

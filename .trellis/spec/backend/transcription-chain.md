@@ -587,8 +587,12 @@ locale 是 **cp936**，ffmpeg 输出是 **UTF-8**，stderr 里带中文文件名
 且没有 warning。实测同一文件：中文名 0 段静音 / 同名 ASCII 副本 169 段。
 
 - **规矩**：所有解析 ffmpeg/ffprobe 输出的 `subprocess.run` 必须显式
-  `encoding='utf-8', errors='replace'`（见 `detect_silences` / `local_asr._to_wav_16k_mono` /
+  `encoding='utf-8', errors='replace'`（见 `detect_silences` / `export_chunks` /
+  `local_asr._to_wav_16k_mono` / `transcriber._get_audio_duration_seconds` /
   `screenshot._duration` / `format_converter` / `asr_admin._probe_chunk`）。
+  **口径要准**：实测只有 `-v info` 的 `detect_silences` 在成功路径必崩（stderr 含中文
+  文件名）；`-v quiet`/`-v error` 的调用成功时 stderr 为空**不触发**，它们是失败路径与
+  换 verbosity 后才踩的防御性修复——别把它们说成已经发生的 bug。
 - **可见性**：长音频（>120s）解析出 0 段静音必须打 WARNING——静默退化比崩溃更难查。
 - **回归**：`tests/test_cloud_asr.py::TestDetectSilences` 断言 encoding 参数与告警。
 

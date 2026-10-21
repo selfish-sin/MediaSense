@@ -492,7 +492,7 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
           <el-input-number v-model="form.timeout" :min="0" :max="600" :step="10" controls-position="right" />
           <span class="adv-field-hint" style="margin-left: 6px;">秒；默认 180</span>
         </el-form-item>
-        <el-form-item label="每秒请求上限">
+        <el-form-item label="QPS 上限">
           <el-input-number v-model="form.rate_limit_qps" :min="0" :max="50" :step="0.5" controls-position="right" />
           <span class="adv-field-hint" style="margin-left: 6px;">
             QPS，所有分片共享令牌桶；0 = 不限速（只受并发数约束）
@@ -504,7 +504,7 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
             秒；收到 429 后该 provider 全局暂停，防同步重试风暴；默认 20
           </span>
         </el-form-item>
-        <el-form-item label="单片重试次数">
+        <el-form-item label="重试次数">
           <el-input-number v-model="form.max_retries" :min="0" :max="10" controls-position="right" />
           <span class="adv-field-hint" style="margin-left: 6px;">默认 3；退避带抖动并优先读 Retry-After</span>
         </el-form-item>

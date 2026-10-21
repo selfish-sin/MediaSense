@@ -58,11 +58,33 @@ logger = logging.getLogger(__name__)
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 _FFMPEG_BIN = str(_PROJECT_ROOT / "bin" / "ffmpeg.exe")
 
+def _env_float(name: str, default: float) -> float:
+    """读正浮点 env，非法/非正值回落默认——一个拼错的 env 不能让整个 import 崩掉。"""
+    raw = os.getenv(name)
+    if raw in (None, ''):
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(f'环境变量 {name}={raw!r} 不是合法数字，回落默认 {default}')
+        return default
+    if value <= 0:
+        logger.warning(f'环境变量 {name}={raw!r} 必须为正数，回落默认 {default}')
+        return default
+    return value
+
+
 # 分片参数：句级字幕粒度（env 可调，2026-10-21 起可管理）
 # ★ 下限从 3s 提到 8s：静音探测修好之后，3s 下限会把正常换气切成一堆 3~5s 碎片，
 #   请求数暴涨（长视频每次请求都要过限流阀），反而更容易 429；8s 让片均落在 8~30s。
-_SEG_MIN = float(os.getenv('ASR_CHUNK_MIN_SECONDS') or 8.0)   # 短于该值的静音间隔不切（并入前段）
-_SEG_MAX = float(os.getenv('ASR_CHUNK_MAX_SECONDS') or 30.0)  # 上限：无静音可切时强制等分
+_SEG_MIN = _env_float('ASR_CHUNK_MIN_SECONDS', 8.0)   # 短于该值的静音间隔不切（并入前段）
+_SEG_MAX = _env_float('ASR_CHUNK_MAX_SECONDS', 30.0)  # 上限：无静音可切时强制等分
+if _SEG_MIN > _SEG_MAX:
+    logger.warning(
+        f'ASR_CHUNK_MIN_SECONDS({_SEG_MIN}) > ASR_CHUNK_MAX_SECONDS({_SEG_MAX})，'
+        f'按下限=上限处理'
+    )
+    _SEG_MIN = _SEG_MAX
 _SILENCE_NOISE_DB = -35  # 静音判定阈值
 _SILENCE_MIN_D = 0.5     # 静音最短时长
 # 超过该时长却探测到 0 段静音 → 打可行动告警（正常语音不可能全程无停顿）
@@ -81,7 +103,7 @@ _DEFAULT_CONCURRENCY = 8
 _DEFAULT_COOLDOWN = 20.0
 # 取消/失败后等待在飞分片线程收尾的上限（秒）。超过就放弃等待并记日志：
 # 一次在飞的云端请求最长 _call_timeout()（默认 180s），不能为收尾把「取消」卡成更久。
-_INFLIGHT_DRAIN_TIMEOUT = float(os.getenv('ASR_CLOUD_DRAIN_SECONDS') or 30.0)
+_INFLIGHT_DRAIN_TIMEOUT = _env_float('ASR_CLOUD_DRAIN_SECONDS', 30.0)
 
 # 富文本标签（<|HAPPY|> / <|BGM|> / <|zh|> 等）防御性清洗（多 provider 通用）
 _RICH_TAG_RE = re.compile(r'<\|[A-Za-z_]+\|>')
@@ -338,8 +360,16 @@ class _ProviderThrottle:
         self.last_status = 0
         self.last_429_at = 0.0
         self.peak_in_flight = 0
+        self._configured = False
 
     def configure(self, qps=None, cooldown=None, max_in_flight=None) -> None:
+        """更新配置。**只有首次配置**才预置 1 个令牌。
+
+        ★ 复查修正（2026-10-21）：原实现每次 configure 都 `_tokens = max(_tokens, 1.0)`
+        并把 `_last_refill` 重置为当前时刻。而 `transcribe_file` **每片都会 configure**，
+        等于每个请求都白送一个令牌、且累积时间被反复清零 —— 配了 `rate_limit_qps`
+        也完全不限速。令牌桶必须在锁内按单调时钟自然累积，配置更新只改参数。
+        """
         with self._lock:
             try:
                 self._qps = max(0.0, float(qps or 0))
@@ -354,9 +384,11 @@ class _ProviderThrottle:
                 self._max_in_flight = max(0, int(max_in_flight or 0))
             except (TypeError, ValueError):
                 self._max_in_flight = 0
-            # 首次拿到令牌（否则 qps=1 时要白等 1 秒才发第一个请求）
-            self._tokens = max(self._tokens, 1.0)
-            self._last_refill = time.monotonic()
+            if not self._configured:
+                # 首次：给 1 个令牌，避免 qps=1 时白等 1 秒才发第一个请求
+                self._tokens = 1.0
+                self._last_refill = time.monotonic()
+                self._configured = True
 
     def acquire(self, cancel_event: Optional[threading.Event] = None) -> None:
         """取一个发送许可（冷却中/令牌不足/在飞已满时阻塞，可被 cancel_event 打断）。
@@ -767,7 +799,9 @@ def export_chunks(
                 cmd += ['-t', f'{starts[i + 1] - starts[i]:.3f}']
             cmd += ['-i', audio_path, '-ac', '1', '-ar', '16000',
                     '-c:a', 'libmp3lame', '-b:a', '48k', str(out_path)]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            # ffmpeg 输出为 UTF-8；显式编码，否则中文路径下 stderr 解码崩、错误信息全丢
+            result = subprocess.run(cmd, capture_output=True, text=True,
+                                    encoding='utf-8', errors='replace', timeout=300)
             if result.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
                 raise CloudASRUnavailableError(
                     f'ffmpeg 分片导出失败（第 {i + 1}/{total} 片，音频: {src.name}，'
