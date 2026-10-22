@@ -770,10 +770,19 @@ async def ai_process(
             word_count_raw = dimensions.get("word_count")
         if not word_count_raw and opts and isinstance(opts, dict):
             word_count_raw = opts.get("word_count")
-        # 不限 / 无效 → 兜底 150000；其他按映射表
-        _WC_MAP = {"500": 20000, "1000": 30000, "3000": 40000, "5000": 60000, "10000": 80000, "20000": 120000}
+        # 2026-10-22：篇幅档换代（语义档），切块阈值跟着补；旧数字档保留给历史任务。
+        # 不限 / 无效 → 150000（此前注释这么写、代码却兜底 80000，与「详尽」撞在同一档）
+        _WC_MAP = {
+            # 语义档（auto 跟随深度，取 deep 口径；brief/normal/full 各自一档）
+            "brief": 20000, "normal": 40000, "full": 80000,
+            "auto": 80000, "unlimited": 150000,
+            # 历史数字档
+            "500": 20000, "1000": 30000, "3000": 40000,
+            "5000": 60000, "10000": 80000, "20000": 120000,
+        }
         try:
-            max_chars = _WC_MAP.get(str(word_count_raw).strip(), 80000)
+            wc_key = str(word_count_raw).strip()
+            max_chars = 150000 if wc_key in ("", "不限", "unlimited") else _WC_MAP.get(wc_key, 80000)
         except Exception:
             max_chars = 80000
         if len(text) > max_chars:

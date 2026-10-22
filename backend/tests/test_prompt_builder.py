@@ -943,8 +943,8 @@ class TestOutputDiscipline:
         assert "500 字" in _get_word_count_desc("brief")
         assert "3000–5000" in _get_word_count_desc("normal")
         assert "12000" in _get_word_count_desc("full")
-        # 历史任务/旧自定义配方里的数字档仍取得到描述，重跑不炸
-        assert "8000–12000" in _get_word_count_desc("10000")
+        # 历史任务/旧自定义配方里的数字档映射到语义档，重跑走新规则
+        assert "不少于 12000" in _get_word_count_desc("10000")
 
     def test_output_discipline_reproduction_and_quota(self):
         """公共块：复述纪律 + 必写栏目豁免 + 分章正文占全文一半"""
@@ -1076,24 +1076,30 @@ class TestCrossDimensionTuning:
         assert "与讲者原话严格分开" in tpl
 
     # ── B4：500 字档区间化（与 depth=quick 和解） ──
-    def test_500_word_count_is_range_not_hard_floor(self):
+    def test_legacy_500_maps_to_brief_tier(self):
+        """2026-10-22：篇幅换代后，历史数字档映射到语义档（重跑老任务不走旧描述）"""
         desc = _get_word_count_desc("500")
-        assert "500 字左右" in desc
-        assert "400–600" in desc
+        assert "不超过 500 字" in desc
+        assert "300–500 字" in desc
         assert "绝对不允许" not in desc
 
-    def test_all_word_count_tiers_are_ranges(self):
-        """2026-10-17：其余四档一并从硬下限改成区间软约束——硬下限配短形态只能靠
-        排比与重复凑数（这是"字数注水"的直接来源）"""
-        expect = {"3000": "2500–3500", "5000": "4000–6000",
-                  "10000": "8000–12000", "20000": "16000–24000"}
-        for wc, rng in expect.items():
+    def test_legacy_word_count_tiers_map_to_semantic(self):
+        """历史数字档 → 语义档的映射表；未映射的自定义值仍走兜底（不报错）"""
+        expect = {
+            "3000": "3000–5000",
+            "5000": "3000–5000",
+            "10000": "不少于 12000",
+            "20000": "不少于 12000",
+            "不限": "",
+        }
+        for wc, kw in expect.items():
             desc = _get_word_count_desc(wc)
-            assert rng in desc, (wc, desc)
+            assert kw in desc, (wc, desc)
             assert "绝对不允许" not in desc, wc
-            assert "不靠排比与重复凑数" in desc, wc
+        assert "注水" in _get_word_count_desc("10000")
         # 未知/历史自定义档位也走软约束兜底
         assert "绝对不允许" not in _get_word_count_desc("7777")
+        assert "7777" in _get_word_count_desc("7777")
 
     # ── B5：recorder 推断出口 ──
     def test_recorder_allows_in_video_inference(self):
@@ -1199,11 +1205,14 @@ class TestCrossDimensionArbitration:
 
     def test_reality_no_longer_hollows_out_chapters_skeleton(self):
         """reality 第 8 条原本把 chapters 写死的「本章要点/核心观点」判成自设栏目，
-        而 reality 只在 reality_briefing 一个配方里被引用 → 纪律在唯一场景里自我架空"""
+        而 reality 只在 reality_briefing 一个配方里被引用 → 纪律在唯一场景里自我架空。
+        2026-10-22：分章改两级、删「核心观点」后，这里同步为「每节栏目（原文复述/本节要点）」。"""
         tpl = _get_module_template("mode", "reality")
-        assert "输出形态明确要求的每章栏目" in tpl
+        assert "输出形态明确要求的每节栏目" in tpl
+        assert "原文复述、本节要点" in tpl
+        assert "核心观点" not in tpl
         assert "除输出形态明确要求的「原文复述」外" not in tpl
-        assert "此外不另设每章固定栏目、不分配额" in tpl
+        assert "此外不另设每节固定栏目、不分配额" in tpl
 
     def test_formulas_must_survive_plain_text_export(self):
         """纯文本导出会把公式降级：提示词要求正文也能把同一层关系说清，且金额不必转义"""
