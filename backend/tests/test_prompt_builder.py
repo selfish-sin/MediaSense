@@ -66,7 +66,8 @@ class TestDimensions:
         assert d["rules"] == "standard"
         assert d["output"] == "summary"
         assert d["depth"] == "standard"
-        assert d["word_count"] == "3000"
+        # 2026-10-22：篇幅维度的默认档改「随深度」（不再固定数字）
+        assert d["word_count"] == "auto"
         assert d["speech_fix"] == "balanced"
         assert "language" not in d
         assert "tone" not in d
@@ -191,7 +192,7 @@ class TestRecipes:
         assert r["dimensions"]["content_type"] == "general"
         # 篇幅克制：standard + 3000 字，避免触发 ai_process 分批（分批=串行长请求，无汇总阶段）
         assert r["dimensions"]["depth"] == "standard"
-        assert r["dimensions"]["word_count"] == "3000"
+        assert r["dimensions"]["word_count"] == "normal"
         assert "critical" not in r["dimensions"].values()
 
     def test_affirmative_rule_allows_praise_and_natural_limits(self):
@@ -493,7 +494,7 @@ class TestOutputLanguageFixed:
         prompt = build_modular_prompt({}, "素材内容")
         assert "输出语言：" in prompt
         assert "简体中文" in prompt
-        assert prompt.index("输出语言：") > prompt.index("篇幅约")
+        assert prompt.index("输出语言：") > prompt.index("篇幅跟随")
         assert "语气：" not in prompt
 
     def test_language_key_from_history_is_ignored(self):
@@ -552,7 +553,20 @@ class TestPromptTextRestored:
       每章固定栏目」改为「输出形态要求的每章栏目照写，此外不另设」——它引用的 chapters 骨架本来就
       写死了原文复述/本章要点/核心观点，原文措辞会让 reality 在唯一用它的配方里被架空；
       ④排版：`summary` 模板末行原本把三引号、逗号、右花括号挤在一行，已拆成两行；
-      拼装函数注释编号重复的两个 8 改为 8/9。"""
+      拼装函数注释编号重复的两个 8 改为 8/9。
+    - 第七批（2026-10-22，用户授权「分章盲目平铺、章内复述只有一句话」）：
+      ①四个分章形态（chapters/study_chapters/tcm_chapters/briefing_report）改两级结构
+      ——大章（## 第一部分 / 3–6 个）+ 小节（### 1.1 / 全片 8–15 个），素材不足 3 分钟不单独成章；
+      ②「原文复述/本章要点/核心观点」三栏由 Markdown 列表项改为独立栏目（**原文复述** / **本节要点**），
+      复述给字数下限与「按讲者讲话顺序还原」的写法，要点每条 2–4 句；「核心观点」删除，
+      改由大章级「本部分小结」承担（与小节要点语义重叠，重复消耗篇幅）；
+      ③篇幅维度由数字档改语义档（auto 随深度 / brief ≤500 / normal 3000–5000 / full ≥12000 /
+      unlimited），数字档保留仅供历史任务取描述；默认档改 auto，配方同步；
+      ④公共块新增「复述」条、「定位」补标题区间覆盖、「取舍」补必写栏目豁免与分章占比一半；
+      ⑤depth=deep 的「可以较详细展开」改「要展开到能独立读懂」。
+      回归：TestPromptTextRestored::test_two_level_chapter_skeleton / test_reproduction_has_granularity_floor /
+      test_chapter_count_has_floor_and_ceiling / test_word_count_is_semantic_tiers /
+      test_output_discipline_reproduction_and_quota。"""
 
     def test_all_baseline_modules_present(self):
         """曾误删的档位必须都在（角色 / 内容类型 / 输出 / 认知模式）
@@ -648,7 +662,7 @@ class TestPromptTextRestored:
         assert r["dimensions"]["content_type"] == "lecture"
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "中医讲座素材")
-        for kw in ("辨证链：", "引文与出处：", "## 术语与流派对照",
+        for kw in ("**辨证链**：", "**引文与出处**：", "## 术语与流派对照",
                    "君臣佐使", "克、钱、两、贴、剂", "恬惔"):
             assert kw in prompt, kw
         # 三层评价落在形态层，不靠模型自己记 mode 第 7 条
@@ -886,7 +900,58 @@ class TestOutputDiscipline:
     def test_chapter_titles_must_be_concrete(self):
         tpl = _get_module_template("output", "chapters")
         assert "空标题" in tpl
-        assert "「第一部分」" in tpl
+        # 2026-10-22：分章改两级后，「第一部分」是大章的合法结构位，
+        # 空标题禁令改为针对「开场/其他/杂项」这类无实指的词
+        assert "「开场」" in tpl
+
+    # ── 2026-10-22：分章两级结构 / 复述粒度 / 篇幅语义档 ──
+    def test_two_level_chapter_skeleton(self):
+        """四个分章形态统一两级：大章（## 第一部分）→ 小节（### 1.1）。
+        栏目由 Markdown 列表项改为独立栏目，避免模型按「一行一条」写；
+        「核心观点」删除（与小节要点重叠）。"""
+        for key in ("chapters", "study_chapters", "tcm_chapters", "briefing_report"):
+            tpl = _get_module_template("output", key)
+            assert "## 第一部分 [MM:SS]-[MM:SS]" in tpl, key
+            assert "### 1.1 小节标题" in tpl, key
+            assert "**原文复述**" in tpl, key
+            assert "**本节要点**" in tpl, key
+            assert "**本部分小结**" in tpl, key
+            assert "- 原文复述：" not in tpl, key
+            assert "核心观点" not in tpl, key
+
+    def test_reproduction_has_granularity_floor(self):
+        """复述不是一句概括：给字数粒度与「按讲话顺序还原」的写法"""
+        for key in ("chapters", "study_chapters", "tcm_chapters", "briefing_report"):
+            tpl = _get_module_template("output", key)
+            assert "150–400 字" in tpl, key
+            assert "不少于 80 字" in tpl, key
+            assert "只剩一句结论" in tpl, key
+            assert "每条 2–4 句" in tpl, key
+
+    def test_chapter_count_has_floor_and_ceiling(self):
+        """大章 3–6、小节 8–15，不足 3 分钟的段落不单独成章（防止平铺 17 章）"""
+        for key in ("chapters", "study_chapters", "tcm_chapters", "briefing_report"):
+            tpl = _get_module_template("output", key)
+            assert "3–6 个大章" in tpl, key
+            assert "8–15 个" in tpl, key
+            assert "不足 3 分钟" in tpl, key
+
+    def test_word_count_is_semantic_tiers(self):
+        """篇幅维度不再露数字：五档语义 + 旧数字档仅作兼容"""
+        keys = [m["key"] for m in PROMPT_DIMENSIONS["word_count"]["modules"]]
+        assert keys == ["auto", "brief", "normal", "full", "unlimited"]
+        assert "500 字" in _get_word_count_desc("brief")
+        assert "3000–5000" in _get_word_count_desc("normal")
+        assert "12000" in _get_word_count_desc("full")
+        # 历史任务/旧自定义配方里的数字档仍取得到描述，重跑不炸
+        assert "8000–12000" in _get_word_count_desc("10000")
+
+    def test_output_discipline_reproduction_and_quota(self):
+        """公共块：复述纪律 + 必写栏目豁免 + 分章正文占全文一半"""
+        from services.prompt_builder import _OUTPUT_DISCIPLINE_DEFAULT as d
+        for kw in ("复述：模板要求「原文复述」时", "不受「命中才写」约束",
+                   "不少于全文一半", "不换说法、不并项"):
+            assert kw in d, kw
 
     def test_roles_keep_identity_not_mechanics(self):
         """2026-10-17：人设只留身份与姿态，具体纪律交给 mode/rules

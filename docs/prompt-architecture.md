@@ -18,7 +18,7 @@
 | 4 | `rules` | 分析立场 | 6 | `standard` | 忠实提炼 / 只描述不评述 / 深度分析 / 批判审视 / 理论审视 / 肯定为主 |
 | 5 | `depth` | 深度 | 4 | `standard` | 分析粒度（快速浏览/标准/深度拆解/深度研究） |
 | 6 | `output` | 输出形态 | 11 | `summary` | 结构与骨架（见 §5） |
-| 7 | `word_count` | 字数 | 6 | `3000` | 篇幅区间（`prompts.WORD_COUNT_DESCS`，全部软约束） |
+| 7 | `word_count` | 篇幅 | 5 | `auto` | 语义档（随深度/精简/标准/详尽/不限），数字只在后台作软参考；旧数字档保留兼容、选择器不再露出 |
 | 8 | `speech_fix` | 口误与转写纠错 | 1 | `balanced` | 转录误写与口误的判定纪律 |
 
 `tone`（语气）已于 2026-10-17 删除：5 档各只有一句措辞描述，与 `role` 的文风、`rules` 的判断尺度重叠。历史任务与旧自定义配方里的 `tone` 键会被静默忽略（不报错、不影响拼装）；`prompts.TONE_DESCS` 只保留给旧 `summary_type` 提示词路径。
@@ -60,6 +60,10 @@
 | 各维度都想标「存疑」 | 只按公共块「不确定」一种标法，模式另有体系时让位 | 公共块「不确定」 |
 | 模板占位符 | `<…>`、`（依此类推）`、`……` 不写进输出 | 公共块「结构」 |
 | 时间戳放哪 | 章节/环节标题 + 原文复述引用处；正文要点与评价不逐条加 | 公共块「定位」＋ chapters 骨架 |
+| 标题时间区间 vs 正文实际引用 | 区间必须覆盖正文引到的全部时间点；引到范围外就补进标题 | 公共块「定位」＋ 四个分章形态的分章纪律 |
+| 复述 vs 概括 | 模板要「原文复述」时必须按讲者讲话顺序还原（先提什么→怎么展开→例子→区分→落到哪），不许只留结论 | 公共块「复述」 |
+| 「命中才写」vs 必写栏目 | 模板明确要求必写的栏目（复述、要点）按粒度写足，不受「命中才写」约束 | 公共块「取舍」 |
+| 篇幅底线 vs 不注水 | 标「不少于」的档位在素材够时按底线写足；素材不够按素材写，宁可少写不注水 | 「篇幅」档描述 + 公共块「取舍」 |
 | 源文本没有时间轴 | 章节/页码/顺序号，不臆造 | 公共块「定位」 |
 | 数学表达式怎么写 | **必须**写在 `$…$`（行内）/ `$$…$$`（独占块）里，给出完整表达式、不许只写公式名称，定界符成对 | 公共块「记号」 |
 | 模型想用 LaTeX 表达结构关系 | 禁止（`\text{}`/`\frac{}` 只许出现在公式里），改用箭头/冒号/斜杠/括号/表格 | 公共块「记号」 |
@@ -76,7 +80,10 @@
 | key | 名称 | 骨架 | 定位符 |
 |---|---|---|---|
 | ★ `summary` | 综合摘要 | 核心主题 / 主要内容 / 关键细节 / 一句话总结 | 公共块 |
-| ★ `chapters` | 章节分析 | 整体综述 / 分章（原文复述·本章要点·核心观点）/ 整体评价 | 章标题 + 原文复述 |
+| ★ `chapters` | 章节分析 | 整体综述 / 大章（第一部分）→ 小节（原文复述·本节要点）/ 本部分小结 / 整体评价 | 大章/小节标题 + 原文复述 |
+| ★ `study_chapters` | 理论深度 · 深度分章 | 整体综述 / 大章 → 小节（原文复述·本节要点·论证链·概念变化）/ 本部分小结 / 思想史对话 / 张力 / 立论评估 | 同上 |
+| ★ `tcm_chapters` | 中医讲堂 · 辨证分章 | 整体综述 / 大章 → 小节（原文复述·本节要点·辨证链·引文出处）/ 本部分小结 / 术语与流派对照 / 医理辨析 | 同上 |
+| ★ `briefing_report` | 现实研判 · 研判报告 | 整体综述（含形势判断）/ 大章 → 小节（原文复述·本节要点·归属与依据）/ 本部分小结 / 关键变量与情景 / 风险与观察点 / 整体评价 | 同上 |
 | ★ `bullets` | 要点列表 | 一句概括 + 关键要点 + 值得记住的一句话 | 公共块 |
 | ★ `process_ledger` | 过程盘点表 | 发生了什么 / 过程盘点（讲了什么·凭什么这么说·用到的材料·产出变化）/ 未能确定 | 环节标题（时段） |
 | ★ `viewpoints` | 观点梳理 | 核心主张 / 逐观点（讲了什么·凭什么这么说·值得取·用时留意）/ 内容线索 / 一句话收获 | 公共块 |
@@ -87,21 +94,21 @@
 | `comparison` | 对比表格 | 维度表格 + 补充说明 | 不需要 |
 | `freeform` | 自由格式 | 自行决定 | 公共块 |
 
+**两级结构约定（2026-10-22）**：四个分章形态统一用 `## 第一部分 [MM:SS]-[MM:SS] 标题` + `### 1.1 小节标题`。大章按论证功能切（3–6 个），小节是全片 8–15 个论证单元；每节必写 `**原文复述**`（按讲者讲话顺序还原，150–400 字，不少于 80 字）与 `**本节要点**`（3–6 条 × 每条 2–4 句），大章末写 `**本部分小结**`（100–200 字）。「核心观点」已删除——它和小节要点语义重叠，只会让同一层意思写两遍。
+
 ## 6. 配方矩阵（11 个预设）
 
 | key | 名称 | role | mode | rules | output | depth | word_count |
 |---|---|---|---|---|---|---|---|
-| `general_summary` | 📄 通用总结 | general | general | standard | summary | standard | 3000 |
-| `deep_research` | 🧠 理论深度研究 | academic | social_science | theoretical | chapters | deep | 10000 |
-| `tcm_lecture` | 🌿 中医讲堂精编 | tcm | tcm | deep | chapters | deep | 10000 |
-| `course_notes` | 📝 课程深度笔记 | academic | social_science | deep | chapters | deep | 10000 |
-| `quick_watch` | 📺 速看提要 | general | general | standard | bullets | quick | 500 |
-| `process_inventory` | 📋 过程盘点（不评价） | recorder | general | descriptive | process_ledger | standard | 3000 |
-| `insight_digest` | 💡 观点提炼（正面为主） | appreciator | general | affirmative | viewpoints | standard | 3000 |
-| `news_brief` | 📰 新闻要点 | journalist | general | standard | summary | standard | 3000 |
-| `tutorial_steps` | 🔧 教程步骤拆解 | tech | general | standard | steps | standard | 3000 |
-| `talk_digest` | 🎙️ 对话观点整理 | general | general | standard | dialogue | standard | 3000 |
-| `reality_briefing` | 🎯 现实研判 | analyst | reality | deep | chapters | deep | 10000 |
+| `general_summary` | 📄 通用总结 | general | general | standard | summary | standard | auto |
+| `deep_research` | 🧠 理论深度研究 | academic | social_science | theoretical | study_chapters | deep | auto |
+| `tcm_lecture` | 🌿 中医讲堂精编 | tcm | tcm | deep | tcm_chapters | deep | auto |
+| `course_notes` | 📝 课程深度笔记 | academic | social_science | deep | chapters | deep | auto |
+| `process_inventory` | 📋 过程盘点（不评价） | recorder | general | descriptive | process_ledger | standard | normal |
+| `insight_digest` | 💡 观点提炼（正面为主） | appreciator | general | affirmative | viewpoints | standard | normal |
+| `reality_briefing` | 🎯 现实研判 | analyst | reality | deep | briefing_report | deep | auto |
+
+2026-10-18 已删 `quick_watch` / `news_brief` / `tutorial_steps` / `talk_digest` 四个低频配方（历史 ≤1 次）；2026-10-22 起 `word_count` 全部走语义档（`auto` 跟随 depth）。
 
 配方只定义它用到的维度；前端 `matchRecipeKey` 只比较配方定义过的键，所以新增维度不会让老配方失效。
 
@@ -125,7 +132,8 @@
 5. **分批模式**：`ai_processor` 按字数自适应切块，每块各调一次 `build_modular_prompt`（同一套维度、不同片段）；`full_override` 不分块。
 6. **导出件只消费渲染后的块结构**：提示词里加表格/标题要保证 `services/md_render` 能解析，否则 docx/pdf 丢结构。
 7. **删维度要留兼容出口**：`tone` 删除后，历史任务/旧自定义配方仍带该键——`build_modular_prompt` 只读已知键，多余键静默忽略；`get_default_dimensions()` 不再返回它，前端 `DIMENSION_KEYS` 必须同步删，否则选择器会渲染一个后端不认识的维度。
-8. **覆盖公共块时保留标题**：`rules=descriptive/affirmative`、`mode=reality` 里有「按【输出纪律】执行」的交叉引用；用户漏写 `【输出纪律】` 时 `_output_discipline()` 会自动补一行，但别在模板里主动删这个标题。
+8. **「不为凑篇幅复述」已删（2026-10-22）**：那句原本用于防注水，实测让模型把「原文复述」写成一句结论（p02 任务里 14 章复述基本都在 40–80 字）。现在改为「给粒度下限 + 说明复述是还原讲者怎么讲」的正面写法；别再把纯限制性措辞加回复述栏目。
+9. **覆盖公共块时保留标题**：`rules=descriptive/affirmative`、`mode=reality` 里有「按【输出纪律】执行」的交叉引用；用户漏写 `【输出纪律】` 时 `_output_discipline()` 会自动补一行，但别在模板里主动删这个标题。
 
 ## 9. 怎么观察、怎么验证
 
@@ -142,4 +150,5 @@
 - 2026-10-17（第三批）：删除「语气」维度（9→8，风格归 `role`，旧 `tone` 键静默忽略）；公共输出纪律改为可在模板中心整段覆盖（保留 key `__global__` / `output_discipline`，独立 GET/PUT/DELETE 端点，恢复默认仅本机可发起）。
 - 2026-10-17（第四批，用户授权改公共块一处措辞）：公共块「记号」由**全禁 LaTeX** 改为**数学表达式允许写在 `$…$`/`$$…$$` 内**（定界符成对），结构关系仍禁用 LaTeX；配套前端 KaTeX 渲染与 HTML 导出 MathML（见 `CONTEXT.md` 数学公式条目），txt/docx/pdf 走纯文本降级。
 - 2026-10-17（第五批，同一条纪律收紧，用户授权）：实测发现「**允许** ≠ 模型会写」——同一份纯数学素材，默认模型产出 5168 字、`$` 计数 **0**（只写「质能等价公式」这类名称）；在素材里明确要求后才产出 244 个 `$`。故措辞改为「写出公式时**必须**用 `$…$`/`$$…$$`，给出完整表达式、**不许只写公式名称**」。回归：`TestOutputDiscipline.test_math_only_inside_dollar_delimiters`。
+- 2026-10-22（第七批，用户「分章盲目平铺、章内复述只有一句话」）：四个分章形态改**两级结构**——大章 3–6 个（`## 第一部分`，按论证功能切）+ 小节 8–15 个（`### 1.1`），素材不足 3 分钟不单独成章；「原文复述/本章要点/核心观点」从列表项改为独立栏目，复述给粒度下限（150–400 字 / 不少于 80 字）与「按讲话顺序还原」的写法，要点每条 2–4 句；**删「核心观点」**，由大章级「本部分小结」承担；公共块新增「复述」条、「定位」补标题区间覆盖、「取舍」补必写栏目豁免与分章正文占一半；`depth=deep` 的「可以较详细展开」改「要展开到能独立读懂」；篇幅维度由数字档改语义档（`auto`/`brief`/`normal`/`full`/`unlimited`），默认 `auto`，配方同步。
 - 2026-10-17（第六批，复查结论，用户「按推荐全做」）：①公共块「取舍」补裁决半句——所选立场/角色明令不褒贬时，形态自带的评价类栏目（如 chapters「整体评价」）整节不写，解决 `rules=descriptive` / `role=recorder` 配 chapters 的硬冲突；②公共块「记号」补「同一层关系不要只靠公式表达」（txt/docx/pdf 会降级）与「金额照常写不转义」；③`mode=reality` 第 8 条由「除原文复述外不另设每章固定栏目」改为「形态要求的每章栏目照写，此外不另设」——它引用的 chapters 骨架本来就写死了原文复述/本章要点/核心观点，原措辞让这条纪律在唯一引用它的 `reality_briefing` 配方里自我架空。回归：`TestCrossDimensionArbitration`。
