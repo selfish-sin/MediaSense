@@ -40,8 +40,17 @@ export function chainLabel(chain) {
 }
 
 /**
+ * 参与公平切片的级数：只算 HTTP 后端。
+ * DuckDuckGo 不参与切片（它走独立的兜底预留），把它算进分母会让前三级各少拿一份。
+ */
+export function httpLevelCount(chain) {
+  if (!Array.isArray(chain)) return 0
+  return chain.filter((key) => key && key !== 'ddgs').length
+}
+
+/**
  * 每级大致能分到的时间（秒）。
- * 公平切片口径：剩余预算 ÷ 参与级数（下限 SEARCH_MIN_SLICE=3s）。
+ * 公平切片口径：剩余预算 ÷ HTTP 级数（下限 SEARCH_MIN_SLICE=3s）。
  * 返回 null = 预算已关闭（逐级回各自默认超时，无法给出上限）。
  */
 export function fairSliceSeconds(totalBudget, levelCount, minSlice = 3) {
@@ -51,10 +60,14 @@ export function fairSliceSeconds(totalBudget, levelCount, minSlice = 3) {
   return Math.max(minSlice, budget / levels)
 }
 
-/** 最坏等待秒数：预算关闭时没有上限（返回 null，UI 要说明「可能很久」） */
-export function worstCaseSeconds(totalBudget) {
+/**
+ * 最坏等待秒数 = 总预算 + 兜底预留（DDGS 只在前面全失败时才跑，允许超预算）。
+ * 预算关闭时没有上限（返回 null，UI 要说明「可能很久」）。
+ */
+export function worstCaseSeconds(totalBudget, ddgsReserve = 0) {
   const budget = Number(totalBudget)
-  return budget && budget > 0 ? budget : null
+  if (!budget || budget <= 0) return null
+  return budget + (Number(ddgsReserve) || 0)
 }
 
 /** 自检结果的标题/类型（成功 / 0 条 / 失败分开说，别把"没搜到"说成"连不上"） */

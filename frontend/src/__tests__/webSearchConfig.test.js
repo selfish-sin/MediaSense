@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   chainLabel,
   fairSliceSeconds,
+  httpLevelCount,
   keySourceLabel,
   providerStateTag,
   testResultSummary,
@@ -57,13 +58,25 @@ describe('预算说明', () => {
     expect(fairSliceSeconds(0, 3)).toBeNull()
   })
 
-  it('公平切片 = 预算 ÷ 参与级数，且不低于 3s 的最小切片', () => {
-    expect(fairSliceSeconds(25, 4)).toBe(6.25)
+  it('公平切片 = 预算 ÷ HTTP 级数，且不低于 3s 的最小切片', () => {
+    expect(fairSliceSeconds(25, 3)).toBeCloseTo(8.33, 1)
     expect(fairSliceSeconds(10, 4)).toBe(3)
   })
 
   it('没有参与级数时不算切片（避免除零给出假精确值）', () => {
     expect(fairSliceSeconds(25, 0)).toBeNull()
+  })
+
+  it('最坏等待 = 预算 + 兜底预留（DDGS 允许超预算）', () => {
+    expect(worstCaseSeconds(25, 12)).toBe(37)
+    expect(worstCaseSeconds(25, 0)).toBe(25)
+  })
+
+  it('DDGS 不计入切片分母：它走独立预留，算进去会让前三级各少拿一份', () => {
+    expect(httpLevelCount(['ollama', 'tavily', 'firecrawl', 'ddgs'])).toBe(3)
+    expect(httpLevelCount(['ollama'])).toBe(1)
+    expect(httpLevelCount([])).toBe(0)
+    expect(httpLevelCount(null)).toBe(0)
   })
 })
 

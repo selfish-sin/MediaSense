@@ -13,7 +13,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { AlertTriangle, History, RefreshCw, Search } from 'lucide-vue-next'
 import { webSearchApi } from '../utils/api'
 import {
-  chainLabel, fairSliceSeconds, keySourceLabel, providerStateTag,
+  chainLabel, fairSliceSeconds, httpLevelCount, keySourceLabel, providerStateTag,
   testResultSummary, worstCaseSeconds,
 } from '../utils/webSearchConfig'
 
@@ -39,16 +39,24 @@ const form = reactive({
 const providers = computed(() => config.value?.providers || [])
 const chain = computed(() => config.value?.chain || [])
 const recent = computed(() => config.value?.recent || [])
-const sliceSeconds = computed(() => fairSliceSeconds(form.budget, chain.value.length))
-const worstSeconds = computed(() => worstCaseSeconds(form.budget))
+// 切片分母只算 HTTP 级：DDGS 走独立兜底预留（实测 13s+，按切片永远来不及）
+const httpLevels = computed(() => httpLevelCount(chain.value))
+const ddgsReserve = computed(() => {
+  const ddgs = config.value?.ddgs
+  return ddgs?.enabled && ddgs?.available ? Number(config.value?.ddgs_reserve || 0) : 0
+})
+const sliceSeconds = computed(() => fairSliceSeconds(form.budget, httpLevels.value))
+const worstSeconds = computed(() => worstCaseSeconds(form.budget, ddgsReserve.value))
 const hasAnyBackend = computed(() => chain.value.length > 0)
 
-function syncForm(payload) {
+function syncForm(payload, { keepTypedKeys = true } = {}) {
   const nextKeys = {}
   const nextTimeouts = {}
   const nextEnabled = {}
   for (const p of payload.providers || []) {
-    nextKeys[p.key] = ''
+    // 默认保留用户已输入但未保存的 Key：自检/切页回来会触发刷新，
+    // 无条件清空会把用户刚粘贴的 Key 默默抹掉（2026-10-23 自检发现的体验坑）。
+    nextKeys[p.key] = keepTypedKeys ? (form.keys[p.key] || '') : ''
     nextTimeouts[p.key] = p.timeout
     nextEnabled[p.key] = p.enabled
   }
@@ -96,7 +104,7 @@ async function saveConfig() {
     }
     const payload = await webSearchApi.saveConfig(body)
     config.value = payload
-    syncForm(payload)
+    syncForm(payload, { keepTypedKeys: false })   // 已入库，输入框可以清空
     ElMessage.success('联网检索配置已保存（立即生效，无需重启）')
   } catch (error) {
     ElMessage.error(`保存失败：${error.message}`)
@@ -120,7 +128,7 @@ async function clearKey(provider) {
       providers: { [provider.key]: { clear_key: true } },
     })
     config.value = payload
-    syncForm(payload)
+    syncForm(payload, { keepTypedKeys: false })
     ElMessage.success('已清除，回落到下一层配置')
   } catch (error) {
     ElMessage.error(`清除失败：${error.message}`)
@@ -151,6 +159,18 @@ async function runTest(providerKey = '') {
 
 const testSummary = computed(() => testResultSummary(testResult.value))
 
+// 代理探测结果（后端随配置一起返回）。连不上时所有 HTTP 后端必然全挂，
+// 必须在第一屏说清楚，而不是等用户点自检才看到一串「All connection attempts failed」。
+const proxyTag = computed(() => {
+  const s = config.value?.proxy_status
+  if (!s || !s.configured) {
+    return { text: '直连', type: 'info', detail: s?.detail || '未配置代理' }
+  }
+  return s.reachable
+    ? { text: '可连接', type: 'success', detail: s.detail }
+    : { text: '连不上', type: 'danger', detail: s.detail }
+})
+
 function formatTime(value) {
   return value || '-'
 }
@@ -176,6 +196,11 @@ function formatTime(value) {
     </div>
 
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon />
+    <el-alert
+      v-else-if="config?.proxy_status?.reachable === false"
+      :title="`代理连不上：${config.proxy_status.detail}`"
+      type="error" :closable="false" show-icon
+    />
     <el-alert
       v-else-if="config && !hasAnyBackend"
       title="当前没有任何可用的搜索后端：配一个 Key，或确认 DuckDuckGo 兜底是否被停用"
@@ -204,16 +229,21 @@ function formatTime(value) {
         </div>
         <div>
           <strong>{{ worstSeconds ? `${worstSeconds}s` : '不确定' }}</strong>
-          <span>最坏等待</span>
+          <span>最坏等待{{ ddgsReserve ? `（含兜底 ${ddgsReserve}s）` : '' }}</span>
         </div>
         <div>
-          <strong>{{ config?.proxy || '未设置' }}</strong>
-          <span>搜索代理</span>
+          <strong :title="proxyTag.detail">{{ config?.proxy || '未设置' }}</strong>
+          <span>
+            搜索代理
+            <el-tag :type="proxyTag.type" size="small" effect="plain">{{ proxyTag.text }}</el-tag>
+          </span>
         </div>
       </div>
       <p class="ws-note">
-        每级超时 = min(自身超时, 剩余预算 ÷ 剩余级数)。这样一级卡住只会吃掉自己那份，
+        每级超时 = min(自身超时, 剩余预算 ÷ 剩余 HTTP 级数)。这样一级卡住只会吃掉自己那份，
         后面的后端仍会被真正尝试——修复前正是「第一级卡满 20s，后面两级一次都没发出去」。
+        DuckDuckGo 兜底不参与切分，单独预留一段（实测单次 13s+，按切片永远来不及），
+        只在前面三级全失败时才会用。
       </p>
     </section>
 
