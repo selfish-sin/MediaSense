@@ -349,6 +349,9 @@ class TestSearchWallClockCap:
 
         monkeypatch.setattr(web_search, "SEARCH_MIN_SLICE", 0.02)
         monkeypatch.setattr(web_search, "ollama_configured", lambda: True)
+        # 兜底走独立预留（DDGS_RESERVE）不再被预算掐断，这里必须显式停用它，
+        # 否则用例会真的去调 ddgs 网络（2026-10-23 自检时实测取回了 Wikipedia 结果）
+        monkeypatch.setattr(web_search, "ddgs_available", lambda: False)
 
         async def _hang(query, **kw):
             # 只认 httpx 标量 timeout 的后端在这里（修复前）会一直跑下去

@@ -71,11 +71,27 @@ FIRECRAWL_TIMEOUT = 25.0
 DDGS_REQUEST_TIMEOUT = 10.0
 DDGS_TOTAL_TIMEOUT = 25.0
 
+# 兜底预留（秒）。2026-10-23 实测：DDGS 单次 13.68s（内部多引擎轮询，2~26s 波动）。
+# 按公平切片它只能分到「总预算 ÷ 4 ≈ 6.25s」——等于「配了免 Key 兜底却永远来不及」。
+# 它只在前面三级**全部失败**时才跑，所以允许它突破总预算：最坏总耗时 ≈ 总预算 + 12s，
+# 比"快速失败、什么都没拿到"有用。管理页「最坏等待」会如实加上这一段。
+DDGS_RESERVE = 12.0
+
 # 整条链的**总预算**（秒）：四级串行 await，若每级都吃满自己的超时，最坏要 ~90s 用户干等。
 # 现在四级共享这一个预算——每级只拿到「剩余时间」，剩余不足 SEARCH_MIN_SLICE 就不再启动下一级，
 # 被跳过的级会写进 error（哪级没试、为什么），不静默。设 <=0 关闭预算（退回各级独立超时）。
 SEARCH_TOTAL_BUDGET = float(os.getenv("SEARCH_TOTAL_BUDGET_SECONDS", "25"))
 SEARCH_MIN_SLICE = float(os.getenv("SEARCH_MIN_SLICE_SECONDS", "3"))
+
+# 管理页可配的超时范围（路由校验与服务层降级共用同一份）。
+# ★ 2026-10-23 自检发现：两处曾各写一套（服务层 1~120、路由 3~120），
+#   DB 里若有 1.5 这种值，运行时会用 1.5s（必然全失败）而页面保存时又报错——口径必须唯一。
+TIMEOUT_MIN = 3.0
+TIMEOUT_MAX = 120.0
+
+# 检索关键词上限：用户误把整篇文章粘进追问时，超长 query 会被后端 400 甚至限流，
+# 截断比整条链失败好（前 500 字足够表达检索意图）。
+MAX_QUERY_CHARS = 500
 
 
 def _fmt_sec(seconds: float) -> str:
@@ -125,12 +141,25 @@ def _setting(suffix: str) -> str:
     return (_db_settings().get(suffix) or "").strip()
 
 
+def _clean_key(raw: str) -> str:
+    """Key 清洗：去首尾空白与包裹引号。
+
+    ★ 2026-10-23 自检：从 config.py / 环境变量复制来的 Key 常带尾随空格或整段引号
+    （`.env` 写成 `TAVILY_API_KEY="tvly-…"` 时尤其常见）。这类 Key 塞进
+    `Authorization` 头会让 httpx 抛 `Illegal header value`，用户只看到"联网失败"，
+    完全猜不到根因是一个空格——统一在这里洗掉，三处来源同一口径。
+    """
+    if not raw:
+        return ""
+    return raw.strip().strip('"').strip("'").strip()
+
+
 def _resolve_key(env_name: str, config_attr: str, provider: str) -> str:
-    """Key 三级兜底：DB（管理页）→ 环境变量 → config.py"""
-    db_key = _setting(f"api_key.{provider}")
+    """Key 三级兜底：DB（管理页）→ 环境变量 → config.py（三处走同一套清洗）"""
+    db_key = _clean_key(_setting(f"api_key.{provider}"))
     if db_key:
         return db_key
-    api_key = os.getenv(env_name, "")
+    api_key = _clean_key(os.getenv(env_name, ""))
     if api_key:
         return api_key
     try:
@@ -138,21 +167,24 @@ def _resolve_key(env_name: str, config_attr: str, provider: str) -> str:
     except Exception as exc:  # config.py 缺失时不该让搜索整体崩掉
         logger.debug(f"导入 config 失败: {exc}")
         return ""
-    return getattr(cfg, config_attr, "") or ""
+    return _clean_key(getattr(cfg, config_attr, "") or "")
 
 
 def key_source(provider: str) -> str:
-    """Key 的实际来源：db / env / config / ""（未配置）。管理页据此说明"改哪里生效"。"""
-    if _setting(f"api_key.{provider}"):
+    """Key 的实际来源：db / env / config / ""（未配置）。管理页据此说明"改哪里生效"。
+
+    判空与 `_resolve_key` 用同一套清洗：否则环境变量是几个空格时
+    「来源=env」而实际发出去的请求用的是空 Key，两边对不上。
+    """
+    if _clean_key(_setting(f"api_key.{provider}")):
         return "db"
-    env_name = _ENV_KEYS[provider]
-    if os.getenv(env_name, ""):
+    if _clean_key(os.getenv(_ENV_KEYS[provider], "")):
         return "env"
     try:
         import config as cfg
     except Exception:
         return ""
-    return "config" if getattr(cfg, _CONFIG_ATTRS[provider], "") else ""
+    return "config" if _clean_key(getattr(cfg, _CONFIG_ATTRS[provider], "")) else ""
 
 
 def resolve_ollama_key() -> str:
@@ -207,14 +239,21 @@ def provider_timeout(provider: str, default: float) -> float:
     except (TypeError, ValueError):
         logger.warning(f"联网检索配置 timeout.{provider}={raw!r} 不是数字，回落默认 {default}s")
         return default
-    if not 1.0 <= value <= 120.0:
-        logger.warning(f"联网检索配置 timeout.{provider}={value}s 超出 1~120，回落默认 {default}s")
+    if not TIMEOUT_MIN <= value <= TIMEOUT_MAX:
+        logger.warning(
+            f"联网检索配置 timeout.{provider}={value}s 超出 {TIMEOUT_MIN:g}~{TIMEOUT_MAX:g}，"
+            f"回落默认 {default}s")
         return default
     return value
 
 
 def effective_budget() -> float:
-    """整条链总预算（管理页可配；未配置/非法回落 SEARCH_TOTAL_BUDGET，<=0 表示关闭预算）"""
+    """整条链总预算（管理页可配）。
+
+    未配置 → SEARCH_TOTAL_BUDGET；**恰好 0** → 关闭预算（各级回自身默认超时）；
+    其它越界值（含负数）→ 告警并回落默认。负数不当"关闭"是刻意的：
+    脏配置（如 -1）不该悄悄把预算关掉，否则最坏等待时间成谜。
+    """
     raw = _setting("total_budget")
     if not raw:
         return SEARCH_TOTAL_BUDGET
@@ -248,12 +287,34 @@ def ddgs_available() -> bool:
 
 # ============ 统一结构与错误处理 ============
 
+# 连接类异常：文案必须指到网络/代理。否则 httpx 的「All connection attempts failed」
+# 会被误读成「Key 失效」——2026-10-23 自检时本机代理 7897 未启动就是这样，
+# 三个后端全挂而报错里一个「代理」字样都没有。
+_CONNECTION_ERRORS = (
+    httpx.ConnectError, httpx.ProxyError, httpx.TimeoutException,
+    ConnectionError, TimeoutError,
+)
+
+
+def _connection_hint(exc: Exception) -> str:
+    """连接失败时补一句「往哪看」：当前代理地址 / 通常需要代理"""
+    if not isinstance(exc, _CONNECTION_ERRORS):
+        return ""
+    proxy = resolve_search_proxy()
+    if proxy:
+        return f"当前走代理 {proxy}，代理未启动或端口不对时会这样"
+    return "国内网络通常需要代理：设 HTTPS_PROXY 或 config.py 的 PROXY"
+
+
 def _short_error(exc: Exception) -> str:
     """单行短错误：httpx 的 HTTPStatusError 透出服务端真实原因"""
     if isinstance(exc, httpx.HTTPStatusError):
         return describe_http_error(exc)
     msg = re.sub(r"\s+", " ", str(exc) or exc.__class__.__name__).strip()
-    return msg[:200] or exc.__class__.__name__
+    hint = _connection_hint(exc)
+    if hint:
+        msg = f"{msg}；{hint}" if msg else hint
+    return msg[:300] or exc.__class__.__name__
 
 
 def _to_source(raw: Dict, snippet_limit: int = 500, media: str = "") -> Dict[str, str]:
@@ -613,6 +674,11 @@ async def web_search_collect(
     query = (query or "").strip()
     if not query:
         return SearchOutcome(error="搜索关键词为空")
+    if len(query) > MAX_QUERY_CHARS:
+        logger.warning(
+            f"[web_search] 检索词过长（{len(query)} 字），截断到 {MAX_QUERY_CHARS} 字"
+            f"——超长 query 会被后端拒绝或触发限流")
+        query = query[:MAX_QUERY_CHARS]
 
     started = time.monotonic()
     budget = effective_budget() if total_budget is None else float(total_budget)
@@ -635,7 +701,9 @@ async def web_search_collect(
 
     ddgs_on = provider_enabled("ddgs")
     ddgs_ok = ddgs_on and ddgs_available()
-    levels_total = len(active) + (1 if ddgs_ok else 0)
+    # 公平切片的分母只算 HTTP 三级：DDGS 走独立的兜底预留（DDGS_RESERVE）。
+    # 把它算进分母会让前三级各少拿 1/4，而它自己那份（6.25s）又远不够 13s+。
+    levels_total = len(active)
 
     def _budget_block(name: str) -> bool:
         """剩余预算不足以再启动一级 → 记原因并返回 True（调用方跳过该级）"""
@@ -706,34 +774,35 @@ async def web_search_collect(
                 return outcome
             errors.append(provider.zero_label)
 
-    # ---- 4) DDGS 兜底 ----
+    # ---- 4) DDGS 兜底（不参与公平切片，见 DDGS_RESERVE） ----
     if ddgs_ok:
-        if not _budget_block("DuckDuckGo 兜底"):
-            timeout, sliced = _budget_slice(DDGS_TOTAL_TIMEOUT, 1)
-            try:
-                # ddgs_search 内部自带 DDGS_TOTAL_TIMEOUT；这里再套一层是为了让**总预算**说了算
-                results = await asyncio.wait_for(
-                    ddgs_search(query, max_results=max_results), timeout=timeout,
+        remaining = max(deadline - time.monotonic(), 0.0) if deadline else DDGS_TOTAL_TIMEOUT
+        timeout = min(DDGS_TOTAL_TIMEOUT, max(remaining, DDGS_RESERVE))
+        sliced = deadline is not None and remaining < DDGS_RESERVE
+        try:
+            # ddgs_search 内部自带 DDGS_TOTAL_TIMEOUT；这里再套一层是为了让**总预算 + 预留**说了算
+            results = await asyncio.wait_for(
+                ddgs_search(query, max_results=max_results), timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            errors.append(
+                f"DuckDuckGo 兜底超时（{_fmt_sec(timeout)}s"
+                + ("，已用掉兜底预留" if sliced else "")
+                + "）；若本机需代理，请在 config.py 设 PROXY 或设置 HTTPS_PROXY 环境变量"
+            )
+        except Exception as exc:
+            msg = _short_error(exc)
+            errors.append(f"DuckDuckGo 兜底失败（{msg}）")
+            logger.warning(f"[web_search] DDGS 兜底失败: {msg}")
+        else:
+            if results:
+                logger.info(f"[web_search] DDGS 兜底返回 {len(results)} 条来源")
+                outcome = SearchOutcome(
+                    sources=results, text=fmt_sources(results), provider="ddgs",
                 )
-            except asyncio.TimeoutError:
-                errors.append(
-                    f"DuckDuckGo 兜底超时（{_fmt_sec(timeout)}s"
-                    + ("，受联网检索总预算限制" if sliced else "")
-                    + "）；若本机需代理，请在 config.py 设 PROXY 或设置 HTTPS_PROXY 环境变量"
-                )
-            except Exception as exc:
-                msg = _short_error(exc)
-                errors.append(f"DuckDuckGo 兜底失败（{msg}）")
-                logger.warning(f"[web_search] DDGS 兜底失败: {msg}")
-            else:
-                if results:
-                    logger.info(f"[web_search] DDGS 兜底返回 {len(results)} 条来源")
-                    outcome = SearchOutcome(
-                        sources=results, text=fmt_sources(results), provider="ddgs",
-                    )
-                    _record_recent(query, outcome, time.monotonic() - started)
-                    return outcome
-                errors.append("DuckDuckGo 返回 0 条结果")
+                _record_recent(query, outcome, time.monotonic() - started)
+                return outcome
+            errors.append("DuckDuckGo 返回 0 条结果")
     elif not ddgs_on:
         errors.append("DuckDuckGo 兜底：已停用（联网检索管理页）")
     else:
@@ -792,6 +861,9 @@ def runtime_snapshot() -> Dict[str, Any]:
         "total_budget": effective_budget(),
         "default_total_budget": SEARCH_TOTAL_BUDGET,
         "min_slice": SEARCH_MIN_SLICE,
+        # 兜底预留：只在 HTTP 三级全失败时才用，管理页「最坏等待」要如实加上它
+        "ddgs_reserve": DDGS_RESERVE,
+        "ddgs_total_timeout": DDGS_TOTAL_TIMEOUT,
         "proxy": resolve_search_proxy() or "",
         "recent": recent_searches(),
     }

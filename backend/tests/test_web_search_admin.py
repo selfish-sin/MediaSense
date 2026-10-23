@@ -70,6 +70,8 @@ class TestConfigRead:
         assert body["total_budget"] == web_search.SEARCH_TOTAL_BUDGET
         assert body["default_total_budget"] == web_search.SEARCH_TOTAL_BUDGET
         assert body["recent"] == []
+        # 代理状态随配置一起返回（具体值取决于本机环境，只校验形状）
+        assert set(body["proxy_status"]) == {"configured", "reachable", "detail"}
 
 
 class TestConfigWrite:

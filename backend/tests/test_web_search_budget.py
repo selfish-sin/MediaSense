@@ -161,7 +161,11 @@ class TestSearchTotalBudget:
 
     @pytest.mark.asyncio
     async def test_budget_too_small_skips_remaining_levels(self, monkeypatch, tiny_slice):
-        """预算真的不够时仍然要停：剩余 < 最小切片 → 记「哪级没试、为什么」"""
+        """预算真的不够时仍然要停：剩余 < 最小切片 → 记「哪级没试、为什么」
+
+        ★ 2026-10-23 起兜底不再受这条约束（DDGS_RESERVE）：它只在前面全失败时才跑，
+        掐掉它等于「配了兜底却永远用不上」，所以断言里它仍然会被尝试。
+        """
         monkeypatch.setattr(web_search, "ollama_configured", lambda: True)
         monkeypatch.setattr(web_search, "tavily_configured", lambda: True)
         monkeypatch.setattr(web_search, "ddgs_available", lambda: True)
@@ -174,10 +178,14 @@ class TestSearchTotalBudget:
         monkeypatch.setattr(web_search, "tavily_search", _timeout_like_real)
         monkeypatch.setattr(web_search, "ddgs_search", _timeout_like_real)
 
-        outcome = await web_search.web_search_collect("q", total_budget=0.05)
+        outcome = await web_search.web_search_collect("q", total_budget=0.01)
 
         assert outcome.ok is False
-        assert "DuckDuckGo 兜底：未尝试（联网检索总预算" in outcome.error
+        assert "Ollama：未尝试（联网检索总预算" in outcome.error
+        assert "Tavily：未尝试（联网检索总预算" in outcome.error
+        # 兜底例外：不受总预算掐断
+        assert "DuckDuckGo 兜底" in outcome.error
+        assert "未尝试" not in outcome.error.split("DuckDuckGo 兜底")[1]
 
     @pytest.mark.asyncio
     async def test_ddgs_fallback_runs_under_budget(self, monkeypatch, tiny_slice):
@@ -195,21 +203,25 @@ class TestSearchTotalBudget:
         assert outcome.sources[0]["title"] == "DDG 结果"
 
     @pytest.mark.asyncio
-    async def test_ddgs_cut_off_by_total_budget(self, monkeypatch, tiny_slice):
-        """DDGS 自带 25s 总超时，但总预算更小 → 按总预算掐断且文案点明"""
+    async def test_ddgs_reserve_keeps_fallback_alive(self, monkeypatch, tiny_slice):
+        """★ 2026-10-23：兜底不再被总预算掐断（DDGS_RESERVE）。
+
+        实测依据：DDGS 单次 13.68s（内部多引擎轮询，2~26s 波动），按公平切片只能分到
+        「25s ÷ 4 ≈ 6.25s」——「配了免 Key 兜底却永远来不及」。它只在前面三级**全部失败**
+        时才跑，所以给一段独立预留，最坏总耗时 ≈ 总预算 + DDGS_RESERVE。
+        """
         monkeypatch.setattr(web_search, "ddgs_available", lambda: True)
 
-        async def _hang_ddgs(query, max_results=5):
-            await asyncio.sleep(1.0)
-            return _rows()
+        async def _slow_ddgs(query, max_results=5):
+            await asyncio.sleep(0.3)
+            return _rows("兜底结果")
 
-        monkeypatch.setattr(web_search, "ddgs_search", _hang_ddgs)
+        monkeypatch.setattr(web_search, "ddgs_search", _slow_ddgs)
 
         started = time.monotonic()
         outcome = await web_search.web_search_collect("q", total_budget=0.2)
         elapsed = time.monotonic() - started
 
-        assert outcome.ok is False
-        assert elapsed < 0.9                                       # 被总预算掐断，而非等满 1.0s
-        assert "DuckDuckGo 兜底超时" in outcome.error
-        assert "受联网检索总预算限制" in outcome.error
+        assert outcome.ok is True and outcome.provider == "ddgs"
+        assert outcome.sources[0]["title"] == "兜底结果"
+        assert elapsed < 1.0          # 0.3s 的兜底没被 0.2s 的预算掐死

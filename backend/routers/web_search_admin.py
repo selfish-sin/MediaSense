@@ -15,9 +15,12 @@
 - **Key 明文绝不出接口**（只回脱敏串 + 来源），否则管理页会把整个 Key 打到浏览器控制台
 - 先集中校验全部字段、全通过才写入（避免「报错但前几个字段已落库」）
 """
+import asyncio
 import logging
+import socket
 import time
 from typing import Any, Dict, List
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException
 
@@ -49,11 +52,15 @@ PROVIDER_META: Dict[str, Dict[str, str]] = {
     },
 }
 
-_TIMEOUT_MIN = 3.0
-_TIMEOUT_MAX = 120.0
+# 超时范围与 services/web_search 共用一份：那边是运行时降级的唯一判据，
+# 两处各写一套会出现「页面存得进、运行时却回落到默认」的隐形不一致。
+_TIMEOUT_MIN = web_search.TIMEOUT_MIN
+_TIMEOUT_MAX = web_search.TIMEOUT_MAX
 _BUDGET_MIN = 5.0
 _BUDGET_MAX = 300.0
 _KEY_MAX_LEN = 200
+# 代理探测的 TCP 超时：够本机/局域网代理应答，又不至于拖慢页面打开
+_PROXY_PROBE_TIMEOUT = 0.4
 
 
 def _mask(raw: str) -> str:
@@ -63,7 +70,32 @@ def _mask(raw: str) -> str:
     return raw[:4] + MASK_MARK + raw[-4:] if len(raw) > 8 else MASK_MARK
 
 
-def _config_payload() -> Dict[str, Any]:
+def _proxy_status(proxy: str) -> Dict[str, Any]:
+    """代理可达性（TCP 连通即算可达）。
+
+    为什么放进配置接口：本机代理没启动时，三个 HTTP 后端会**同时**报
+    「All connection attempts failed」，用户只看到"联网失败"却不知道先去开代理。
+    """
+    if not proxy:
+        return {"configured": False, "reachable": None, "detail": "未配置代理（直连）"}
+    parsed = urlparse(proxy if "://" in proxy else f"http://{proxy}")
+    host = parsed.hostname
+    if not host:
+        return {"configured": True, "reachable": False, "detail": f"代理地址无法解析：{proxy}"}
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        with socket.create_connection((host, port), timeout=_PROXY_PROBE_TIMEOUT):
+            pass
+        return {"configured": True, "reachable": True, "detail": f"{host}:{port} 可连接"}
+    except OSError as exc:
+        return {
+            "configured": True, "reachable": False,
+            "detail": (f"{host}:{port} 连不上（{exc.__class__.__name__}）"
+                       f"——代理没启动时所有搜索后端都会失败"),
+        }
+
+
+async def _config_payload() -> Dict[str, Any]:
     """GET / PUT 共用的响应体（PUT 返回保存后的真值，前端据此回填，避免假成功）。"""
     snap = web_search.runtime_snapshot()
     providers: List[Dict[str, Any]] = []
@@ -77,13 +109,17 @@ def _config_payload() -> Dict[str, Any]:
         # 「已配置」= 有 Key（不看 enabled）：停用是独立开关，前端要能分别显示
         item["configured"] = bool(raw)
         providers.append(item)
+    # 代理探测放到线程里：socket 是同步的，直接在这里调会卡住事件循环
+    proxy_status = await asyncio.to_thread(_proxy_status, snap["proxy"])
     return {
         "providers": providers,
         "ddgs": snap["ddgs"],
         "total_budget": snap["total_budget"],
         "default_total_budget": snap["default_total_budget"],
         "min_slice": snap["min_slice"],
+        "ddgs_reserve": snap["ddgs_reserve"],
         "proxy": snap["proxy"],
+        "proxy_status": proxy_status,
         "recent": snap["recent"],
         "chain": [p["key"] for p in providers if p["enabled"] and p["has_key"]]
                  + (["ddgs"] if snap["ddgs"]["enabled"] and snap["ddgs"]["available"] else []),
@@ -93,7 +129,7 @@ def _config_payload() -> Dict[str, Any]:
 @router.get("/config")
 async def get_config():
     """当前联网检索链路与配置（Key 只出脱敏串）"""
-    return _config_payload()
+    return await _config_payload()
 
 
 @router.put("/config")
@@ -161,7 +197,7 @@ async def update_config(body: WebSearchConfigUpdate):
         )
 
     logger.info(f"联网检索配置已更新: {sorted(list(updates) + [d + '(delete)' for d in deletes])}")
-    return _config_payload()
+    return await _config_payload()
 
 
 @router.post("/test")
@@ -170,6 +206,8 @@ async def test_search(body: WebSearchTestRequest):
     query = (body.query or "").strip()
     if not query:
         raise HTTPException(status_code=400, detail="测试关键词不能为空")
+    if len(query) > web_search.MAX_QUERY_CHARS:
+        query = query[:web_search.MAX_QUERY_CHARS]   # 与真实链路同一截断口径
 
     started = time.monotonic()
     provider = (body.provider or "").strip().lower()
