@@ -1,0 +1,1 @@
+import{g as e}from"./createLucideIcon-DOVHxHSZ.js";function t(e){return e===`cancel`||e===`close`}function n(t,n=3){let r=0;return{ok(){r=0},fail(){r++,r===n&&e.warning(t)}}}export{t as n,n as t};

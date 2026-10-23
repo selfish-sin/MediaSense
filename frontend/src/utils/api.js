@@ -155,6 +155,16 @@ export const modelsApi = {
   },
 }
 
+// ============ 联网检索配置（联网搜索管理页） ============
+// 配置落后端 app_settings，改完即生效（追问的「联网」与深度研究共用这条链）
+export const webSearchApi = {
+  getConfig: () => api.get('/web-search/config'),
+  saveConfig: (data) => api.put('/web-search/config', data),
+  // 自检会真的发一次检索请求（最坏等满总链路预算），超时给足
+  test: (query, provider) =>
+    api.post('/web-search/test', provider ? { query, provider } : { query }, { timeout: 120000 }),
+}
+
 // ============ 总结 API（模块化提示词系统） ============
 export const summaryApi = {
   // 模块化提示词：维度/配方/默认/预览

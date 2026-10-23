@@ -10,7 +10,7 @@ import BilibiliCard from './components/BilibiliCard.vue'
 import BackgroundPanel from './components/BackgroundPanel.vue'
 import {
   Home, FileText, Cpu, ChevronsLeft, ChevronsRight, LayoutTemplate,
-  Database, Sun, Moon, ArrowUp, ArrowDown, Palette,
+  Database, Globe, Sun, Moon, ArrowUp, ArrowDown, Palette,
 } from 'lucide-vue-next'
 
 const router = useRouter()
@@ -27,7 +27,8 @@ const theme = useThemeStore()
 // include 用 SFC 文件名推断出的组件名（<script setup> 编译期写入 __name）。
 // 新增视图要「切走不丢状态」时，记得把这个名字加进来。
 const CACHED_VIEWS = [
-  'HomeView', 'HistoryView', 'ModelsView', 'TemplatesView', 'StorageCleanupView', 'ResultView',
+  'HomeView', 'HistoryView', 'ModelsView', 'TemplatesView', 'StorageCleanupView',
+  'WebSearchView', 'ResultView',
 ]
 // max 是全局 LRU 上限（不是「结果页最多 N 个」）：
 // 5 个菜单页实例固定占位 + 最近若干个结果页。取 12 意味着可同时挂着约 7 个结果页；
@@ -144,6 +145,10 @@ useScrollMemory({ route, getScroller: scroller })
         <el-menu-item index="/models">
           <el-icon><Cpu /></el-icon>
           <template #title><span class="menu-label">模型管理</span></template>
+        </el-menu-item>
+        <el-menu-item index="/search">
+          <el-icon><Globe /></el-icon>
+          <template #title><span class="menu-label">联网检索</span></template>
         </el-menu-item>
         <el-menu-item index="/templates">
           <el-icon><LayoutTemplate /></el-icon>
