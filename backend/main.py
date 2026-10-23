@@ -235,10 +235,14 @@ from routers.download import router as download_router  # noqa: E402 — 路由�
 from routers.templates import router as templates_router  # noqa: E402 — 路由载入依赖前面的启动配置
 from routers.chat import router as chat_router  # noqa: E402 — 路由载入依赖前面的启动配置
 from routers.storage_cleanup import router as storage_cleanup_router  # noqa: E402 — 路由载入依赖前面的启动配置
+from routers.web_search_admin import router as web_search_admin_router  # noqa: E402 — 路由载入依赖前面的启动配置
 # ★ 2026-10-08 删除 routers/search.py 与 /api/search：前端零调用方，search_web()
 #   失败静默返回空列表（死按钮风险面）。联网检索的真链路是 services/web_search
 #   的 web_search_collect()，由追问（routers/chat.py）与深度研究直接消费，
 #   失败原因经 SSE 显式透出、不静默。
+# ★ 2026-10-23 新增 routers/web_search_admin.py（/api/web-search）：只做链路配置与
+#   自检，**不提供检索能力本身**（无死按钮复用问题）。配的 Key/超时/预算落
+#   app_settings，web_search 运行时读取，改完即生效。
 # ★ 格式转换已外包到独立工具，converter router 已删除（清理函数迁至 services.format_converter）
 
 app.include_router(jobs_router,   prefix="/api/jobs",      tags=["jobs"])
@@ -257,6 +261,7 @@ app.include_router(bilibili_router, prefix="/api/bilibili", tags=["bilibili"])
 app.include_router(download_router, prefix="/api/download", tags=["download"])
 app.include_router(templates_router, prefix="/api/templates", tags=["templates"])
 app.include_router(chat_router,    prefix="/api/jobs",     tags=["chat"])
+app.include_router(web_search_admin_router, prefix="/api/web-search", tags=["web-search"])
 
 
 app.include_router(

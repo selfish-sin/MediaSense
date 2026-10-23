@@ -18,14 +18,21 @@ YouTube Tool V2 - 网页搜索服务（联网检索的**唯一实现**，追问�
    注意：免 Key 本机实测 403，故必须配 Key 才参与。Key 申请：firecrawl.dev
 4. DuckDuckGo（ddgs 包，免 Key 殿后兜底）
 
-Key 解析两级兜底：环境变量 → config.py（gitignored，不入库）。
+Key 解析三级兜底：DB（管理页配置，`app_settings`）→ 环境变量 → config.py。
+页面写的配置优先，是为了「改完立刻生效、打包版也能改」（config.py 打包后不可写）。
+
 （智谱 Web Search 已于 2026-10-07 整体移除：账号套餐过期欠费，用户决定弃用。）
 
 设计约定：搜索只负责取回原始链接与摘要，**不调用任何 LLM 做总结**；
 总结交给用户自己选的回答模型（提示词里带上编号资料）。
 失败不静默：web_search_collect 返回的 SearchOutcome.error 承载可行动原因。
-**时间预算**：整条链共享 SEARCH_TOTAL_BUDGET（默认 25s），每级只拿剩余时间，
-耗尽即停并说明原因——不做"每级各自吃满超时"的串行白等。
+**时间预算**：整条链共享总预算（DB 可配，缺省 SEARCH_TOTAL_BUDGET=25s）。
+
+★ 2026-10-23「公平切片」：每级可用超时 = min(自身默认, 剩余预算 ÷ 剩余级数)。
+  修复前的实际故障（日志 2026-10-23 11:41）：Ollama 抖动卡满 20s，把 25s 预算吃掉
+  80%，Tavily 只剩 5s 也超时，Firecrawl 与免 Key 的 DDGS **一次都没发出去**就被判
+  「未尝试（预算已用尽）」——用户看到"联网失败"，其实整条链只试了一级半。
+  改成公平切片后，一级卡住最多吃掉自己那份，后面每级都至少有一次机会。
 """
 import asyncio
 import importlib.util
@@ -33,8 +40,10 @@ import logging
 import os
 import re
 import time
+from collections import deque
 from dataclasses import dataclass, field
-from typing import List, Dict, NamedTuple, Optional
+from datetime import datetime
+from typing import Any, Dict, List, NamedTuple, Optional
 
 import httpx
 
@@ -96,9 +105,31 @@ class SearchOutcome:
         return bool(self.sources)
 
 
-# ============ Key 解析（env → config 两级，单点） ============
+# ============ 配置解析（DB → env → config.py，单点） ============
 
-def _resolve_key(env_name: str, config_attr: str) -> str:
+def _db_settings() -> Dict[str, str]:
+    """读取管理页写入的配置（`app_settings` 的 `web_search.*`）。
+
+    独立成函数是为了「唯一读取点」：读取失败只告警并降级为空（后续层照常兜底），
+    但绝不静默——否则页面配了 Key 却不生效时无从排查。
+    """
+    try:
+        from db import search_repo
+        return search_repo.get_all()
+    except Exception as exc:
+        logger.warning(f"读取联网检索配置失败（按未配置降级）: {type(exc).__name__}: {exc}")
+        return {}
+
+
+def _setting(suffix: str) -> str:
+    return (_db_settings().get(suffix) or "").strip()
+
+
+def _resolve_key(env_name: str, config_attr: str, provider: str) -> str:
+    """Key 三级兜底：DB（管理页）→ 环境变量 → config.py"""
+    db_key = _setting(f"api_key.{provider}")
+    if db_key:
+        return db_key
     api_key = os.getenv(env_name, "")
     if api_key:
         return api_key
@@ -110,16 +141,92 @@ def _resolve_key(env_name: str, config_attr: str) -> str:
     return getattr(cfg, config_attr, "") or ""
 
 
+def key_source(provider: str) -> str:
+    """Key 的实际来源：db / env / config / ""（未配置）。管理页据此说明"改哪里生效"。"""
+    if _setting(f"api_key.{provider}"):
+        return "db"
+    env_name = _ENV_KEYS[provider]
+    if os.getenv(env_name, ""):
+        return "env"
+    try:
+        import config as cfg
+    except Exception:
+        return ""
+    return "config" if getattr(cfg, _CONFIG_ATTRS[provider], "") else ""
+
+
 def resolve_ollama_key() -> str:
-    return _resolve_key("OLLAMA_SEARCH_API_KEY", "OLLAMA_SEARCH_API_KEY")
+    return _resolve_key("OLLAMA_SEARCH_API_KEY", "OLLAMA_SEARCH_API_KEY", "ollama")
 
 
 def resolve_tavily_key() -> str:
-    return _resolve_key("TAVILY_API_KEY", "TAVILY_API_KEY")
+    return _resolve_key("TAVILY_API_KEY", "TAVILY_API_KEY", "tavily")
 
 
 def resolve_firecrawl_key() -> str:
-    return _resolve_key("FIRECRAWL_API_KEY", "FIRECRAWL_API_KEY")
+    return _resolve_key("FIRECRAWL_API_KEY", "FIRECRAWL_API_KEY", "firecrawl")
+
+
+_ENV_KEYS = {
+    "ollama": "OLLAMA_SEARCH_API_KEY",
+    "tavily": "TAVILY_API_KEY",
+    "firecrawl": "FIRECRAWL_API_KEY",
+}
+_CONFIG_ATTRS = {
+    "ollama": "OLLAMA_SEARCH_API_KEY",
+    "tavily": "TAVILY_API_KEY",
+    "firecrawl": "FIRECRAWL_API_KEY",
+}
+
+# 可配 Key 的后端（管理页与路由校验共用这一份，勿各写一份）
+ALL_PROVIDERS = tuple(_ENV_KEYS)
+
+
+def resolve_key(provider: str) -> str:
+    """统一取 Key 的入口（管理页脱敏展示、自检端点判「是否配置」都走它）"""
+    if provider not in _ENV_KEYS:
+        return ""
+    return _resolve_key(_ENV_KEYS[provider], _CONFIG_ATTRS[provider], provider)
+
+
+def provider_enabled(provider: str) -> bool:
+    """该后端是否启用（缺省启用：与改造前"配了 Key 就参与"一致）"""
+    value = _setting(f"enabled.{provider}")
+    if not value:
+        return True
+    return value not in ("0", "false", "False", "off")
+
+
+def provider_timeout(provider: str, default: float) -> float:
+    """该后端的实际超时（管理页可配，非法/越界值回落默认，不让坏配置把搜索打死）"""
+    raw = _setting(f"timeout.{provider}")
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(f"联网检索配置 timeout.{provider}={raw!r} 不是数字，回落默认 {default}s")
+        return default
+    if not 1.0 <= value <= 120.0:
+        logger.warning(f"联网检索配置 timeout.{provider}={value}s 超出 1~120，回落默认 {default}s")
+        return default
+    return value
+
+
+def effective_budget() -> float:
+    """整条链总预算（管理页可配；未配置/非法回落 SEARCH_TOTAL_BUDGET，<=0 表示关闭预算）"""
+    raw = _setting("total_budget")
+    if not raw:
+        return SEARCH_TOTAL_BUDGET
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(f"联网检索配置 total_budget={raw!r} 不是数字，回落 {SEARCH_TOTAL_BUDGET}s")
+        return SEARCH_TOTAL_BUDGET
+    if value != 0 and not 5.0 <= value <= 300.0:
+        logger.warning(f"联网检索配置 total_budget={value}s 超出 5~300，回落 {SEARCH_TOTAL_BUDGET}s")
+        return SEARCH_TOTAL_BUDGET
+    return value
 
 
 def ollama_configured() -> bool:
@@ -447,28 +554,88 @@ _HTTP_PROVIDERS = (
 )
 
 
+# ============ 最近检索记录（管理页回看「上次为什么失败」） ============
+
+_RECENT_LIMIT = 20
+_recent: "deque[Dict[str, Any]]" = deque(maxlen=_RECENT_LIMIT)
+
+
+def recent_searches() -> List[Dict[str, Any]]:
+    """最近若干次检索（新的在前）。
+
+    进程内环形缓冲、不落库：排查「刚才为什么没联上」是即时需求，重启即清空；
+    真正的长期审计在 backend/data/logs。
+    """
+    return list(reversed(_recent))
+
+
+def _record_recent(
+    query: str, outcome: SearchOutcome, elapsed: float,
+) -> None:
+    _recent.append({
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "query": (query or "")[:120],
+        "ok": outcome.ok,
+        "provider": outcome.provider,
+        "count": len(outcome.sources),
+        "elapsed": round(elapsed, 2),
+        "error": (outcome.error or "")[:500],
+    })
+
+
+# 各后端默认超时（管理页/自检取默认值时用，勿在别处再抄一份数字）
+DEFAULT_TIMEOUTS = {
+    "ollama": OLLAMA_TIMEOUT,
+    "tavily": TAVILY_TIMEOUT,
+    "firecrawl": FIRECRAWL_TIMEOUT,
+}
+
+
 async def web_search_collect(
     query: str,
     max_results: int = DEFAULT_RESULTS,
     snippet_limit: int = 500,
-    total_budget: float = SEARCH_TOTAL_BUDGET,
+    total_budget: Optional[float] = None,
 ) -> SearchOutcome:
     """联网检索（追问 / 深度研究共用）：Ollama → Tavily → Firecrawl → DDGS。
 
-    前三级未配 Key 自动跳过（跳过原因记入 error 汇总）；任何一级成功即返回。
-    **整条链共享 `total_budget` 秒**（<=0 关闭）：每级只拿到「剩余时间」作超时，
-    剩余不足 `SEARCH_MIN_SLICE` 即停止后续兜底并把原因写进 error——不做「每级各自
-    吃满超时」的串行白等（那是修复前最坏 ~90s 的来源）。每个 HTTP 后端额外用
-    `asyncio.wait_for` 把**整段墙钟**也卡在切片上（httpx 标量超时是各阶段各自的上限，
-    只传 timeout= 拦不住），与 DDGS 那条同一姿势。
+    前三级未配 Key / 被管理页停用则跳过（原因记入 error 汇总）；任何一级成功即返回。
+    **整条链共享 `total_budget` 秒**（None = 取管理页配置，<=0 关闭）。
+
+    ★ 公平切片（2026-10-23）：每级可用超时 = min(自身默认, 剩余预算 ÷ 剩余级数)。
+      修复前的实测故障：Ollama 卡满 20s 吃掉 25s 预算的 80%，Tavily 只剩 5s 也超时，
+      Firecrawl 与 DDGS 一次都没发出去就被判「未尝试（预算已用尽）」——用户看到
+      "联网失败"，实际整条链只试了一级半。切分后一级卡住不影响后面各级的机会。
+    每个 HTTP 后端额外用 `asyncio.wait_for` 把**整段墙钟**也卡在切片上（httpx 标量
+    timeout 是各阶段各自的上限，只传 timeout= 拦不住），与 DDGS 那条同一姿势。
     无论成功失败都返回 SearchOutcome；失败原因写在 `error`（绝不静默返回空）。
     """
     query = (query or "").strip()
     if not query:
         return SearchOutcome(error="搜索关键词为空")
 
-    deadline = time.monotonic() + total_budget if total_budget and total_budget > 0 else None
+    started = time.monotonic()
+    budget = effective_budget() if total_budget is None else float(total_budget)
+    deadline = started + budget if budget and budget > 0 else None
     errors: List[str] = []
+
+    # ---- 参与本轮的后端（启用 + 已配置）——公平切片的分母 ----
+    active: List[_HttpProvider] = []
+    for provider in _HTTP_PROVIDERS:
+        key = provider.name.lower()
+        if not provider_enabled(key):
+            errors.append(f"{provider.name}：已停用（联网检索管理页）")
+            continue
+        configured = globals()[provider.configured_name]
+        if not configured():
+            if provider.missing_note:
+                errors.append(provider.missing_note)
+            continue
+        active.append(provider)
+
+    ddgs_on = provider_enabled("ddgs")
+    ddgs_ok = ddgs_on and ddgs_available()
+    levels_total = len(active) + (1 if ddgs_ok else 0)
 
     def _budget_block(name: str) -> bool:
         """剩余预算不足以再启动一级 → 记原因并返回 True（调用方跳过该级）"""
@@ -478,30 +645,31 @@ async def web_search_collect(
         if remaining >= SEARCH_MIN_SLICE:
             return False
         errors.append(
-            f"{name}：未尝试（联网检索总预算 {_fmt_sec(total_budget)}s 已用尽，"
+            f"{name}：未尝试（联网检索总预算 {_fmt_sec(budget)}s 已用尽，"
             f"剩余 {max(remaining, 0):.1f}s）"
         )
         return True
 
-    def _budget_slice(default_timeout: float) -> "tuple[float, bool]":
-        """本级可用超时 = min(默认超时, 剩余预算)；第二个返回值表示是否被预算压过"""
+    def _budget_slice(default_timeout: float, remaining_levels: int) -> "tuple[float, bool]":
+        """本级可用超时 = min(自身默认, 剩余预算 ÷ 剩余级数, 剩余预算)。
+
+        第二个返回值表示是否被预算压过（用于失败文案「受联网检索总预算限制」）。
+        除数保证公平：一级吃不满全部剩余时间，后面各级都留着一份机会。
+        """
         if deadline is None:
             return default_timeout, False
         remaining = max(deadline - time.monotonic(), 0.0)
-        if remaining < default_timeout:
-            return remaining, True
-        return default_timeout, False
+        fair = remaining / max(remaining_levels, 1)
+        cap = min(default_timeout, max(fair, SEARCH_MIN_SLICE), remaining)
+        return cap, cap < default_timeout - 1e-9
 
     # ---- 1~3) Ollama → Tavily → Firecrawl ----
-    for provider in _HTTP_PROVIDERS:
-        configured = globals()[provider.configured_name]
-        if not configured():
-            if provider.missing_note:
-                errors.append(provider.missing_note)
-            continue
+    for index, provider in enumerate(active):
+        key = provider.name.lower()
+        default_timeout = provider_timeout(key, provider.timeout)
         if _budget_block(provider.name):
             continue
-        timeout, sliced = _budget_slice(provider.timeout)
+        timeout, sliced = _budget_slice(default_timeout, levels_total - index)
         search = globals()[provider.search_name]
         try:
             # ★ 外层再套一层 asyncio.wait_for（2026-10-13）：httpx 的标量 timeout 是
@@ -531,15 +699,17 @@ async def web_search_collect(
         else:
             if results:
                 logger.info(f"[web_search] {provider.name} 返回 {len(results)} 条来源")
-                return SearchOutcome(
-                    sources=results, text=fmt_sources(results), provider=provider.name.lower(),
+                outcome = SearchOutcome(
+                    sources=results, text=fmt_sources(results), provider=key,
                 )
+                _record_recent(query, outcome, time.monotonic() - started)
+                return outcome
             errors.append(provider.zero_label)
 
     # ---- 4) DDGS 兜底 ----
-    if ddgs_available():
+    if ddgs_ok:
         if not _budget_block("DuckDuckGo 兜底"):
-            timeout, sliced = _budget_slice(DDGS_TOTAL_TIMEOUT)
+            timeout, sliced = _budget_slice(DDGS_TOTAL_TIMEOUT, 1)
             try:
                 # ddgs_search 内部自带 DDGS_TOTAL_TIMEOUT；这里再套一层是为了让**总预算**说了算
                 results = await asyncio.wait_for(
@@ -558,14 +728,22 @@ async def web_search_collect(
             else:
                 if results:
                     logger.info(f"[web_search] DDGS 兜底返回 {len(results)} 条来源")
-                    return SearchOutcome(sources=results, text=fmt_sources(results), provider="ddgs")
+                    outcome = SearchOutcome(
+                        sources=results, text=fmt_sources(results), provider="ddgs",
+                    )
+                    _record_recent(query, outcome, time.monotonic() - started)
+                    return outcome
                 errors.append("DuckDuckGo 返回 0 条结果")
+    elif not ddgs_on:
+        errors.append("DuckDuckGo 兜底：已停用（联网检索管理页）")
     else:
         errors.append("DuckDuckGo 兜底不可用（未安装 ddgs 包）")
 
     error = "；".join(errors)
     logger.warning(f"[web_search] 联网检索失败: query={query!r}, 原因={error}")
-    return SearchOutcome(error=error)
+    outcome = SearchOutcome(error=error)
+    _record_recent(query, outcome, time.monotonic() - started)
+    return outcome
 
 
 # ★ 2026-10-08 删除 search_web() 与 format_search_context()：
@@ -575,11 +753,45 @@ async def web_search_collect(
 
 
 def describe_search_backends() -> Dict[str, Optional[str]]:
-    """当前可用的搜索后端（供健康检查/排障读取；按链路优先级排列）"""
+    """当前可用的搜索后端（供健康检查/排障读取；按链路优先级排列）。
+
+    「可用」= 管理页已启用 + 配了 Key（ddgs 为已启用 + 包已安装）。
+    """
     return {
-        "ollama": "configured" if ollama_configured() else None,
-        "tavily": "configured" if tavily_configured() else None,
-        "firecrawl": "configured" if firecrawl_configured() else None,
-        "ddgs": "available" if ddgs_available() else None,
+        "ollama": "configured" if provider_enabled("ollama") and ollama_configured() else None,
+        "tavily": "configured" if provider_enabled("tavily") and tavily_configured() else None,
+        "firecrawl": "configured" if provider_enabled("firecrawl") and firecrawl_configured() else None,
+        "ddgs": "available" if provider_enabled("ddgs") and ddgs_available() else None,
         "proxy": resolve_search_proxy() or None,
+    }
+
+
+def runtime_snapshot() -> Dict[str, Any]:
+    """管理页配置快照（GET /api/web-search/config 的唯一数据源）。
+
+    只出脱敏信息：**Key 明文绝不出这个函数**，`key_masked` 由路由层拼。
+    """
+    providers = []
+    for provider in _HTTP_PROVIDERS:
+        key = provider.name.lower()
+        providers.append({
+            "key": key,
+            "name": provider.name,
+            "enabled": provider_enabled(key),
+            "configured": bool(globals()[provider.configured_name]()),
+            "key_source": key_source(key),
+            "timeout": provider_timeout(key, provider.timeout),
+            "default_timeout": provider.timeout,
+        })
+    return {
+        "providers": providers,
+        "ddgs": {
+            "enabled": provider_enabled("ddgs"),
+            "available": ddgs_available(),
+        },
+        "total_budget": effective_budget(),
+        "default_total_budget": SEARCH_TOTAL_BUDGET,
+        "min_slice": SEARCH_MIN_SLICE,
+        "proxy": resolve_search_proxy() or "",
+        "recent": recent_searches(),
     }

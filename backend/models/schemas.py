@@ -165,6 +165,33 @@ class AsrSettingsUpdate(BaseModel):
     whisper_device: Optional[str] = Field(None, description="转录设备: auto/cuda/cpu")
 
 
+# ============ 联网检索配置（联网搜索管理页） ============
+class WebSearchProviderPatch(BaseModel):
+    """单个搜索后端的局部更新（只提交要改的字段）"""
+    enabled: Optional[bool] = Field(None, description="是否参与检索（停用后链路跳过该级）")
+    api_key: Optional[str] = Field(
+        None, description="API Key（留空**或含 ****** = 不修改，防脱敏串回写覆盖真密钥）")
+    clear_key: bool = Field(False, description="true = 删除已存 Key，回落到环境变量 / config.py")
+    timeout: Optional[float] = Field(
+        None, description="该后端单次超时秒（3~120；留空不改）")
+
+
+class WebSearchConfigUpdate(BaseModel):
+    """联网检索配置更新（只提交要改的字段）"""
+    providers: Dict[str, WebSearchProviderPatch] = Field(
+        default_factory=dict, description="按后端名局部更新：ollama / tavily / firecrawl")
+    total_budget: Optional[float] = Field(
+        None, description="整条链总预算秒（0 = 关闭预算；否则 5~300）")
+    ddgs_enabled: Optional[bool] = Field(None, description="免 Key 的 DuckDuckGo 兜底是否参与")
+
+
+class WebSearchTestRequest(BaseModel):
+    """联网检索自检请求"""
+    query: str = Field(..., description="测试关键词")
+    provider: Optional[str] = Field(
+        None, description="只测某一个后端；留空 = 跑完整链路（ollama/tavily/firecrawl/ddgs）")
+
+
 # ============ 总结相关模型 ============
 class SummaryTypeResponse(BaseModel):
     """总结类型响应"""

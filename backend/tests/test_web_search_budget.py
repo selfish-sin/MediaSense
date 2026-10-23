@@ -77,26 +77,66 @@ class TestSearchTotalBudget:
         """被预算压过超时的失败，要能看出「是预算掐的」而不是后端本身就慢"""
         monkeypatch.setattr(web_search, "ollama_configured", lambda: True)
         monkeypatch.setattr(web_search, "tavily_configured", lambda: True)
+        calls = []
 
         async def _timeout_like_real(query, **kw):
             await asyncio.sleep(kw.get("timeout", 0))    # 真实后端会在自己的超时上断掉
             raise web_search.SearchError("请求超时（模拟）")
 
-        async def _never(query, **kw):
-            raise AssertionError("预算已被吃满，Tavily 不该被调用")
+        async def _tavily_fails(query, **kw):
+            calls.append(kw.get("timeout"))
+            raise web_search.SearchError("Tavily 也超时（模拟）")
 
         monkeypatch.setattr(web_search, "ollama_search", _timeout_like_real)
-        monkeypatch.setattr(web_search, "tavily_search", _never)
+        monkeypatch.setattr(web_search, "tavily_search", _tavily_fails)
 
         outcome = await web_search.web_search_collect("q", total_budget=0.15)
 
         assert outcome.ok is False
         assert "Ollama 联网搜索失败" in outcome.error
         assert "受联网检索总预算限制" in outcome.error
+        # ★ 公平切片后 Tavily 仍会被真实尝试（修复前它会被判「预算已吃满」而跳过）
+        assert calls, "Tavily 必须被尝试：一级失败不代表整条链没时间了"
 
     @pytest.mark.asyncio
-    async def test_exhausted_budget_skips_remaining_levels(self, monkeypatch, tiny_slice):
-        """★ 回归锚点：预算耗尽后后续级别不再启动，error 说明「哪级没试、为什么」"""
+    async def test_slow_first_level_does_not_starve_later_levels(self, monkeypatch, tiny_slice):
+        """★ 2026-10-23 回归锚点（真实故障复现）：Ollama 卡满自己的切片后，
+        Tavily 仍必须被真正调用并成功。
+
+        修复前实测（日志 2026-10-23 11:41）：Ollama 吃满 20s / 25s 预算，Tavily 只剩
+        5s 也超时，Firecrawl 与 DDGS 直接「未尝试」——用户看到"联网失败"，其实整条链
+        只试了一级半，配了 Key 的两个后端一次都没发出去。
+        """
+        monkeypatch.setattr(web_search, "ollama_configured", lambda: True)
+        monkeypatch.setattr(web_search, "tavily_configured", lambda: True)
+        monkeypatch.setattr(web_search, "ddgs_available", lambda: False)
+        seen = {}
+
+        async def _hang(query, **kw):
+            await asyncio.sleep(kw.get("timeout", 0) + 1)   # 第一级卡死（超出自己的切片）
+            raise web_search.SearchError("不该走到这里")
+
+        async def _tavily_ok(query, **kw):
+            seen["timeout"] = kw.get("timeout")
+            return _rows("Tavily 结果")
+
+        monkeypatch.setattr(web_search, "ollama_search", _hang)
+        monkeypatch.setattr(web_search, "tavily_search", _tavily_ok)
+
+        started = time.monotonic()
+        outcome = await web_search.web_search_collect("q", total_budget=1.0)
+        elapsed = time.monotonic() - started
+
+        assert outcome.ok is True and outcome.provider == "tavily"
+        assert outcome.sources[0]["title"] == "Tavily 结果"
+        # 两级均分 1s：第一级最多吃 0.5s，第二级还有约 0.5s 可跑
+        assert seen["timeout"] >= 0.4
+        assert elapsed < 1.2, f"整链超出总预算：{elapsed:.2f}s"
+
+    @pytest.mark.asyncio
+    async def test_every_level_gets_tried_when_budget_is_tight(self, monkeypatch, tiny_slice):
+        """★ 反防：预算很紧时也不该「一级失败即全链放弃」——
+        三级都失败时，error 要同时出现三级的失败原因（而不是「未尝试」）。"""
         monkeypatch.setattr(web_search, "ollama_configured", lambda: True)
         monkeypatch.setattr(web_search, "tavily_configured", lambda: True)
         monkeypatch.setattr(web_search, "ddgs_available", lambda: True)
@@ -105,20 +145,38 @@ class TestSearchTotalBudget:
             await asyncio.sleep(kw.get("timeout", 0))
             raise web_search.SearchError("请求超时（模拟）")
 
-        async def _never(*a, **kw):
-            raise AssertionError("预算耗尽后不该再启动这一级")
-
         monkeypatch.setattr(web_search, "ollama_search", _timeout_like_real)
-        monkeypatch.setattr(web_search, "tavily_search", _never)
-        monkeypatch.setattr(web_search, "ddgs_search", _never)
+        monkeypatch.setattr(web_search, "tavily_search", _timeout_like_real)
+        monkeypatch.setattr(web_search, "ddgs_search", _timeout_like_real)
 
         started = time.monotonic()
-        outcome = await web_search.web_search_collect("q", total_budget=0.2)
+        outcome = await web_search.web_search_collect("q", total_budget=0.3)
         elapsed = time.monotonic() - started
 
         assert outcome.ok is False
         assert elapsed < web_search.OLLAMA_TIMEOUT        # 不等于第一级的默认 20s
-        assert "Tavily：未尝试（联网检索总预算" in outcome.error
+        assert "Ollama 联网搜索失败" in outcome.error
+        assert "Tavily 搜索失败" in outcome.error
+        assert "DuckDuckGo 兜底" in outcome.error
+
+    @pytest.mark.asyncio
+    async def test_budget_too_small_skips_remaining_levels(self, monkeypatch, tiny_slice):
+        """预算真的不够时仍然要停：剩余 < 最小切片 → 记「哪级没试、为什么」"""
+        monkeypatch.setattr(web_search, "ollama_configured", lambda: True)
+        monkeypatch.setattr(web_search, "tavily_configured", lambda: True)
+        monkeypatch.setattr(web_search, "ddgs_available", lambda: True)
+
+        async def _timeout_like_real(query, **kw):
+            await asyncio.sleep(kw.get("timeout", 0))
+            raise web_search.SearchError("请求超时（模拟）")
+
+        monkeypatch.setattr(web_search, "ollama_search", _timeout_like_real)
+        monkeypatch.setattr(web_search, "tavily_search", _timeout_like_real)
+        monkeypatch.setattr(web_search, "ddgs_search", _timeout_like_real)
+
+        outcome = await web_search.web_search_collect("q", total_budget=0.05)
+
+        assert outcome.ok is False
         assert "DuckDuckGo 兜底：未尝试（联网检索总预算" in outcome.error
 
     @pytest.mark.asyncio
