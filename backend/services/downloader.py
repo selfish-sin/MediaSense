@@ -427,6 +427,15 @@ _AI_SUBTITLE_MIN_COVERAGE = float(os.environ.get('BILI_SUBTITLE_MIN_COVERAGE', '
 #   只有 477s/3101s）→ 换链接拿到的还是同一份内容，重试 9 次白等数分钟仍失败。
 _SUBTITLE_DEGRADED_MAX_COUNT = int(os.environ.get('BILI_SUBTITLE_DEGRADED_MAX_COUNT', '5'))
 
+# "零星几条"这种降级形态连续出现几次就放弃该轨（2026-10-23 真实日志）：
+# 9 次重试全部只拿到 1 条，形态不变说明换链接也拿不到更多，继续敲只是白等
+# （本次实测 5min40s，其中 4 次 412 冷却各 20s）。3 次足够确认，且不会误杀偶发一次。
+_SUBTITLE_DEGRADED_MAX_STREAK = int(os.environ.get('BILI_SUBTITLE_DEGRADED_MAX_STREAK', '3'))
+
+# 单轨重试总时间预算（秒）：次数上限只管"敲几次"，管不住"等多久"——
+# 递增退避叠加 412 冷却（20s/120s）能把 9 次拖到 5~6 分钟，单任务长期占并发槽。
+_BILI_SUBTITLE_RETRY_BUDGET = float(os.environ.get('BILI_SUBTITLE_RETRY_BUDGET', '90'))
+
 
 def _subtitle_retry_delay(attempt: int) -> float:
     """第 attempt 次尝试之后到下一次的等待秒数（attempt 从 1 起；首次不等待）。
@@ -940,7 +949,9 @@ async def _acquire_bilibili_subtitle(subtitles, aid, cid, bvid, video_duration,
       同一视频换链接仍是同一份内容，重试纯属白等，直接跳下一条候选轨。
 
     每次重试都重新请求接口换新链接（新 auth_key），优先用尚未试过的链接；
-    一条轨重试耗尽后换下一条候选轨。宁缺勿错：全部拿不到完整内容就返回 success=False
+    单轨受三重约束后放弃：次数上限 / 连续降级达 `_SUBTITLE_DEGRADED_MAX_STREAK` /
+    累计耗时达 `_BILI_SUBTITLE_RETRY_BUDGET`（412 冷却不计入次数，只计入时间）。
+    一条轨放弃后换下一条候选轨。宁缺勿错：全部拿不到完整内容就返回 success=False
     让调用方走转录，而不是把残缺/错位字幕当成品。
     """
     from socket_handlers import emit_log
@@ -959,8 +970,16 @@ async def _acquire_bilibili_subtitle(subtitles, aid, cid, bvid, video_duration,
         if not urls:
             await _log(f'  ⚠ 字幕轨 {lan} 无下载地址，换下一条候选轨')
             continue
+        degraded_streak = 0   # 本轨连续"零星几条"的次数：拿到别的形态即清零
+        track_started = time.monotonic()
         for attempt in range(1, _BILI_SUBTITLE_MAX_ATTEMPTS + 1):
             if attempt > 1:
+                # 时间预算是次数上限之外的第二道闸：412 冷却（20s/120s）不计入重试深度
+                spent = time.monotonic() - track_started
+                if spent >= _BILI_SUBTITLE_RETRY_BUDGET:
+                    await _log(f'  ⏱ 字幕 {lan} 已尝试 {attempt - 1} 次、耗时 {spent:.0f}s，'
+                               f'达到预算 {_BILI_SUBTITLE_RETRY_BUDGET:.0f}s，放弃该轨换下一条候选')
+                    break
                 # 刷新/换源是同步 httpx 调用 → 放线程池，避免阻塞事件循环
                 fresh = await asyncio.to_thread(_refresh_subtitle_urls, aid, cid, bvid, lan)
                 urls = _dedupe_urls(urls + fresh)
@@ -981,15 +1000,21 @@ async def _acquire_bilibili_subtitle(subtitles, aid, cid, bvid, video_duration,
             if not ok:
                 # ★ 内容类失败分两种（2026-09-21 实战教训）：
                 #   ①零星几条（≤ _SUBTITLE_DEGRADED_MAX_COUNT）= 风控降级，稍后能拿到完整内容
-                #     → 换新链接重试有意义；
+                #     → 换新链接重试有意义；但连续几次形态不变就说明这条轨拿不到更多
+                #     （2026-10-23 实测：9 次全是 1 条，白等 5min40s）；
                 #   ②条目不少但覆盖不足 / 内容为空 = B站该视频字幕本身生成不全（实测
                 #     BV17V4y1S7i1 的 ai-zh 只有 477s/3101s）→ 换链接拿到的还是同一份内容，
                 #     重试 9 次只是白等 2~5 分钟仍失败，直接放弃该轨换下一条候选。
                 count_now, _cov = _subtitle_body_stats(body)
                 if 0 < count_now <= _SUBTITLE_DEGRADED_MAX_COUNT:
-                    await _log(f'  ⚠ 字幕 {lan} 第{attempt}次仅 {count_now} 条（疑似风控降级），'
-                               f'换新链接重试')
-                    continue
+                    degraded_streak += 1
+                    if degraded_streak < _SUBTITLE_DEGRADED_MAX_STREAK:
+                        await _log(f'  ⚠ 字幕 {lan} 第{attempt}次仅 {count_now} 条（疑似风控降级），'
+                                   f'换新链接重试')
+                        continue
+                    await _log(f'  ⚠ 字幕 {lan} 连续 {degraded_streak} 次仅 {count_now} 条'
+                               f'（风控降级形态未变），放弃该轨换下一条候选')
+                    break
                 await _log(f'  ⚠ 字幕 {lan} 内容校验未过（{reason}），放弃该轨换下一条候选')
                 break
             incomplete, why = _is_subtitle_body_incomplete(body, video_duration, is_ai)
@@ -997,6 +1022,7 @@ async def _acquire_bilibili_subtitle(subtitles, aid, cid, bvid, video_duration,
                 if attempt > 1:
                     await _log(f'  ✅ 字幕 {lan} 第{attempt}次尝试拿到完整内容')
                 return _build_subtitle_result(body, output_dir)
+            degraded_streak = 0
             count, coverage = _subtitle_body_stats(body)
             if best is None or coverage > best[0]:
                 best = (coverage, count, body, lan)

@@ -80,10 +80,17 @@ extract_bilibili_subtitles
     调用方走转录，**宁缺勿错**。
   - **递增退避（2026-09-21 对齐批量实战）**：`_subtitle_retry_delay(attempt)` 纯函数——首次不等待，
     随后 `5s + 3s×(n-2)` 线性递增、单次封顶 30s、叠加 ±25% 抖动；默认
-    `_BILI_SUBTITLE_MAX_ATTEMPTS=9`（总窗口约 2 分钟）。**勿回退成固定短间隔**：风控是递增惩罚，
+    `_BILI_SUBTITLE_MAX_ATTEMPTS=9`。**勿回退成固定短间隔**：风控是递增惩罚，
     固定间隔只会让惩罚越来越重（业界批量实测：递增退避后 128/128 全成功）。
     参数字段：`BILI_SUBTITLE_MAX_ATTEMPTS` / `BILI_SUBTITLE_RETRY_BASE` / `_RETRY_STEP` /
     `_RETRY_MAX` / `_RETRY_JITTER`；`_subtitle_retry_wait()` 单点可 patch。
+  - **降级形态与时间双闸（2026-10-23，勿只留次数上限）**：
+    - `_SUBTITLE_DEGRADED_MAX_STREAK`（默认 3）：连续 N 次 body 只有零星几条
+      （≤ `_SUBTITLE_DEGRADED_MAX_COUNT`）即判该轨拿不到更多，换候选轨。真机日志
+      `9d6c7f9e` 9 次全是"仅 1 条"，跑满 9 次白等 5min40s。
+    - `_BILI_SUBTITLE_RETRY_BUDGET`（默认 90s）：单轨从首次尝试起 `time.monotonic()` 累计，
+      达预算在下一轮开始前放弃。**412 冷却（20s/120s）不计入次数、只计入时间**——
+      次数上限管不住冷却带来的分钟级等待，也管不住并发槽被单任务长期占用。
   - **412 风控冷却（2026-09-21）**：412 不再"立刻换接口再敲一次"，而是记账并进入**进程级共享
     冷却窗**——`note_bili_risk_control()`（在 `_fetch_subtitles_via_player_v2._try` 内，
     HTTP 412 与 body `code=-412` 两种形态都记账）→ 连续 412 达 `BILI_RISK_STREAK_THRESHOLD`
@@ -351,7 +358,9 @@ Whisper **base 是链路里最弱一环**（`asr_whisper_model` 未设置时即�
 | `BILI_RISK_COOLDOWN` | 20s | 单次 412 后的冷却窗 |
 | `BILI_RISK_LONG_COOLDOWN` | 120s | 连续 412 达阈值后的长冷却窗 |
 | `BILI_RISK_STREAK_THRESHOLD` | 5 | 连续 412 几次后升级为长冷却 |
-| `BILI_SUBTITLE_MAX_ATTEMPTS` | 9 | 单轨字幕重试上限（总窗口约 2 分钟） |
+| `BILI_SUBTITLE_MAX_ATTEMPTS` | 9 | 单轨字幕重试次数上限（受下方预算与连续降级提前收敛） |
+| `BILI_SUBTITLE_RETRY_BUDGET` | 90s | 单轨重试累计耗时上限（时间闸；412 冷却等待计入） |
+| `BILI_SUBTITLE_DEGRADED_MAX_STREAK` | 3 | 连续几次"仅零星几条"即弃轨换候选 |
 | `BILI_SUBTITLE_RETRY_BASE` | 5s | 递增退避首步（attempt=2 的基准） |
 | `BILI_SUBTITLE_RETRY_STEP` | 3s | 每多一次尝试的递增步长 |
 | `BILI_SUBTITLE_RETRY_MAX` | 30s | 单次退避封顶 |

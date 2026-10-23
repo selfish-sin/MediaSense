@@ -916,6 +916,65 @@ class TestAcquireBilibiliSubtitle:
         assert (tmp_path / 'bilibili_subtitle.srt').exists()
 
     @pytest.mark.asyncio
+    async def test_gives_up_after_consecutive_degraded_bodies(self, tmp_path, monkeypatch):
+        """连续 3 次"仅 1 条"= 降级形态稳定 → 不再跑满 9 次（真机日志 5min40s 的教训）"""
+        monkeypatch.setattr('services.downloader._BILI_SUBTITLE_MAX_ATTEMPTS', 9)
+        monkeypatch.setattr('services.downloader._SUBTITLE_DEGRADED_MAX_STREAK', 3)
+        monkeypatch.setattr('services.downloader._BILI_SUBTITLE_RETRY_BUDGET', 3600.0)
+        calls = {'fetch': 0, 'refresh': 0}
+        degraded = [{'from': 0, 'to': 5, 'content': 'x'}]
+
+        async def fake_fetch(url, bvid=''):
+            calls['fetch'] += 1
+            return degraded
+
+        def fake_refresh(aid, cid, bvid, lan):
+            calls['refresh'] += 1
+            return ['https://cdn/new.json']
+
+        monkeypatch.setattr('services.downloader._fetch_subtitle_body', fake_fetch)
+        monkeypatch.setattr('services.downloader._subtitle_retry_wait',
+                            lambda _s: asyncio.sleep(0))
+        monkeypatch.setattr('services.downloader._refresh_subtitle_urls', fake_refresh)
+
+        result = await _acquire_bilibili_subtitle(
+            [{'lan': 'ai-zh', 'subtitle_url': 'https://cdn/old.json'}],
+            1, 2, 'BV1abc123456', 600.0, tmp_path)
+
+        assert result['success'] is False
+        assert result['reason'] == 'subtitle_incomplete'
+        assert calls == {'fetch': 3, 'refresh': 2}  # 第 3 次后放弃，不是 9 次
+
+    @pytest.mark.asyncio
+    async def test_retry_budget_stops_attempts(self, tmp_path, monkeypatch):
+        """单轨累计耗时达预算即放弃——次数上限管不住 412 冷却带来的分钟级等待"""
+        monkeypatch.setattr('services.downloader._BILI_SUBTITLE_MAX_ATTEMPTS', 9)
+        monkeypatch.setattr('services.downloader._SUBTITLE_DEGRADED_MAX_STREAK', 99)
+        monkeypatch.setattr('services.downloader._BILI_SUBTITLE_RETRY_BUDGET', 0.0)
+        calls = {'fetch': 0, 'refresh': 0}
+
+        async def fake_fetch(url, bvid=''):
+            calls['fetch'] += 1
+            return [{'from': 0, 'to': 5, 'content': 'x'}]
+
+        def fake_refresh(aid, cid, bvid, lan):
+            calls['refresh'] += 1
+            return ['https://cdn/new.json']
+
+        monkeypatch.setattr('services.downloader._fetch_subtitle_body', fake_fetch)
+        monkeypatch.setattr('services.downloader._subtitle_retry_wait',
+                            lambda _s: asyncio.sleep(0))
+        monkeypatch.setattr('services.downloader._refresh_subtitle_urls', fake_refresh)
+
+        result = await _acquire_bilibili_subtitle(
+            [{'lan': 'ai-zh', 'subtitle_url': 'https://cdn/old.json'}],
+            1, 2, 'BV1abc123456', 600.0, tmp_path)
+
+        assert result['success'] is False
+        assert result['reason'] == 'subtitle_incomplete'
+        assert calls == {'fetch': 1, 'refresh': 0}  # 第 2 轮开始前就超预算
+
+    @pytest.mark.asyncio
     async def test_incomplete_source_body_is_not_retried(self, tmp_path, monkeypatch):
         """条目不少但覆盖不足 = B站该视频字幕本身生成不全 → **一次都不重试**。
 
