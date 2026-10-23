@@ -23,6 +23,8 @@ def _clean_config(monkeypatch):
     for attr in ("OLLAMA_SEARCH_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_API_KEY"):
         monkeypatch.setattr(f"config.{attr}", "", raising=False)
     monkeypatch.setattr(web_search, "ddgs_available", lambda: False)
+    # 最近检索是模块级环形缓冲（进程内共享），不清理会让上个用例的记录漏进本用例
+    web_search._recent.clear()
 
 
 @pytest.fixture
