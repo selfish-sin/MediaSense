@@ -289,6 +289,22 @@ def test_stray_bold_marker_at_heading_tail(job):
     assert "<h2>立论评估</h2>" in page
 
 
+def test_code_symbol_used_inside_a_formula_becomes_math(job):
+    """同一批符号混写：`$A$` 走公式、`BA` 走代码 ⇒ 导出件里灰底等宽夹在数学中间像乱码"""
+    body = md_render.render_html(
+        job, "借 `$A \\neq A$` 与 `$A=A+BA$`；原文没有定义 `$A$`、`BA` 与“差异”"
+    ).split("<body>")[1]
+    assert "<code>BA</code>" not in body
+    assert body.count("<math") >= 3
+
+
+def test_code_identifier_absent_from_formulas_stays_code(job):
+    """判据只看公式字母序列：`API` 没在任何公式里出现，必须保持代码"""
+    body = md_render.render_html(job, "公式 `$A=BA$` 之外，`API` 与 `$PATH` 仍是代码").split("<body>")[1]
+    assert "<code>API</code>" in body
+    assert "<code>$PATH</code>" in body
+
+
 def test_inline_code_that_is_not_a_formula_stays_code(job):
     """金额/变量/命令不当公式：保持行内代码原样"""
     body = md_render.render_html(job, "价格 `$5`、`$10`，命令 `$HOME`，代码 `print(1)`").split("<body>")[1]

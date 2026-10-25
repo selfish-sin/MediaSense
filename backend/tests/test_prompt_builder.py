@@ -888,6 +888,7 @@ class TestOutputDiscipline:
         assert "`$$…$$` 独占一段成块" in prompt
         # 2026-10-25：模型把公式包进反引号写成 `$A \neq A$`，页面按代码原样显示
         assert "不要用反引号或代码块把它包起来" in prompt
+        assert "同一批符号写法要统一" in prompt
         assert "箭头、冒号、斜杠、括号或表格" in prompt
         # 反斜杠是给模型的写法样例，不能变成 Python 转义后的制表符
         assert "\\text{}" in prompt

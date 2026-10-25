@@ -151,6 +151,20 @@ describe('markdown utils', () => {
     expect(renderMarkdown('## 立论评估**')).toContain('<h2>立论评估</h2>')
   })
 
+  // ★ 同一批符号混着写：`$A$` 走公式、`BA` 走行内代码，页面上灰底等宽夹在数学里像乱码
+  it('unwraps a code symbol that appears inside a formula', () => {
+    const src = '借 `$A \\neq A$` 与 `$A=A+BA$` 概括；原文没有定义 `$A$`、`BA` 与“差异”。'
+    const html = renderMarkdown(src)
+    expect(html).toContain('katex')
+    expect(html).not.toContain('<code>BA</code>')
+  })
+
+  it('keeps code identifiers that no formula mentions', () => {
+    const html = renderMarkdown('公式 `$A=BA$` 之外，`API` 与 `$PATH` 仍是代码')
+    expect(html).toContain('<code>API</code>')
+    expect(html).toContain('<code>$PATH</code>')
+  })
+
   it('keeps inline code when the dollar is not a paired formula', () => {
     const html = renderMarkdown('价格 `$5` 与 `$10`，命令 `$HOME`')
     expect(html).not.toContain('katex')

@@ -247,13 +247,57 @@ function fixCjkEmphasis(text) {
 const stripZwsp = (html) => (html.includes(ZWSP) ? html.split(ZWSP).join('') : html)
 
 /**
+ * 同一批符号里模型会混着写：`$A$`、`BA`（不带美元）。后者按行内代码渲染成灰底等宽，
+ * 夹在一串数学符号中间就像「乱码BA」。这里只在**该串确实出现在某个公式里**时才把
+ * 反引号换成公式定界符——`BA` 见于 `$A=A+BA$` ⇒ 转 `$BA$`；正文里的 `API`/`$PATH`
+ * 不满足该条件，继续当代码。判据是全文公式的字母序列，不猜语义。
+ */
+function unifyCodeSymbol(text) {
+  if (!text.includes('`') || !text.includes('$')) return text
+  const maths = []
+  let fence = false
+  for (const line of text.split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence
+      continue
+    }
+    if (fence) continue
+    const bare = line.replace(/`[^`\n]*`/g, ' ')
+    for (const m of bare.matchAll(/\$([^$\n]{1,200})\$/g)) maths.push(m[1])
+  }
+  if (!maths.length) return text
+  const blob = maths.join('\u0000')
+
+  const out = []
+  fence = false
+  for (const line of text.split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fence = !fence
+      out.push(line)
+      continue
+    }
+    if (fence || !line.includes('`')) {
+      out.push(line)
+      continue
+    }
+    out.push(
+      line.replace(/`([A-Za-z][A-Za-z0-9]{0,5})`/g, (whole, name) => {
+        const token = new RegExp(`(?:^|[^A-Za-z0-9])${name}(?:[^A-Za-z0-9]|$)`)
+        return token.test(blob) ? `$${name}$` : whole
+      }),
+    )
+  }
+  return out.join('\n')
+}
+
+/**
  * 渲染 Markdown
  * @param {string} text
  * @param {{ math?: boolean }} [options] math=false 时按纯文本保留 $…$（流式期间用）
  */
 export function renderMarkdown(text, { math = true } = {}) {
   if (!text) return ''
-  const src = fixCjkEmphasis(normalizeMathDelimiters(text))
+  const src = fixCjkEmphasis(unifyCodeSymbol(normalizeMathDelimiters(text)))
   if (!math) return stripZwsp(md.render(src))
   return stripZwsp(mdMath.render(src))
 }
@@ -270,7 +314,7 @@ export function renderPlainText(text) {
  */
 export function renderInline(text, { math = true } = {}) {
   if (!text) return ''
-  const src = fixCjkEmphasis(normalizeMathDelimiters(text))
+  const src = fixCjkEmphasis(unifyCodeSymbol(normalizeMathDelimiters(text)))
   if (!math) return stripZwsp(md.renderInline(src))
   return stripZwsp(mdMath.renderInline(src))
 }

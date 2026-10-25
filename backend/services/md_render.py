@@ -168,6 +168,57 @@ def _fix_cjk_emphasis(text: str) -> str:
     return "\n".join(out)
 
 
+_MATH_SYMBOL_CODE_RE = re.compile(r"`([A-Za-z][A-Za-z0-9]{0,5})`")
+
+
+def _unify_code_symbol(text: str) -> str:
+    """同一批符号里模型会混着写 `$A$` 与 `BA`（不带美元）：后者按行内代码渲染成等宽块，
+    夹在数学中间就是「乱码」。只把**确实出现在某个公式里**的代码符号改成公式定界符——
+    判据是全文公式的字母序列，不猜语义（`API`/`$PATH` 不会命中）。前端同名函数同规则。
+    """
+    if "`" not in text or "$" not in text:
+        return text
+
+    maths: List[str] = []
+    in_fence = False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        # 行内代码里整段是公式的（`$A=A+BA$`）也是公式来源——它们稍后由 _unwrap_math_code 解包
+        for code in re.finditer(r"`([^`\n]*)`", line):
+            inner = _unwrap_math_code(code.group(1))
+            if inner:
+                maths.append(inner.strip("$"))
+        bare = re.sub(r"`[^`\n]*`", " ", line)
+        maths.extend(m.group(1) for m in re.finditer(r"\$([^$\n]{1,200})\$", bare))
+    if not maths:
+        return text
+    blob = "\u0000".join(maths)
+
+    out: List[str] = []
+    in_fence = False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            out.append(line)
+            continue
+        if in_fence or "`" not in line:
+            out.append(line)
+            continue
+
+        def _repl(match: "re.Match[str]", _blob: str = blob) -> str:
+            name = match.group(1)
+            if re.search(rf"(?:^|[^A-Za-z0-9]){re.escape(name)}(?:[^A-Za-z0-9]|$)", _blob):
+                return f"${name}$"
+            return match.group(0)
+
+        out.append(_MATH_SYMBOL_CODE_RE.sub(_repl, line))
+    return "\n".join(out)
+
+
 def _runs(children: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
     """inline token 的子 token → 扁平 run 列表 [{text, bold, italic, code, href}]。
 
@@ -578,7 +629,8 @@ def parse_blocks(text: str) -> List[Dict[str, Any]]:
     入口先保护 `\\$`（见 `_ESCAPED_DOLLAR`）——markdown-it 会把反斜杠转义吃掉，
     到渲染层就分不清转义美元与公式定界符了。
     """
-    tokens = _parser().parse(_fix_cjk_emphasis(_protect_latex_delimiters(text or "")))
+    prepared = _protect_latex_delimiters(text or "")
+    tokens = _parser().parse(_unify_code_symbol(_fix_cjk_emphasis(prepared)))
     blocks, _ = _parse(tokens, 0, ())
     return blocks
 
