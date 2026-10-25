@@ -133,6 +133,24 @@ describe('markdown utils', () => {
     expect(html).not.toContain('<code>')
   })
 
+  // ★ CommonMark 的中文坑：闭合 `**` 前是标点、后是汉字时不成立，页面露出字面 `**`
+  it('renders bold whose closing delimiter follows a Chinese punctuation', () => {
+    const html = renderMarkdown('**一句话结论：**这份内容')
+    expect(html).toContain('<strong>一句话结论：</strong>')
+    expect(html).not.toContain('**')
+    expect(html).not.toContain('\u200B')
+  })
+
+  it('keeps normal bold untouched', () => {
+    const html = renderMarkdown('**要点**：说明\n\n**原文复述**')
+    expect(html.match(/<strong>/g)).toHaveLength(2)
+    expect(html).not.toContain('\u200B')
+  })
+
+  it('drops stray ** at the end of a heading', () => {
+    expect(renderMarkdown('## 立论评估**')).toContain('<h2>立论评估</h2>')
+  })
+
   it('keeps inline code when the dollar is not a paired formula', () => {
     const html = renderMarkdown('价格 `$5` 与 `$10`，命令 `$HOME`')
     expect(html).not.toContain('katex')

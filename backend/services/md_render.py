@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -73,6 +74,100 @@ def _unwrap_math_code(text: str) -> Optional[str]:
     return f"${m.group(1)}$"
 
 
+_ZWSP = "\u200b"
+
+
+def _is_punct(ch: str) -> bool:
+    """CommonMark 的标点判定：Unicode P（标点）与 S（符号）"""
+    return bool(ch) and unicodedata.category(ch)[0] in ("P", "S")
+
+
+def _patch_emphasis_line(line: str) -> str:
+    """单行内给「CommonMark 判为不成立」的 `**` 旁插零宽空格（见 _fix_cjk_emphasis）"""
+    code_ranges: List[Tuple[int, int]] = []
+    i = 0
+    while i < len(line):
+        if line[i] != "`":
+            i += 1
+            continue
+        close = line.find("`", i + 1)
+        if close == -1:
+            break
+        code_ranges.append((i, close))
+        i = close + 1
+
+    def _in_code(pos: int) -> bool:
+        return any(a < pos < b for a, b in code_ranges)
+
+    positions: List[int] = []
+    i = 0
+    while i + 1 < len(line):
+        if line[i] == "*" and line[i + 1] == "*" and not _in_code(i):
+            positions.append(i)
+            i += 2
+        else:
+            i += 1
+    if len(positions) < 2:
+        return line
+
+    insert_at = set()
+    for idx, p in enumerate(positions):
+        prev = line[p - 1] if p > 0 else ""
+        nxt = line[p + 2] if p + 2 < len(line) else ""
+        if idx % 2 == 1:
+            # 闭合 **：right-flanking = 前非空白 且 (前非标点 或 后为空白/标点)
+            ok = bool(prev) and not prev.isspace() and (
+                not _is_punct(prev) or (bool(nxt) and (nxt.isspace() or _is_punct(nxt)))
+            )
+            if not ok and _is_punct(prev):
+                insert_at.add(p)
+        else:
+            # 开 **：left-flanking = 后非空白 且 (后非标点 或 前为空白/标点)
+            ok = bool(nxt) and not nxt.isspace() and (
+                not _is_punct(nxt) or (bool(prev) and (prev.isspace() or _is_punct(prev)))
+            )
+            if not ok and _is_punct(nxt):
+                insert_at.add(p + 2)
+    if not insert_at:
+        return line
+
+    out: List[str] = []
+    for i, ch in enumerate(line):
+        if i in insert_at:
+            out.append(_ZWSP)
+        out.append(ch)
+    if len(line) in insert_at:
+        out.append(_ZWSP)
+    return "".join(out)
+
+
+def _fix_cjk_emphasis(text: str) -> str:
+    """中文强调兜底：`**一句话结论：**正文` 的闭合 `**` 前是标点、后是汉字，
+    CommonMark 判为不成立 ⇒ 整对定界符退化成字面 `**`（导出件里就是「错码」）。
+
+    做法与前端 utils/markdown.js 一致：在无法成立的定界符旁插零宽空格让规则成立，
+    `_runs` 生成 run 时再把零宽空格删掉，成品件不含不可见字符。
+    另外清掉标题行尾部手滑多写的 `**`（`## 立论评估**`）。
+    """
+    if not text or "**" not in text:
+        return text
+    out: List[str] = []
+    in_fence = False
+    for line in text.split("\n"):
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            out.append(line)
+            continue
+        if in_fence or "**" not in line:
+            out.append(line)
+            continue
+        work = line
+        if re.match(r"^#{1,6}\s", work):
+            work = re.sub(r"^(#{1,6}\s+[^*]+?)\*\*\r?$", r"\1", work)
+        out.append(_patch_emphasis_line(work))
+    return "\n".join(out)
+
+
 def _runs(children: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
     """inline token 的子 token → 扁平 run 列表 [{text, bold, italic, code, href}]。
 
@@ -85,6 +180,8 @@ def _runs(children: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
     href = ""
 
     def _new(text: str = "", code: bool = False) -> Dict[str, Any]:
+        if text and _ZWSP in text:
+            text = text.replace(_ZWSP, "")  # 强调修补用的零宽空格不进成品
         run: Dict[str, Any] = {
             "text": text,
             "bold": bold_depth > 0,
@@ -481,7 +578,7 @@ def parse_blocks(text: str) -> List[Dict[str, Any]]:
     入口先保护 `\\$`（见 `_ESCAPED_DOLLAR`）——markdown-it 会把反斜杠转义吃掉，
     到渲染层就分不清转义美元与公式定界符了。
     """
-    tokens = _parser().parse(_protect_latex_delimiters(text or ""))
+    tokens = _parser().parse(_fix_cjk_emphasis(_protect_latex_delimiters(text or "")))
     blocks, _ = _parse(tokens, 0, ())
     return blocks
 

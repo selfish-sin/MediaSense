@@ -157,6 +157,95 @@ function normalizeMathDelimiters(text) {
   return out.join('')
 }
 
+const ZWSP = '\u200B'
+const PUNCT_RE = /[\p{P}\p{S}]/u
+const isPunct = (ch) => PUNCT_RE.test(ch)
+const isSpace = (ch) => /\s/.test(ch)
+
+/**
+ * 单行内：给 CommonMark 判为「无法成立」的 `**` 定界符前插入零宽空格。
+ * 规则与 markdown-it 的 isPunctChar / isWhiteSpace 保持一致（Unicode P/S 算标点）。
+ */
+function patchEmphasisLine(line) {
+  const codeRanges = []
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] !== '`') continue
+    const close = line.indexOf('`', i + 1)
+    if (close === -1) break
+    codeRanges.push([i, close])
+    i = close
+  }
+  const inCode = (p) => codeRanges.some(([a, b]) => p > a && p < b)
+
+  const positions = []
+  for (let i = 0; i + 1 < line.length; i += 1) {
+    if (line[i] !== '*' || line[i + 1] !== '*') continue
+    if (inCode(i)) continue
+    positions.push(i)
+    i += 1
+  }
+  if (positions.length < 2) return line
+
+  // 插入点：定界符起点（前置）或终点（后置）
+  const insertAt = new Set()
+  positions.forEach((p, idx) => {
+    const prev = p > 0 ? line[p - 1] : ''
+    const next = p + 2 < line.length ? line[p + 2] : ''
+    if (idx % 2 === 1) {
+      // 闭合 `**`：right-flanking = 前非空白 且 (前非标点 或 后为空白/标点)
+      const ok = prev && !isSpace(prev) && (!isPunct(prev) || (next && (isSpace(next) || isPunct(next))))
+      if (!ok && prev && isPunct(prev)) insertAt.add(p)
+    } else {
+      // 开 `**`：left-flanking = 后非空白 且 (后非标点 或 前为空白/标点)
+      const ok = next && !isSpace(next) && (!isPunct(next) || (prev && (isSpace(prev) || isPunct(prev))))
+      if (!ok && next && isPunct(next)) insertAt.add(p + 2)
+    }
+  })
+  if (!insertAt.size) return line
+
+  let res = ''
+  for (let i = 0; i < line.length; i += 1) {
+    if (insertAt.has(i)) res += ZWSP
+    res += line[i]
+  }
+  if (insertAt.has(line.length)) res += ZWSP
+  return res
+}
+
+/**
+ * 中文强调兜底：CommonMark 的 `**` 要求闭合处「前非标点，或后为空白/标点」。
+ * 模型爱把冒号/括号包进粗体写成 `**一句话结论：**正文`、`**type（类型）**是可…`，
+ * 闭合 `**` 前是标点、后是汉字 ⇒ 整对定界符退化成字面 `**`，页面上就是「错码」。
+ *
+ * 处理：在判为不能成立的定界符旁塞一个零宽空格让规则成立，渲染完再把零宽空格删掉
+ * （renderMarkdown 里做），成品文本和复制内容都不含不可见字符。
+ * 另外清掉标题行尾部手滑多写的 `**`（`## 立论评估**`）。
+ */
+function fixCjkEmphasis(text) {
+  if (!text || !text.includes('**')) return text
+  const out = []
+  let inFence = false
+  for (const line of text.split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence
+      out.push(line)
+      continue
+    }
+    if (inFence || !line.includes('**')) {
+      out.push(line)
+      continue
+    }
+    let work = line
+    // 标题尾部多写的 `**`（模型想把标题加粗）：`## 立论评估**` → `## 立论评估`
+    if (/^#{1,6}\s/.test(work)) work = work.replace(/^(#{1,6}\s+[^*]+?)\*\*\r?$/, '$1')
+    out.push(patchEmphasisLine(work))
+  }
+  return out.join('\n')
+}
+
+/** 渲染后清掉补丁用的零宽空格 */
+const stripZwsp = (html) => (html.includes(ZWSP) ? html.split(ZWSP).join('') : html)
+
 /**
  * 渲染 Markdown
  * @param {string} text
@@ -164,8 +253,9 @@ function normalizeMathDelimiters(text) {
  */
 export function renderMarkdown(text, { math = true } = {}) {
   if (!text) return ''
-  if (!math) return md.render(text)
-  return mdMath.render(normalizeMathDelimiters(text))
+  const src = fixCjkEmphasis(normalizeMathDelimiters(text))
+  if (!math) return stripZwsp(md.render(src))
+  return stripZwsp(mdMath.render(src))
 }
 
 // 渲染纯文本（转义HTML）
@@ -180,8 +270,9 @@ export function renderPlainText(text) {
  */
 export function renderInline(text, { math = true } = {}) {
   if (!text) return ''
-  if (!math) return md.renderInline(text)
-  return mdMath.renderInline(normalizeMathDelimiters(text))
+  const src = fixCjkEmphasis(normalizeMathDelimiters(text))
+  if (!math) return stripZwsp(md.renderInline(src))
+  return stripZwsp(mdMath.renderInline(src))
 }
 
 export default md

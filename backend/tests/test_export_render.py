@@ -275,6 +275,20 @@ def test_inline_code_wrapping_whole_formula_is_unwrapped(job):
     assert "\\neq" not in body
 
 
+def test_bold_with_cjk_punct_before_closing_delimiter(job):
+    """★ CommonMark 中文坑：`**一句话结论：**正文` 闭合 `**` 前是标点、后是汉字 ⇒ 不成立"""
+    body = md_render.render_html(job, "**一句话结论：**这份内容").split("<body>")[1]
+    assert "<strong>一句话结论：</strong>" in body
+    assert "**" not in body
+    assert "\u200b" not in body
+
+
+def test_stray_bold_marker_at_heading_tail(job):
+    """模型手滑：`## 立论评估**` 的尾随 `**` 不该出现在标题里"""
+    page = md_render.render_html(job, "## 立论评估**")
+    assert "<h2>立论评估</h2>" in page
+
+
 def test_inline_code_that_is_not_a_formula_stays_code(job):
     """金额/变量/命令不当公式：保持行内代码原样"""
     body = md_render.render_html(job, "价格 `$5`、`$10`，命令 `$HOME`，代码 `print(1)`").split("<body>")[1]
