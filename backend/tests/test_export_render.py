@@ -267,6 +267,23 @@ def test_html_does_not_convert_math_in_code(job):
     assert "$x^2$" in page
 
 
+def test_inline_code_wrapping_whole_formula_is_unwrapped(job):
+    """★ 模型常把公式写成 `$A \\neq A$`（反引号）：整段是公式就解包，否则界面/导出露出 LaTeX"""
+    body = md_render.render_html(job, "并借 `$A \\neq A$` 与 `$A=A+BA$` 概括").split("<body>")[1]
+    assert body.count("<math") == 2
+    assert "<code>" not in body
+    assert "\\neq" not in body
+
+
+def test_inline_code_that_is_not_a_formula_stays_code(job):
+    """金额/变量/命令不当公式：保持行内代码原样"""
+    body = md_render.render_html(job, "价格 `$5`、`$10`，命令 `$HOME`，代码 `print(1)`").split("<body>")[1]
+    assert "<math" not in body
+    assert "<code>$5</code>" in body
+    assert "<code>$HOME</code>" in body
+    assert "<code>print(1)</code>" in body
+
+
 def test_escaped_dollar_stays_text(job):
     """★ markdown-it 会吃掉 `\\$` 的反斜杠：入口必须用哨兵保护，否则 `$5` 会被当定界符"""
     body = md_render.render_html(job, "美元 \\$5 与 $x$ 的价格").split("<body>")[1]

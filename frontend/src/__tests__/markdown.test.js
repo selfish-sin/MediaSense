@@ -124,6 +124,22 @@ describe('markdown utils', () => {
     expect(html).toContain('$x^2$')
   })
 
+  // ★ 模型常把公式塞进反引号（`$A \neq A$`），按代码渲染会让用户看到未渲染的
+  //   反斜杠命令。整段就是公式的行内代码必须解包交给 KaTeX。
+  it('unwraps inline code that is entirely a formula', () => {
+    const html = renderMarkdown('并借 `$A \\neq A$` 与 `$A=A+BA$` 概括')
+    expect(html).toContain('katex')
+    expect(html).toContain('≠')
+    expect(html).not.toContain('<code>')
+  })
+
+  it('keeps inline code when the dollar is not a paired formula', () => {
+    const html = renderMarkdown('价格 `$5` 与 `$10`，命令 `$HOME`')
+    expect(html).not.toContain('katex')
+    expect(html).toContain('<code>$5</code>')
+    expect(html).toContain('<code>$HOME</code>')
+  })
+
   it('renderPlainText returns empty for falsy input', () => {
     expect(renderPlainText('')).toBe('')
     expect(renderPlainText(null)).toBe('')

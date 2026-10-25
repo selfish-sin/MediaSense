@@ -72,12 +72,31 @@ if (katexPlugin) {
 }
 
 /**
- * LaTeX 原生定界符兜底：模型偶尔写 `\(…\)` / `\[…\]` 而不是提示词要求的 `$…$`。
- * 解析前逐字符扫描换成 $ 定界符——必须跳过代码（围栏内整行、行内代码段），
- * 否则 shell 里的 `\(` 之类会被误改。`\[…\]` 允许跨行（`\(…\)` 不允许）。
+ * 行内代码里整段就是一个公式的情况：`$A \neq A$`。
+ *
+ * 模型经常把公式塞进反引号（提示词要的是裸 `$…$`），而按「代码里的 $ 不是公式」
+ * 的通用规则，页面会原样显示 `$A \neq A$`——用户看到的就是一串「乱码」。
+ * 这里只解包**整段**都是公式的行内代码；`$HOME`、`$5 到 $10`、`\$x\$` 都不匹配。
+ * @returns {string|null} 解包后的公式文本；不是整段公式则 null（保留代码原样）
+ */
+function unwrapMathCode(body) {
+  const m = /^\$(?!\$)([^$\n]+)\$$/.exec(body)
+  if (!m) return null
+  const latex = m[1]
+  // 纯数字/金额（`$5$`）不当公式，避免把美元金额渲染成数学式
+  if (/^[\d.,\s]+$/.test(latex)) return null
+  return `$${latex}$`
+}
+
+/**
+ * 解析前的公式预处理，两件事：
+ * 1. 原生定界符兜底：模型偶尔写 `\(…\)` / `\[…\]` 而不是提示词要求的 `$…$`，
+ *    逐字符扫描换成 $ 定界符——必须跳过代码（围栏内整行、行内代码段），
+ *    否则 shell 里的 `\(` 之类会被误改。`\[…\]` 允许跨行（`\(…\)` 不允许）。
+ * 2. 解包被反引号包住的整段公式（见 unwrapMathCode）。
  */
 function normalizeMathDelimiters(text) {
-  if (!text.includes('\\(') && !text.includes('\\[')) return text
+  if (!text.includes('`') && !text.includes('\\(') && !text.includes('\\[')) return text
   const out = []
   let i = 0
   let inFence = false
@@ -106,7 +125,8 @@ function normalizeMathDelimiters(text) {
     if (text[i] === '`') {
       const close = text.indexOf('`', i + 1)
       const stop = close === -1 ? text.length : close + 1
-      out.push(text.slice(i, stop))
+      const code = close === -1 ? null : unwrapMathCode(text.slice(i + 1, close))
+      out.push(code === null ? text.slice(i, stop) : code)
       i = stop
       lineStart = false
       continue

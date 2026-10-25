@@ -154,7 +154,7 @@
 - **流式期间必须 `math: false`**：token 追加中途 `$` 未闭合，逐帧 KaTeX 全量重排既卡又闪错。开关经 `useRafMarkdown(source, { shouldUseMath })` / `useMarkdownListCache(items, getText, { shouldUseMath(item) })` 传入，**两者都 watch 该开关**——流式结束只翻标志、文本没变时也要重渲染一次。
 - **CJS 插件必须解包默认导出**：`@vscode/markdown-it-katex` 打包后可能是 `{default: fn}`，直接 `md.use(x)` 会抛 `e.apply is not a function`，而它发生在懒加载 chunk 顶层 ⇒ 视图整体加载失败，页面只剩骨架、console 一条 TypeError。用 `resolveMarkdownPlugin()`。
 - KaTeX CSS 只在 `main.js` 引入（字体经 vite 打进产物，离线可用）；`utils/markdown.js` 保持零样式副作用，便于单测。
-- 代码块/行内代码里的 `$` 不当公式（`_text_html` 对 `code` run 跳过转换）。
+- 代码块/行内代码里的 `$` 不当公式（`_text_html` 对 `code` run 跳过转换）。**唯一例外（2026-10-25）**：行内代码**整段**就是一个公式时解包（`` `$A \neq A$` `` → `$A \neq A$`）。模型经常把公式塞进反引号（提示词要的是裸 `$…$`），不解包界面就原样显示反斜杠命令，用户看到的是「乱码」。判定收得很紧：只认 `^\$\$?…\$\$?$` 整段匹配，`` `$5` ``/`` `$HOME` ``/`` `\$x\$` `` 一律保持代码。前端在 `normalizeMathDelimiters()`、后端在 `md_render._unwrap_math_code()`，两处规则必须同步改。
 - **`applyFenceRule(mdMath)` 必须在 `mdMath.use(katexPlugin, …)` 之前**：`enableFencedBlocks` 是插件包一层 `renderer.rules.fence` 实现的，顺序反了插件包装会被覆盖，```` ```math ```` 又变回普通代码块。
 - 原生定界符 `\(…\)` / `\[…\]` 由 `normalizeMathDelimiters()` 在解析前换成 `$`（跳过围栏与行内代码；**跨行的 `\[…\]` 不支持**）。这是兜底，提示词仍要求 `$…$`。
 - 结果区搜索（`ResultView` 的 TreeWalker）必须跳过 `.katex` 子树：`.katex-html` 是逐字符 span（插 `<mark>` 拆坏排版），`.katex-mathml` 是视觉隐藏文本（假命中）。

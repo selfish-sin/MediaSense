@@ -58,6 +58,21 @@ def _parser() -> MarkdownIt:
 # Block 形如 {"kind": "heading", "level": 2, "runs": [...]}，
 # blockquote / list 各自带嵌套的 blocks（list item 内可含多个块）。
 
+# ★ 行内代码整段就是一个公式：`$A \neq A$`。模型常把公式塞进反引号（提示词要的是裸 `$…$`），
+#   而「代码里的 $ 不是公式」是通用规则，不解包则界面与导出都原样露出反斜杠命令。
+#   只认整段：`$HOME`、`$5 到 $10`、`\$x\$` 都不匹配。前端 utils/markdown.js 同规则。
+_MATH_CODE_RE = re.compile(r"^\$(?!\$)([^$\n]+)\$$")
+_MATH_CODE_MONEY_RE = re.compile(r"^[\d.,\s]+$")
+
+
+def _unwrap_math_code(text: str) -> Optional[str]:
+    """整段是 `$…$` 的行内代码 → 裸公式；否则 None（保持代码原样）"""
+    m = _MATH_CODE_RE.match(text)
+    if not m or _MATH_CODE_MONEY_RE.fullmatch(m.group(1)):
+        return None
+    return f"${m.group(1)}$"
+
+
 def _runs(children: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
     """inline token 的子 token → 扁平 run 列表 [{text, bold, italic, code, href}]。
 
@@ -85,7 +100,8 @@ def _runs(children: Optional[Sequence[Any]]) -> List[Dict[str, Any]]:
         if ttype == "text":
             _new(child.content)
         elif ttype == "code_inline":
-            _new(child.content, code=True)
+            math_code = _unwrap_math_code(child.content or "")
+            _new(math_code if math_code is not None else child.content, code=math_code is None)
         elif ttype in ("softbreak", "hardbreak"):
             _new("\n")
         elif ttype == "strong_open":
