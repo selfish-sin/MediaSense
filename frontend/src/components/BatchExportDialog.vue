@@ -169,9 +169,13 @@ onUnmounted(() => {
           :value="option.key"
           class="export-content-item"
         >
-          <span class="export-content-label">{{ option.label }}</span>
-          <span v-if="preview" class="export-content-count">
-            {{ contentCount(preview, option.key) }}
+          <!-- 数字徽标必须在 label 里：放到 label 外面会变成 checkbox label 的第二个
+               块级子项，独自占一整行（每项三行、行高乱跳，实测见 2026-10-29 对齐修复）。 -->
+          <span class="export-content-label">
+            {{ option.label }}
+            <span v-if="preview" class="export-content-count">
+              {{ contentCount(preview, option.key) }}
+            </span>
           </span>
           <span class="export-content-desc">{{ option.desc }}</span>
         </el-checkbox>
@@ -185,7 +189,7 @@ onUnmounted(() => {
           {{ option.label }}
         </el-radio-button>
       </el-radio-group>
-      <div v-if="!resultSelected" class="export-section__hint">
+      <div v-if="!resultSelected" class="export-hint-block">
         未勾选「AI 总结」时格式不生效
       </div>
     </div>
@@ -251,6 +255,12 @@ onUnmounted(() => {
   font-weight: 400;
   color: var(--app-text-secondary);
 }
+/* 独占一行的小字提示（标题行里的 hint 是 flex 子项，不能用同一个类加外边距） */
+.export-hint-block {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--app-text-secondary);
+}
 .export-content-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -262,9 +272,15 @@ onUnmounted(() => {
   padding: 4px 0;
   align-items: flex-start;
 }
+/* 勾选框对齐第一行文字中线（行高 17.55、勾选框 14px → 差 1.8px），
+   不做这一步时勾选框会贴着行顶，与右侧标题看上去差半个字 */
+.export-content-item :deep(.el-checkbox__input) {
+  margin-top: 2px;
+}
 .export-content-item :deep(.el-checkbox__label) {
   display: flex;
   flex-direction: column;
+  gap: 1px;
   line-height: 1.35;
 }
 .export-content-label {
@@ -275,13 +291,16 @@ onUnmounted(() => {
 }
 .export-content-count {
   display: inline-block;
-  min-width: 18px;
+  flex-shrink: 0;
+  min-width: 16px;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--app-subtle-bg);
   font-size: 11px;
+  line-height: 16px;
   color: var(--app-text-secondary);
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .export-content-desc {
   font-size: 11px;
