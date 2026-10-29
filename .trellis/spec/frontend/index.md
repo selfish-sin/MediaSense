@@ -14,6 +14,7 @@
 
 - 视图文件超过 ~800 行考虑拆分：逻辑块抽 composable（`src/composables/`）、UI 块抽子组件
 - **新增子组件优先"纯展示 + 事件上抛"**（受控组件）：数据由父组件/状态源提供，操作以 `emit` 上抛，父组件保留实际逻辑。范例：`BatchResultPanel`、`HomeFileUploadList`（上传文件列表：每行 文件名/大小/状态/进度条/移除/重试，只用既有 `--app-*` token，不新造色系与卡片样式）
+- **卡片标题行按所在页面选形态（2026-10-29 对齐）**：工作台卡片用 `el-card` 的 `#header` + 全局 `.card-head-row`/`.card-head-actions`（`BackendLogPanel`、`JobProgressPanel`）；**详情页/独立卡用卡片体内的标题行**——`TranscriptProvenance.prov-head`、`AiCallChain.call-chain-head`（图标主色 + 12px 次级色文字 + 右侧 `margin-left:auto` 的动作区），`JobLogPanel` 照此写。别在详情页套 `#header`：会多一条整宽分隔线、标题还会变成工作台那种渐变粗体，和同页其它卡一眼两套。同理**不要在 `app-card` 上再写 `border: … !important`**（会覆盖皮肤的 `--app-glass-border`）。
 - **批量面板的"当前任务"跟踪要防并行抖动**：`BatchResultPanel` 原按"批量严格串行"设计（任何时刻至多一个子任务在跑）。批量文件走全局处理槽位时可能有 2 个子任务同时在跑，两个子任务的事件交错会让详情块来回跳 → 规则：**当前跟踪的任务未终态时不抢切**（终态后由 `pickActiveJobId` 顺延）
 - socket 监听解绑函数收进数组，`onUnmounted`/`onDeactivated` 统一清理，禁止跨组件残留监听
 - 定时器（轮询）同样必须在 `onDeactivated`/`onUnmounted` 回收；HomeView 被 `keep-alive` 缓存，恢复逻辑放 `onActivated`
