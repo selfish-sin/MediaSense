@@ -106,9 +106,10 @@ class TestExportFilename:
         resp = client.post('/api/export/txt', json={'job_id': 'e923c16b', 'format': 'txt'})
 
         assert resp.status_code == 200
-        assert '刘景源讲《温病学》第34集，春温-热灼真阴.txt' in unquote(resp.headers['content-disposition'])
+        # 2026-10-29：单篇导出补总结类型，同名视频的不同总结不再分不出
+        assert '刘景源讲《温病学》第34集，春温-热灼真阴_综合总结.txt' in unquote(resp.headers['content-disposition'])
         # 磁盘名保持唯一（附 job_id 短码），可读名只体现在响应头
-        assert (tmp_path / '刘景源讲《温病学》第34集，春温-热灼真阴_e923c16b.txt').exists()
+        assert (tmp_path / '刘景源讲《温病学》第34集，春温-热灼真阴_综合总结_e923c16b.txt').exists()
 
     def test_txt_export_without_title_uses_video_id(self, client, monkeypatch, tmp_path):
         monkeypatch.setattr('routers.export.EXPORT_DIR', tmp_path)

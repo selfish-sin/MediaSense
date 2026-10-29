@@ -31,6 +31,15 @@ def _resolve_data_file(path: str) -> Path:
     return file_path
 
 
+def resolve_data_file(path: str) -> Path:
+    """公开版本：导出打包等跨模块场景复用同一套 `DATA_DIR` 边界校验。
+
+    `job.files` 里的路径来自 DB（可能被改过/来自早期版本），打包进 ZIP 前必须过这里，
+    否则一条被篡改的路径就能把任意文件塞进导出包。
+    """
+    return _resolve_data_file(path)
+
+
 @router.get("/file")
 async def download_file(path: str, job_id: Optional[str] = None, label: Optional[str] = None):
     """下载指定文件（安全：resolve防路径遍历）

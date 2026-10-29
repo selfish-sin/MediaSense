@@ -230,8 +230,23 @@ class ExportRequest(BaseModel):
 
 
 class BatchExportRequest(BaseModel):
-    """批量导出请求：打包多个任务的结果文本为 ZIP"""
-    job_ids: List[str] = Field(..., description="任务ID列表，无结果的任务将被跳过")
+    """批量导出请求（2026-10-29 升级：内容可选 + 文件夹结构 ZIP）。
+
+    contents 取值：result / transcript / clean / raw / subtitle / audio / video / meta。
+    只传 job_ids 时保持旧语义（仅结果、md），但 ZIP 结构改为「每任务一个文件夹」。
+    """
+    job_ids: List[str] = Field(..., description="任务ID列表，缺内容的任务会跳过并在清单注明")
+    contents: List[str] = Field(default_factory=lambda: ['result'],
+                                description="导出内容：result/transcript/clean/raw/subtitle/audio/video/meta")
+    format: str = Field('md', description="结果格式：md/docx/pdf/html/txt（仅 result 生效）")
+    confirm_large: bool = Field(False, description="媒体总量超限时，用户二次确认后置 true")
+
+
+class BatchExportPreviewRequest(BaseModel):
+    """批量导出预估：体积、各类内容可用数量、跳过项、文件夹名样例。"""
+    job_ids: List[str]
+    contents: List[str] = Field(default_factory=lambda: ['result'])
+    format: str = Field('md')
 
 
 class ExportResponse(BaseModel):

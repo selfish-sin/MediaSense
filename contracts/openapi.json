@@ -218,6 +218,80 @@
         }
       }
     },
+    "/api/jobs/{job_id}/logs": {
+      "get": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Get Job Logs",
+        "description": "任务运行日志（历史详情页回看）。\n\n★ 数据由 `socket_handlers.emit_log()` 单点落库；老任务（功能上线前）返回空数组，\n  前端据此不渲染空卡片。`before_id` 分页返回页内正序，`has_more` 决定是否还有更早的。",
+        "operationId": "get_job_logs_api_jobs__job_id__logs_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "description": "返回最近多少条",
+              "default": 200,
+              "title": "Limit"
+            },
+            "description": "返回最近多少条"
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "只取 id 小于它的行（加载更早）",
+              "title": "Before Id"
+            },
+            "description": "只取 id 小于它的行（加载更早）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}": {
       "get": {
         "tags": [
@@ -1051,6 +1125,26 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/batch-files": {
+      "post": {
+        "tags": [
+          "jobs-batch"
+        ],
+        "summary": "Batch Submit Files",
+        "description": "批量提交**已上传的本地文件**（多选上传后一次排进队列）。\n\nbody: {\"file_paths\": [\"/abs/staged/path\", ...], \"options\": {...}, \"model\": ..., ...}\n      file_paths 是 ``POST /api/jobs/upload`` 返回的 ``file_path``（服务端暂存文件）。\n\n与 ``POST /api/jobs/batch``（批量 URL）的三点区别：\n  - 输入是**暂存文件**不是 URL：路径必须过 ``_resolve_staged_upload``\n    （服务端创建的暂存文件、扩展名白名单、位于 uploads/ 直属）；\n  - 走**全局处理槽位**（``MAX_CONCURRENT_JOBS``，默认 2），其余任务停在 pending 排队。\n    URL 批量之所以严格串行，是 2026-09-08 为躲 B 站风控降级定的（见本文件顶部注释），\n    本地文件不碰平台，用不着串行；这也正是\"排一个队列\"该有的样子；\n  - 固定不做转录预览确认（与 URL 批量一致）：等人工确认会把整批堵在第一个任务上。\n\n★ 失败必须回滚：已建的 job 全删（连文件），暂存文件搬回暂存目录，\n  绝不留下\"建了一半、文件也丢了\"的野状态。",
+        "operationId": "batch_submit_files_api_jobs_batch_files_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -2078,6 +2172,82 @@
         }
       }
     },
+    "/api/summary/output-discipline": {
+      "get": {
+        "tags": [
+          "summary"
+        ],
+        "summary": "Api Get Output Discipline",
+        "description": "默认文本 + 当前覆盖状态（模板中心「公共输出纪律」标签页用）",
+        "operationId": "api_get_output_discipline_api_summary_output_discipline_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "summary"
+        ],
+        "summary": "Api Put Output Discipline",
+        "description": "保存公共输出纪律覆盖（空文本拒绝：恢复默认请用 DELETE）",
+        "operationId": "api_put_output_discipline_api_summary_output_discipline_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutputDisciplineBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "summary"
+        ],
+        "summary": "Api Delete Output Discipline",
+        "description": "删除公共输出纪律覆盖，恢复代码默认（破坏性：仅本机可发起）",
+        "operationId": "api_delete_output_discipline_api_summary_output_discipline_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/summary/deep-config": {
       "get": {
         "tags": [
@@ -2492,13 +2662,53 @@
         }
       }
     },
+    "/api/export/batch/preview": {
+      "post": {
+        "tags": [
+          "export"
+        ],
+        "summary": "Preview Batch",
+        "description": "批量导出预估：体积、各内容可用数量、跳过项、文件夹名样例。\n\n前端用它显示「已选 N 项 · 预计 X MB」和「含字幕 N / 缺结果 M」，\n命名样例由后端给（避免前后端各维护一套命名规则导致预览与实际不一致）。",
+        "operationId": "preview_batch_api_export_batch_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchExportPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/export/batch": {
       "post": {
         "tags": [
           "export"
         ],
         "summary": "Export Batch",
-        "description": "批量导出：把多个任务的结果文本打包成 ZIP（每个任务一个 .md 文件）\n\n未完成 / 无结果文本的任务自动跳过（不报错，不是每个任务都有结果可导）；\n全部无结果时返回 400。非倒序、按请求的 job_ids 顺序打包。",
+        "description": "批量导出：按勾选内容打包成 ZIP（每任务一个文件夹 + 根清单）。\n\n- 未完成任务/缺内容不报错：跳过该项，清单里写明原因\n- 含音视频且媒体总量超上限：413，前端二次确认后带 confirm_large=true 重试\n- ZIP 落盘到 data/exports，返回 JSON 下载 URL（浏览器直下，不占前端内存）\n- 非倒序、按请求的 job_ids 顺序打包",
         "operationId": "export_batch_api_export_batch_post",
         "requestBody": {
           "content": {
@@ -2510,6 +2720,63 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/export/archive": {
+      "get": {
+        "tags": [
+          "export"
+        ],
+        "summary": "Download Archive",
+        "description": "下载已打包的 ZIP（只允许 data/exports 内的文件，防止被当成任意文件读取接口）。\n\n两步式下载（POST 打包 → GET 直下）是为了 GB 级素材包：浏览器流式落盘，\n不经过前端 Blob 内存。产物由存储清理的 `export_ttl_days`（7 天）回收。",
+        "operationId": "download_archive_api_export_archive_get",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Name"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3491,6 +3758,104 @@
         }
       }
     },
+    "/api/web-search/config": {
+      "get": {
+        "tags": [
+          "web-search"
+        ],
+        "summary": "Get Config",
+        "description": "当前联网检索链路与配置（Key 只出脱敏串）",
+        "operationId": "get_config_api_web_search_config_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "web-search"
+        ],
+        "summary": "Update Config",
+        "description": "保存配置。校验全部通过才落库；返回保存后的真值。",
+        "operationId": "update_config_api_web_search_config_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebSearchConfigUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/web-search/test": {
+      "post": {
+        "tags": [
+          "web-search"
+        ],
+        "summary": "Test Search",
+        "description": "真实检索一次（会消耗额度）。provider 为空 = 跑完整链路，可看到每一级的失败原因。",
+        "operationId": "test_search_api_web_search_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebSearchTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/storage-cleanup/status": {
       "get": {
         "tags": [
@@ -3878,7 +4243,7 @@
               }
             ],
             "title": "Concurrency",
-            "description": "并发路数（留空=用全局默认）"
+            "description": "并发路数（留空/0=用槽位默认：付费 4 / 免费 8）"
           },
           "timeout": {
             "anyOf": [
@@ -3890,7 +4255,43 @@
               }
             ],
             "title": "Timeout",
-            "description": "单次调用超时秒（留空=用全局默认）"
+            "description": "单次调用超时秒（留空/0=用全局默认）"
+          },
+          "rate_limit_qps": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Qps",
+            "description": "每秒最多发出的请求数（留空/0=不限速）"
+          },
+          "cooldown_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cooldown Seconds",
+            "description": "收到 429 后全局暂停秒数（留空/0=默认 20）"
+          },
+          "max_retries": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Retries",
+            "description": "单片重试次数（留空/0=默认 3）"
           },
           "sort_order": {
             "type": "integer",
@@ -3955,6 +4356,35 @@
         "title": "AsrSettingsUpdate",
         "description": "转录默认设置（只提交要改的字段）"
       },
+      "BatchExportPreviewRequest": {
+        "properties": {
+          "job_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Job Ids"
+          },
+          "contents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Contents"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format",
+            "default": "md"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_ids"
+        ],
+        "title": "BatchExportPreviewRequest",
+        "description": "批量导出预估：体积、各类内容可用数量、跳过项、文件夹名样例。"
+      },
       "BatchExportRequest": {
         "properties": {
           "job_ids": {
@@ -3963,7 +4393,27 @@
             },
             "type": "array",
             "title": "Job Ids",
-            "description": "任务ID列表，无结果的任务将被跳过"
+            "description": "任务ID列表，缺内容的任务会跳过并在清单注明"
+          },
+          "contents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Contents",
+            "description": "导出内容：result/transcript/clean/raw/subtitle/audio/video/meta"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format",
+            "description": "结果格式：md/docx/pdf/html/txt（仅 result 生效）",
+            "default": "md"
+          },
+          "confirm_large": {
+            "type": "boolean",
+            "title": "Confirm Large",
+            "description": "媒体总量超限时，用户二次确认后置 true",
+            "default": false
           }
         },
         "type": "object",
@@ -3971,7 +4421,7 @@
           "job_ids"
         ],
         "title": "BatchExportRequest",
-        "description": "批量导出请求：打包多个任务的结果文本为 ZIP"
+        "description": "批量导出请求（2026-10-29 升级：内容可选 + 文件夹结构 ZIP）。\n\ncontents 取值：result / transcript / clean / raw / subtitle / audio / video / meta。\n只传 job_ids 时保持旧语义（仅结果、md），但 ZIP 结构改为「每任务一个文件夹」。"
       },
       "Body_upload_file_api_jobs_upload_post": {
         "properties": {
@@ -4743,6 +5193,19 @@
         ],
         "title": "ModuleOverrideUpsert"
       },
+      "OutputDisciplineBody": {
+        "properties": {
+          "custom_text": {
+            "type": "string",
+            "title": "Custom Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "custom_text"
+        ],
+        "title": "OutputDisciplineBody"
+      },
       "OverrideRestoreBody": {
         "properties": {
           "version": {
@@ -4999,6 +5462,121 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WebSearchConfigUpdate": {
+        "properties": {
+          "providers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WebSearchProviderPatch"
+            },
+            "type": "object",
+            "title": "Providers",
+            "description": "按后端名局部更新：ollama / tavily / firecrawl"
+          },
+          "total_budget": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Budget",
+            "description": "整条链总预算秒（0 = 关闭预算；否则 5~300）"
+          },
+          "ddgs_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ddgs Enabled",
+            "description": "免 Key 的 DuckDuckGo 兜底是否参与"
+          }
+        },
+        "type": "object",
+        "title": "WebSearchConfigUpdate",
+        "description": "联网检索配置更新（只提交要改的字段）"
+      },
+      "WebSearchProviderPatch": {
+        "properties": {
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled",
+            "description": "是否参与检索（停用后链路跳过该级）"
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key",
+            "description": "API Key（留空**或含 ****** = 不修改，防脱敏串回写覆盖真密钥）"
+          },
+          "clear_key": {
+            "type": "boolean",
+            "title": "Clear Key",
+            "description": "true = 删除已存 Key，回落到环境变量 / config.py",
+            "default": false
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout",
+            "description": "该后端单次超时秒（3~120；留空不改）"
+          }
+        },
+        "type": "object",
+        "title": "WebSearchProviderPatch",
+        "description": "单个搜索后端的局部更新（只提交要改的字段）"
+      },
+      "WebSearchTestRequest": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "title": "Query",
+            "description": "测试关键词"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider",
+            "description": "只测某一个后端；留空 = 跑完整链路（ollama/tavily/firecrawl/ddgs）"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "title": "WebSearchTestRequest",
+        "description": "联网检索自检请求"
       }
     }
   }

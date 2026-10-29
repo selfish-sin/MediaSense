@@ -526,7 +526,7 @@ async def batch_delete_jobs(body: dict, request: Request):
             "dry_run": True,
             "job_count": len(disk_info),
             "total_size_bytes": total_bytes,
-            "total_size_desc": _format_size(total_bytes),
+            "total_size_desc": format_size(total_bytes),
             "jobs": disk_info,
         }
 
@@ -535,7 +535,7 @@ async def batch_delete_jobs(body: dict, request: Request):
     result = delete_jobs_batch(job_ids, delete_files=delete_files)
     result["message"] = (
         f"已删除 {result['deleted_count']} 个任务"
-        + (f"，释放 {_format_size(result['files_freed_bytes'])}" if result.get("files_freed_bytes") else "")
+        + (f"，释放 {format_size(result['files_freed_bytes'])}" if result.get("files_freed_bytes") else "")
     )
     return result
 
@@ -552,13 +552,13 @@ async def batch_disk_info(body: dict):
     return {
         "job_count": len(disk_info),
         "total_size_bytes": total_bytes,
-        "total_size_desc": _format_size(total_bytes),
+        "total_size_desc": format_size(total_bytes),
         "jobs": disk_info,
     }
 
 
-def _format_size(bytes_val: int) -> str:
-    """字节转人类可读"""
+def format_size(bytes_val: int) -> str:
+    """字节转人类可读（导出体积预估复用，别在 export.py 再抄一份）"""
     for unit in ("B", "KB", "MB", "GB"):
         if bytes_val < 1024:
             return f"{bytes_val:.1f} {unit}"
