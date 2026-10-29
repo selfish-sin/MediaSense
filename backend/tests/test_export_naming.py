@@ -56,6 +56,11 @@ class TestFolderName:
         assert 'job_abcdef123456' in name
         assert '__' not in name
 
+    def test_type_omitted_when_result_not_exported(self):
+        name = naming.job_folder_name(_job(), 2, include_type=False)
+        assert name == '02_2026-10-29_B站_量子力学导论 第一讲'
+        assert '综合总结' not in name
+
     def test_title_truncated_to_30(self):
         job = _job(title='甲' * 80)
         name = naming.job_folder_name(job, 1)

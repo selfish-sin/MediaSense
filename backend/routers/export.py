@@ -255,6 +255,15 @@ def _media_bytes(job: Dict[str, Any], contents: List[str]) -> int:
     return total
 
 
+def _folder_name(job: Dict[str, Any], index: int, contents: List[str]) -> str:
+    """ZIP 内文件夹名：只有「这次真的会导出该任务的总结」时才带总结类型。
+
+    否则失败/无结果任务的文件夹会写「综合总结」，打开却只有字幕或任务信息。
+    """
+    include_type = 'result' in contents and bool((job.get('result_text') or '').strip())
+    return export_naming.job_folder_name(job, index, include_type=include_type)
+
+
 def _contents_desc(contents: List[str], fmt: str) -> str:
     parts = []
     for content in contents:
@@ -354,7 +363,7 @@ def _build_archive(
         tmp_dir = Path(tmp)
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
             for index, job in enumerate(jobs, 1):
-                folder_base = export_naming.job_folder_name(job, index)
+                folder_base = _folder_name(job, index, contents)
                 folder = export_naming.unique_folder_name(folder_base, seen_folders)
                 produced: List[str] = []
                 skips: List[Tuple[str, str]] = []
@@ -487,7 +496,7 @@ async def preview_batch(req: BatchExportPreviewRequest):
         'counts': counts,
         'skipped': skipped,
         'samples': [
-            export_naming.job_folder_name(job, index)
+            _folder_name(job, index, contents)
             for index, job in enumerate(exportable[:3], 1)
         ],
     }

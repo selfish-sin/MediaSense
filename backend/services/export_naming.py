@@ -111,16 +111,21 @@ def job_title(job, *, max_len: int = 40) -> str:
     return safe_basename(export_basename(job or {}), max_len=max_len, fallback='未命名')
 
 
-def job_folder_name(job, index: int) -> str:
-    """批量 ZIP 内的任务文件夹名：`01_2026-10-29_B站_标题_深度解读`。"""
+def job_folder_name(job, index: int, *, include_type: bool = True) -> str:
+    """批量 ZIP 内的任务文件夹名：`01_2026-10-29_B站_标题_深度解读`。
+
+    `include_type=False` 时不带总结类型：这次导出没有勾「AI 总结」时，
+    文件夹还写「深度解读」会让人以为里面有总结（实际只有字幕/音频）。
+    """
     job = job or {}
     parts = [
         f'{int(index):02d}',
         created_date(job),
         platform_label(job.get('platform')),
         job_title(job, max_len=30),
-        summary_type_label(job.get('summary_type')),
     ]
+    if include_type:
+        parts.append(summary_type_label(job.get('summary_type')))
     return '_'.join(part for part in parts if part)
 
 
