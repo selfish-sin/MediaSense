@@ -15,7 +15,7 @@
  *   切回重订阅 + 运行中的任务补拉一次（失活期间漏掉的实时行不会自己回来）
  */
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ChevronDown, ChevronUp, Copy, FileText } from 'lucide-vue-next'
+import { Copy, FileText } from 'lucide-vue-next'
 import { jobsApi } from '../utils/api'
 import { copyText } from '../utils/clipboard'
 import { onLog } from '../utils/socket'
@@ -236,40 +236,37 @@ watch(() => lines.value.length, () => {
 </script>
 
 <template>
+  <!-- ★ 与详情页相邻的独立卡同一套写法（2026-10-29 对齐）：
+       `TranscriptProvenance.prov-head` / `AiCallChain.call-chain-head` 都是「卡片体内一行小标题」——
+       图标用主色 + 12px 次级色文字 + 右侧动作，不用 el-card 的 #header（那会多一条整宽分隔线、
+       标题还会变成工作台那种渐变粗体，和同页其它卡一眼两套）。
+       卡片体里只放 .log-panel（自带底色/描边，充当内层面板）。 -->
   <el-card v-if="visible" class="app-card job-log-card" shadow="never">
-    <div class="job-log-head" @click="togglePanel">
-      <span class="wb-card-title job-log-title">
-        <el-icon><FileText /></el-icon>
-        处理日志
-      </span>
+    <div class="job-log-head">
+      <el-icon class="job-log-icon"><FileText /></el-icon>
+      <span class="job-log-title">处理日志</span>
       <el-tag size="small" type="info" effect="plain">{{ total }} 条</el-tag>
       <el-tag v-if="isActive" size="small" type="warning" effect="dark">实时</el-tag>
-      <span v-if="!expanded" class="job-log-summary">当时是怎么跑的：下载 / 转录 / AI 全过程</span>
-      <span style="flex: 1;" />
-      <el-icon class="job-log-chevron">
-        <ChevronUp v-if="expanded" />
-        <ChevronDown v-else />
-      </el-icon>
-    </div>
-
-    <div v-show="expanded" class="job-log-body">
-      <div class="job-log-toolbar">
+      <span v-if="loading" class="job-log-hint">加载中…</span>
+      <span v-else-if="!expanded" class="job-log-hint">下载 / 转录 / AI 全过程</span>
+      <span v-if="keepLimit && total >= keepLimit" class="job-log-hint">
+        仅保留最近 {{ keepLimit }} 条
+      </span>
+      <div class="job-log-actions">
+        <el-switch v-if="expanded" v-model="autoScroll" active-text="自动滚动" size="small" />
         <el-button
-          v-if="hasMore"
+          v-if="expanded && hasMore"
           size="small"
           text
           :loading="loadingMore"
           @click="loadMore"
         >加载更早</el-button>
-        <span v-if="loading" class="job-log-limit">加载中…</span>
-        <span v-if="keepLimit && total >= keepLimit" class="job-log-limit">
-          仅保留最近 {{ keepLimit }} 条
-        </span>
-        <span style="flex: 1;" />
-        <el-switch v-model="autoScroll" size="small" active-text="自动滚动" />
-        <el-button size="small" text :icon="Copy" @click="copyAll">复制全部</el-button>
+        <el-button v-if="expanded" size="small" text :icon="Copy" @click="copyAll">复制全部</el-button>
+        <el-button size="small" text @click="togglePanel">{{ expanded ? '收起' : '展开' }}</el-button>
       </div>
+    </div>
 
+    <div v-show="expanded" class="job-log-body">
       <div v-if="error" class="job-log-error">
         {{ error }}
         <el-button size="small" text type="primary" @click="loadLatest">重试</el-button>
@@ -282,7 +279,7 @@ watch(() => lines.value.length, () => {
           >第 {{ line.run }} 次处理</div>
           <div class="job-log-line">
             <span class="log-time">{{ line.timeText }}</span>
-            <span class="job-log-msg">{{ line.msg }}</span>
+            <span class="log-msg">{{ line.msg }}</span>
           </div>
         </template>
       </div>
@@ -291,67 +288,58 @@ watch(() => lines.value.length, () => {
 </template>
 
 <style scoped>
-.job-log-card {
-  border: 1px solid var(--app-border) !important;
-}
+/* 卡片的边框/圆角/投影全部交给全局 .app-card —— 这里再加 border 会把皮肤的玻璃描边
+   (--app-glass-border) 覆盖成实色边，同页其它卡立刻显出差异。 */
+/* 标题行照抄 .prov-head / .call-chain-head：图标主色 + 12px 次级色文字，动作靠右 */
 .job-log-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  user-select: none;
-  flex-wrap: wrap;
-}
-.job-log-title {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
-}
-.job-log-summary {
+  flex-wrap: wrap;
   font-size: 12px;
   color: var(--app-text-secondary);
 }
-.job-log-chevron {
-  color: var(--app-text-secondary);
+.job-log-icon {
+  color: var(--app-accent-1);
 }
-.job-log-body {
-  margin-top: 12px;
-}
-.job-log-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 6px;
-  flex-wrap: wrap;
-}
-.job-log-limit {
+.job-log-hint {
   font-size: 11px;
   color: var(--app-text-placeholder);
+  letter-spacing: 0.04em;
+}
+.job-log-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .job-log-error {
   font-size: 13px;
   color: #f56c6c;
-  padding: 8px 0;
+  padding: 2px 0 6px;
 }
+/* 与工作台处理日志同高（JobProgressDetail 的 maxHeight 默认 340） */
 .job-history-log {
-  max-height: 420px;
+  max-height: 340px;
 }
+/* 逐行结构与工作台 .job-log-line 完全一致：gap 6 + .log-time 的 8px 右边距 = 14px 时间列留白 */
 .job-log-line {
   display: flex;
   gap: 6px;
-  padding: 2px 0;
+  padding: 3px 0;
   border-bottom: 1px solid var(--app-log-line-border);
   word-break: break-all;
 }
 .job-log-line:last-child {
   border-bottom: none;
 }
-.job-log-msg {
+.job-log-line .log-msg {
   color: var(--app-log-text);
   flex: 1;
 }
 .job-log-run {
-  margin: 8px 0 4px;
+  margin: 6px 0 4px;
   padding: 2px 8px;
   font-size: 11px;
   color: var(--app-text-secondary);

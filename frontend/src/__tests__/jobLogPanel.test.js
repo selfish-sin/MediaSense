@@ -37,6 +37,11 @@ function bodyExpanded(wrapper) {
   return !style.includes('display: none')
 }
 
+/** 折叠头改成「收起/展开」文字按钮（与工作台两张日志卡一致），不再整行可点 */
+function toggleButton(wrapper) {
+  return wrapper.findAll('button').find((btn) => ['收起', '展开'].includes(btn.text()))
+}
+
 describe('JobLogPanel（历史详情页处理日志）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -85,7 +90,7 @@ describe('JobLogPanel（历史详情页处理日志）', () => {
     await flushPromises()
 
     expect(apiMocks.logs).toHaveBeenLastCalledWith('j1', { limit: 200, before_id: 3 })
-    expect(wrapper.findAll('.job-log-msg').map((node) => node.text()))
+    expect(wrapper.findAll('.job-log-line .log-msg').map((node) => node.text()))
       .toEqual(['a', 'b', 'c', 'd'])
     // 没有更早的了 → 按钮消失
     expect(wrapper.findAll('button').some((btn) => btn.text().includes('加载更早'))).toBe(false)
@@ -157,7 +162,7 @@ describe('JobLogPanel（历史详情页处理日志）', () => {
     await flushPromises()
     expect(bodyExpanded(wrapper)).toBe(true)
 
-    await wrapper.find('.job-log-head').trigger('click')
+    await toggleButton(wrapper).trigger('click')
     expect(bodyExpanded(wrapper)).toBe(false)
 
     await wrapper.setProps({ status: 'transcribing' })
