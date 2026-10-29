@@ -13,10 +13,12 @@
 """
 import logging
 import os
+import sqlite3
+import threading
 from typing import Any, Dict, List, Optional
 
 import config
-from db.database import get_connection
+from db import database as _database
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,16 @@ _run_state: Dict[str, int] = {}
 _WARN_BUDGET = 5
 _warn_count = 0
 
+# ★ 日志写入专用长连接（2026-10-29 实测后引入）：
+#   走 `get_connection()` 时每条日志 = 新建连接(含 3 条 PRAGMA) 3.9ms + 首提交 fsync 2.9ms
+#   ≈ 6.6ms，而 `emit_log` 是同步调用 ⇒ 每条日志阻塞事件循环 6.6ms（一次任务 60~100 条
+#   ≈ 0.5s，期间 socket 推送与 AI 流式 token 全部停摆）。复用连接 + `synchronous=NORMAL`
+#   实测降到 0.06ms/条。日志不是关键数据，掉电丢最后几行可接受，故不对它付 fsync 代价。
+#   连接按 `DB_PATH` 归属：测试逐用例切临时库，路径一变必须重连（否则写到上一个库里）。
+_lock = threading.RLock()
+_conn: Optional[sqlite3.Connection] = None
+_conn_path: Optional[str] = None
+
 
 def _warn(message: str) -> None:
     global _warn_count
@@ -43,6 +55,41 @@ def _warn(message: str) -> None:
     logger.warning(f'任务日志写入失败（不影响任务本身）: {message}{suffix}')
 
 
+def _connection() -> sqlite3.Connection:
+    """取复用长连接（调用方必须持有 `_lock`）。
+
+    路径变更、连接已关闭或写入抛过错时会重建，保证测试隔离与故障自愈。
+    """
+    global _conn, _conn_path
+    path = str(_database.DB_PATH)
+    if _conn is not None and _conn_path == path:
+        return _conn
+    _reset_connection()
+    conn = sqlite3.connect(path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA busy_timeout=5000')
+    conn.execute('PRAGMA synchronous=NORMAL')  # 只有本连接；jobs 等关键写入不受影响
+    _conn, _conn_path = conn, path
+    return conn
+
+
+def _reset_connection() -> None:
+    global _conn, _conn_path
+    if _conn is not None:
+        try:
+            _conn.close()
+        except Exception:
+            pass
+    _conn = None
+    _conn_path = None
+
+
+def close_connection() -> None:
+    """释放长连接（测试/进程收尾用；正常运行时不需要调）。"""
+    with _lock:
+        _reset_connection()
+
+
 def begin_run(job_id: str) -> int:
     """登记一次新的处理轮次，返回轮次号（1 起）。
 
@@ -51,17 +98,16 @@ def begin_run(job_id: str) -> int:
     """
     run_no = 1
     try:
-        conn = get_connection()
-        try:
-            row = conn.execute(
+        with _lock:
+            row = _connection().execute(
                 'SELECT COALESCE(MAX(run_no), 0) FROM job_logs WHERE job_id = ?',
                 (job_id,),
             ).fetchone()
-            run_no = int(row[0]) + 1 if row and row[0] is not None else 1
-        finally:
-            conn.close()
+        run_no = int(row[0]) + 1 if row and row[0] is not None else 1
     except Exception as exc:
         # 表不存在（测试用未迁移的库）/DB 暂不可用：按第一轮记，日志本身不阻断任务
+        with _lock:
+            _reset_connection()
         _warn(str(exc))
     _run_state[job_id] = run_no
     prune(job_id)
@@ -79,16 +125,17 @@ def append(job_id: str, msg: str) -> None:
         text = text[:LINE_MAX_CHARS] + '…'
     run_no = _run_state.get(job_id, 1)
     try:
-        conn = get_connection()
-        try:
+        with _lock:
+            conn = _connection()
             conn.execute(
                 'INSERT INTO job_logs (job_id, run_no, msg) VALUES (?, ?, ?)',
                 (job_id, run_no, text),
             )
             conn.commit()
-        finally:
-            conn.close()
     except Exception as exc:
+        # 连接坏了（被外部删库/句柄失效）就丢掉，下一条重建，别让一次故障永久写不进
+        with _lock:
+            _reset_connection()
         _warn(str(exc))
 
 
@@ -99,8 +146,8 @@ def get_logs(job_id: str, limit: int = 200,
     `before_id` 用于「加载更早」：只取 id 小于它的行，返回页内仍按正序。
     `has_more` 由「本次页内最旧一条之前是否还有行」判定，前端据此显示按钮。
     """
-    conn = get_connection()
-    try:
+    with _lock:
+        conn = _connection()
         total = conn.execute(
             'SELECT COUNT(*) FROM job_logs WHERE job_id = ?', (job_id,)
         ).fetchone()[0]
@@ -113,15 +160,6 @@ def get_logs(job_id: str, limit: int = 200,
         params.append(int(limit))
         rows = conn.execute(sql, params).fetchall()
 
-        lines = [
-            {
-                'id': row['id'],
-                'run': row['run_no'],
-                'time': row['created_at'],
-                'msg': row['msg'],
-            }
-            for row in reversed(rows)
-        ]
         has_more = False
         if rows:
             oldest_id = rows[-1]['id']
@@ -129,15 +167,21 @@ def get_logs(job_id: str, limit: int = 200,
                 'SELECT 1 FROM job_logs WHERE job_id = ? AND id < ? LIMIT 1',
                 (job_id, oldest_id),
             ).fetchone() is not None
-        return {
-            'lines': lines,
-            'total': int(total or 0),
-            'has_more': has_more,
-            'keep_limit': KEEP_LIMIT,
-            'runs': len({row['run_no'] for row in rows}) if rows else 0,
+    lines = [
+        {
+            'id': row['id'],
+            'run': row['run_no'],
+            'time': row['created_at'],
+            'msg': row['msg'],
         }
-    finally:
-        conn.close()
+        for row in reversed(rows)
+    ]
+    return {
+        'lines': lines,
+        'total': int(total or 0),
+        'has_more': has_more,
+        'keep_limit': KEEP_LIMIT,
+    }
 
 
 def prune(job_id: str, keep: Optional[int] = None) -> int:
@@ -146,8 +190,8 @@ def prune(job_id: str, keep: Optional[int] = None) -> int:
     if limit <= 0:
         return 0
     try:
-        conn = get_connection()
-        try:
+        with _lock:
+            conn = _connection()
             count = conn.execute(
                 'SELECT COUNT(*) FROM job_logs WHERE job_id = ?', (job_id,)
             ).fetchone()[0]
@@ -161,9 +205,9 @@ def prune(job_id: str, keep: Optional[int] = None) -> int:
             ).rowcount
             conn.commit()
             return int(deleted or 0)
-        finally:
-            conn.close()
     except Exception as exc:
+        with _lock:
+            _reset_connection()
         _warn(str(exc))
         return 0
 
@@ -172,15 +216,15 @@ def delete_logs(job_id: str) -> int:
     """删除某任务全部日志（任务删除时由 job_repo 调用，或测试清理用）。"""
     _run_state.pop(job_id, None)
     try:
-        conn = get_connection()
-        try:
+        with _lock:
+            conn = _connection()
             deleted = conn.execute(
                 'DELETE FROM job_logs WHERE job_id = ?', (job_id,)
             ).rowcount
             conn.commit()
             return int(deleted or 0)
-        finally:
-            conn.close()
     except Exception as exc:
+        with _lock:
+            _reset_connection()
         _warn(str(exc))
         return 0

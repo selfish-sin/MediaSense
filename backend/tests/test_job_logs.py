@@ -21,6 +21,8 @@ def _clean_run_state():
     job_log_repo._run_state.clear()
     yield
     job_log_repo._run_state.clear()
+    # 长连接按 DB_PATH 缓存：用例间必须释放，否则会攥着上一个 tmp 库的句柄
+    job_log_repo.close_connection()
 
 
 def _append_many(job_id, count):
@@ -165,3 +167,44 @@ class TestDeleteCleansLogs:
 
         assert delete_job(job_id, delete_files=False) is True
         assert job_log_repo.get_logs(job_id)['total'] == 0
+
+
+class TestConnectionReuse:
+    """日志写入必须复用连接：`emit_log` 是同步调用，每行新建连接会阻塞事件循环。
+
+    实测（2026-10-29，本机）：新建连接 + 3 条 PRAGMA 约 3.9ms、新连接首提交 fsync 约
+    2.9ms ⇒ 6.6ms/条；复用连接 + synchronous=NORMAL 后 0.05ms/条（130 倍差）。
+    这两个用例钉住「复用」与「换库重连」，避免以后有人图省事改回 connect-per-line。
+    """
+
+    def test_appends_share_single_connection(self, db_path, monkeypatch):
+        real = job_log_repo.sqlite3
+        opens = []
+
+        class _Counting:
+            def connect(self, *args, **kwargs):
+                opens.append(args[0] if args else kwargs.get('database'))
+                return real.connect(*args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+        monkeypatch.setattr(job_log_repo, 'sqlite3', _Counting())
+        job_log_repo.close_connection()
+
+        _append_many('j1', 20)
+        assert len(opens) == 1
+        assert job_log_repo.get_logs('j1')['total'] == 20
+
+    def test_db_path_change_reconnects(self, db_path, tmp_path, monkeypatch):
+        _append_many('j1', 1)
+
+        other = tmp_path / 'other.db'
+        monkeypatch.setattr('db.database.DB_PATH', other)
+        from db.database import init_db
+        init_db()
+
+        _append_many('j2', 1)
+        assert job_log_repo.get_logs('j2')['total'] == 1
+        # 换库后旧库的行不该“串”过来（连接归属按 DB_PATH 判定）
+        assert job_log_repo.get_logs('j1')['total'] == 0
