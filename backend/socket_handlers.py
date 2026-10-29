@@ -107,7 +107,17 @@ async def emit_progress(sio, job_id: str, step: str, pct: int, msg: str):
 
 
 async def emit_log(sio, job_id: str, msg: str):
-    """发送日志消息"""
+    """发送日志消息（先落库、再推送）。
+
+    ★ 2026-10-29：任务日志同时写入 `job_logs`，供历史详情页回看「当时怎么跑的」。
+      这里刻意放在推送之前——客户端全断时推送会失败，但留痕不能丢。
+      落库是 best-effort（仓储内部吞异常并限流告警），绝不影响任务主流程。
+    """
+    try:
+        from db import job_log_repo
+        job_log_repo.append(job_id, msg)
+    except Exception as exc:  # 连 import 都失败也不能让一条日志打断任务
+        logger.warning(f'任务日志落库失败（不影响推送）: {exc}')
     await _emit(sio, 'log', {
         'job_id': job_id,
         'msg': msg,

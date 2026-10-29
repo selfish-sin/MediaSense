@@ -214,6 +214,19 @@ def init_db():
     except Exception as e:
         logger.warning(f"追问会话迁移失败（可忽略）: {e}")
 
+    # ★ 任务运行日志（2026-10-29）：socket_handlers.emit_log 单点旁路写入，
+    #   历史详情页据此回看「这次任务当时是怎么跑的」。run_no 区分重试轮次。
+    #   写入失败绝不影响任务主流程，插入/裁剪见 db/job_log_repo.py。
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS job_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL,
+            run_no INTEGER NOT NULL DEFAULT 1,
+            msg TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     # ★ 总结历史版本表（每次重新总结保留旧版）
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS summary_history (
@@ -364,6 +377,7 @@ def init_db():
         "CREATE INDEX IF NOT EXISTS idx_job_chats_job_id ON job_chats(job_id)",
         "CREATE INDEX IF NOT EXISTS idx_chat_sessions_job_id ON chat_sessions(job_id)",
         "CREATE INDEX IF NOT EXISTS idx_summary_history_job_id ON summary_history(job_id)",
+        "CREATE INDEX IF NOT EXISTS idx_job_logs_job ON job_logs(job_id, id)",
         "CREATE INDEX IF NOT EXISTS idx_asr_providers_engine ON asr_providers(engine, enabled, sort_order)",
         "CREATE INDEX IF NOT EXISTS idx_ai_cache_created ON ai_cache(created_at)",
     ]

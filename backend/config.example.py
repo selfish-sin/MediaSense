@@ -22,6 +22,16 @@ CLEANUP_QUARANTINE_TTL_DAYS = int(os.getenv('YT_CLEANUP_QUARANTINE_TTL_DAYS', '3
 CLEANUP_MAX_ITEMS = int(os.getenv('YT_CLEANUP_MAX_ITEMS', '1000'))
 CLEANUP_MAX_BYTES = int(os.getenv('YT_CLEANUP_MAX_BYTES', str(20 * 1024**3)))
 
+# ============ 任务运行日志（2026-10-29，历史详情页回看） ============
+# 每任务保留条数上限；超出后由 db/job_log_repo.prune() 删最旧
+JOB_LOG_KEEP = int(os.getenv('YT_JOB_LOG_KEEP', '1000'))
+# 单条日志最大字符数（超长异常串会截断）
+JOB_LOG_LINE_MAX_CHARS = int(os.getenv('YT_JOB_LOG_LINE_MAX_CHARS', '2000'))
+
+# ============ 批量导出（2026-10-29） ============
+# 含音频/视频时一次打包的媒体总量上限（MB），超过需前端二次确认
+BATCH_EXPORT_MEDIA_LIMIT_MB = int(os.getenv('YT_BATCH_EXPORT_MEDIA_LIMIT_MB', '2048'))
+
 # ============ AI/转录结果缓存池（2026-10-06，读写单点 services/ai_cache.py） ============
 # 相同输入直接复用上次成功结果，不重跑计费调用：
 # - AI 文本（总结/校正/打标签/思维导图）：同模型+同提示词+同内容 → 命中；

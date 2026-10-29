@@ -20,6 +20,7 @@ from models.schemas import (
 )
 from db.job_repo import create_job, get_job, get_jobs, get_running_jobs, get_queue_snapshot, delete_job, clear_jobs, clear_jobs_by_status, update_job, find_job_by_url, delete_jobs_batch, get_jobs_disk_info, claim_staged_upload, get_cleanup_jobs
 from db.model_repo import get_default_model_key, NO_MODEL_HINT
+from db import job_log_repo
 from config import DOWNLOAD_DIR, MAX_CONCURRENT_JOBS
 from services.naming import safe_filename, staged_original_name
 
@@ -393,6 +394,23 @@ async def job_queue():
         "pending": pending,
         "total": len(running) + len(pending),
     }
+
+
+@router.get("/{job_id}/logs")
+async def get_job_logs(
+    job_id: str,
+    limit: int = Query(200, ge=1, le=1000, description="返回最近多少条"),
+    before_id: Optional[int] = Query(None, ge=1, description="只取 id 小于它的行（加载更早）"),
+):
+    """任务运行日志（历史详情页回看）。
+
+    ★ 数据由 `socket_handlers.emit_log()` 单点落库；老任务（功能上线前）返回空数组，
+      前端据此不渲染空卡片。`before_id` 分页返回页内正序，`has_more` 决定是否还有更早的。
+    """
+    job = get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"任务 {job_id} 不存在")
+    return job_log_repo.get_logs(job_id, limit=limit, before_id=before_id)
 
 
 @router.get("/{job_id}")

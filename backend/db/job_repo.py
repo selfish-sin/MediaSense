@@ -386,6 +386,8 @@ def delete_job(job_id: str, delete_files: bool = True) -> bool:
         _delete_if_table(conn, tables, "chat_sessions", "job_id = ?", (job_id,))
         _delete_if_table(conn, tables, "token_usage", "job_id = ?", (job_id,))
         _delete_if_table(conn, tables, "summary_history", "job_id = ?", (job_id,))
+        # 2026-10-29：任务日志（历史详情页回看用），无 CASCADE 必须手清
+        _delete_if_table(conn, tables, "job_logs", "job_id = ?", (job_id,))
         cursor = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
         affected = cursor.rowcount
         conn.commit()

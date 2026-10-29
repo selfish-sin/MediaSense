@@ -32,6 +32,7 @@ from config import (
 import config
 from db.database import init_db, get_connection
 from db.job_repo import get_job, update_job, finish_job, fail_interrupted_jobs
+from db import job_log_repo
 from db.model_repo import get_default_model_key, model_display_label
 from services.naming import derived_sibling as _derived_sibling
 from socket_handlers import emit_log, register_socket_events
@@ -929,6 +930,10 @@ async def process_job(job_id: str):
     """
     from socket_handlers import check_cancelled, clear_cancel_flag
 
+    # ★ 2026-10-29：登记新一轮日志（重试时轮次递增），并顺手裁掉上一轮超限数据。
+    #   放在信号量等待之前：排队日志也属于这一轮，历史详情页能还原"排队→开始"的顺序。
+    job_log_repo.begin_run(job_id)
+
     sem = get_job_semaphore()
     waited = False
     # ★ 共享持有状态：process_job 与 _process_job_impl 读写同一份真相，
@@ -967,6 +972,8 @@ async def process_job(job_id: str):
             sem_state['held'] = False
         raise
     finally:
+        # ★ 日志裁剪放在单一收尾出口：正常完成/失败/取消/异常都会经过
+        job_log_repo.prune(job_id)
         # ★ 批量任务子任务终态后推送整体进度（单一出口：所有终态路径都流经此处，
         #   含排队期取消/正常完成/失败/异常，无需在各 return 点散落 emit）
         await _emit_batch_progress(job_id)
