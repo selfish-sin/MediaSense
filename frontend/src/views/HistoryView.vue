@@ -658,8 +658,9 @@ onActivated(() => {
                   </el-dropdown-item>
                   <el-dropdown-item v-if="actionFor(row).canCancel" command="cancel">取消任务</el-dropdown-item>
                   <el-dropdown-item v-if="row.status === 'failed' || row.status === 'cancelled'" command="detail">查看详情</el-dropdown-item>
-                  <el-dropdown-item divided command="export">导出本篇…</el-dropdown-item>
-                  <el-dropdown-item command="delete">删除任务</el-dropdown-item>
+                  <el-dropdown-item command="export">导出本篇…</el-dropdown-item>
+                  <!-- divided 必须留在「删除任务」上：它是不可逆操作，靠分隔线跟其余动作隔开 -->
+                  <el-dropdown-item divided command="delete">删除任务</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
