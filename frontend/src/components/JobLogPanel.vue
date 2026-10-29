@@ -1,0 +1,328 @@
+<script setup>
+/**
+ * 任务处理日志（历史详情页回看，2026-10-29）
+ *
+ * 数据来源：后端 `job_logs`（`socket_handlers.emit_log` 单点落库）+ 当前任务运行中的
+ * socket `log` 事件增量。工作台那份实时日志只活在本浏览器 localStorage（每任务 200 条、
+ * 只留 10 个任务），换设备/清缓存就没了 —— 这块区域才是「当时怎么跑的」的权威记录。
+ *
+ * 行为：
+ * - 首次/换任务：拉最近 200 条；失败/取消默认展开，其余收起
+ * - 运行中：实时追加（只认自己的 jobId）；转终态后以服务端为准重拉一次（实时行没有 id）
+ * - 「加载更早」按 before_id 分页，前置插入时保持视口位置不跳
+ */
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ChevronDown, ChevronUp, Copy, FileText, Loader2 } from 'lucide-vue-next'
+import { jobsApi } from '../utils/api'
+import { copyText } from '../utils/clipboard'
+import { onLog } from '../utils/socket'
+import { isActiveJobStatus } from '../utils/jobStatus'
+
+const props = defineProps({
+  jobId: { type: String, default: '' },
+  status: { type: String, default: '' },
+})
+
+const PAGE_SIZE = 200
+const MAX_LIVE_LINES = 1000
+
+const lines = ref([])
+const total = ref(0)
+const hasMore = ref(false)
+const keepLimit = ref(0)
+const loading = ref(false)
+const loadingMore = ref(false)
+const error = ref('')
+const expanded = ref(false)
+const autoScroll = ref(true)
+const logRef = ref(null)
+
+let unsubLog = null
+let skipAutoScroll = false
+let initialized = false
+
+const isActive = computed(() => isActiveJobStatus(props.status))
+const visible = computed(() => lines.value.length > 0 || !!error.value)
+const multiRun = computed(() => {
+  const runs = new Set(lines.value.map((line) => line.run).filter(Boolean))
+  return runs.size > 1
+})
+
+/** 24 小时制 HH:MM:SS（不用 toLocaleTimeString：会随系统 locale 出 AM/PM） */
+function clockText(date) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/** 后端 created_at 是 UTC 的 "YYYY-MM-DD HH:MM:SS"（无时区标记），必须补 Z 再转本地 */
+function fmtTime(value) {
+  if (!value) return ''
+  const text = String(value)
+  const iso = text.includes('T') ? text : `${text.replace(' ', 'T')}Z`
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return text
+  return clockText(date)
+}
+
+function scrollToBottom() {
+  if (!autoScroll.value) return
+  nextTick(() => {
+    const el = logRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
+function shouldExpandByDefault() {
+  return isActive.value || props.status === 'failed' || props.status === 'cancelled'
+}
+
+async function loadLatest() {
+  if (!props.jobId) return
+  loading.value = true
+  error.value = ''
+  try {
+    const res = await jobsApi.logs(props.jobId, { limit: PAGE_SIZE })
+    lines.value = (res.lines || []).map((line) => ({
+      ...line,
+      timeText: fmtTime(line.time),
+    }))
+    total.value = res.total || 0
+    hasMore.value = !!res.has_more
+    keepLimit.value = res.keep_limit || 0
+    if (!initialized) {
+      expanded.value = lines.value.length > 0 && shouldExpandByDefault()
+      initialized = true
+    } else if (!lines.value.length) {
+      expanded.value = false
+    }
+    scrollToBottom()
+  } catch (err) {
+    error.value = err?.message || '日志加载失败'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function loadMore() {
+  if (loadingMore.value || !hasMore.value) return
+  const first = lines.value.find((line) => line.id)
+  if (!first) return
+  loadingMore.value = true
+  const el = logRef.value
+  const prevHeight = el?.scrollHeight || 0
+  const prevTop = el?.scrollTop || 0
+  skipAutoScroll = true
+  try {
+    const res = await jobsApi.logs(props.jobId, {
+      limit: PAGE_SIZE,
+      before_id: first.id,
+    })
+    const older = (res.lines || []).map((line) => ({
+      ...line,
+      timeText: fmtTime(line.time),
+    }))
+    lines.value = older.concat(lines.value)
+    hasMore.value = !!res.has_more
+    total.value = res.total ?? total.value
+    await nextTick()
+    // 前方插入后保持视口停在原内容上（否则会直接跳到最旧一条）
+    if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight)
+  } catch (err) {
+    error.value = err?.message || '更早的日志加载失败'
+  } finally {
+    loadingMore.value = false
+    nextTick(() => { skipAutoScroll = false })
+  }
+}
+
+function copyAll() {
+  const text = lines.value
+    .map((line) => `[${line.timeText || '-'}] ${line.msg}`)
+    .join('\n')
+  copyText(text)
+}
+
+function appendLive(msg) {
+  const line = {
+    id: null,
+    run: null,
+    time: null,
+    timeText: clockText(new Date()),
+    msg,
+  }
+  lines.value.push(line)
+  total.value += 1
+  if (lines.value.length > MAX_LIVE_LINES) {
+    lines.value = lines.value.slice(-MAX_LIVE_LINES)
+  }
+  if (!skipAutoScroll) scrollToBottom()
+}
+
+onMounted(() => {
+  loadLatest()
+  // 只认自己的任务；终态任务不再追加（服务端此时已定稿，重拉一次即可）
+  unsubLog = onLog((data) => {
+    if (!props.jobId || data?.job_id !== props.jobId) return
+    if (!isActive.value) return
+    appendLive(data.msg)
+  })
+})
+
+onUnmounted(() => {
+  if (unsubLog) unsubLog()
+  unsubLog = null
+})
+
+watch(() => props.jobId, () => {
+  lines.value = []
+  total.value = 0
+  hasMore.value = false
+  error.value = ''
+  expanded.value = false
+  initialized = false
+  loadLatest()
+})
+
+watch(() => props.status, (next, prev) => {
+  if (!props.jobId || next === prev) return
+  if (isActiveJobStatus(next)) {
+    expanded.value = true
+    return
+  }
+  // 进入终态：实时行没有 id、也可能漏事件，以服务端数据为准重拉一次
+  if (prev && isActiveJobStatus(prev)) loadLatest()
+})
+
+watch(() => lines.value.length, () => {
+  if (!skipAutoScroll) scrollToBottom()
+})
+</script>
+
+<template>
+  <el-card v-if="visible" class="app-card job-log-card" shadow="never">
+    <div class="job-log-head" @click="expanded = !expanded">
+      <span class="wb-card-title job-log-title">
+        <el-icon><FileText /></el-icon>
+        处理日志
+      </span>
+      <el-tag size="small" type="info" effect="plain">{{ total }} 条</el-tag>
+      <el-tag v-if="isActive" size="small" type="warning" effect="dark">实时</el-tag>
+      <span v-if="!expanded" class="job-log-summary">当时是怎么跑的：下载 / 转录 / AI 全过程</span>
+      <span style="flex: 1;" />
+      <el-icon class="job-log-chevron">
+        <ChevronUp v-if="expanded" />
+        <ChevronDown v-else />
+      </el-icon>
+    </div>
+
+    <div v-show="expanded" class="job-log-body">
+      <div class="job-log-toolbar">
+        <el-button
+          v-if="hasMore"
+          size="small"
+          text
+          :loading="loadingMore"
+          @click="loadMore"
+        >加载更早</el-button>
+        <span v-if="keepLimit && total >= keepLimit" class="job-log-limit">
+          仅保留最近 {{ keepLimit }} 条
+        </span>
+        <span style="flex: 1;" />
+        <el-switch v-model="autoScroll" size="small" active-text="自动滚动" />
+        <el-button size="small" text :icon="Copy" @click="copyAll">复制全部</el-button>
+      </div>
+
+      <div v-if="error" class="job-log-error">
+        {{ error }}
+        <el-button size="small" text type="primary" @click="loadLatest">重试</el-button>
+      </div>
+      <div v-else ref="logRef" class="log-panel job-history-log">
+        <div v-if="!lines.length" class="log-empty">
+          <el-icon v-if="loading" class="is-loading"><Loader2 /></el-icon>
+          {{ loading ? '日志加载中...' : '该任务没有记录处理日志（功能上线前的任务没有日志）' }}
+        </div>
+        <template v-for="(line, i) in lines" :key="line.id || `live-${i}`">
+          <div
+            v-if="multiRun && (i === 0 || lines[i - 1].run !== line.run)"
+            class="job-log-run"
+          >第 {{ line.run }} 次处理</div>
+          <div class="job-log-line">
+            <span class="log-time">{{ line.timeText }}</span>
+            <span class="job-log-msg">{{ line.msg }}</span>
+          </div>
+        </template>
+      </div>
+    </div>
+  </el-card>
+</template>
+
+<style scoped>
+.job-log-card {
+  border: 1px solid var(--app-border) !important;
+}
+.job-log-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  flex-wrap: wrap;
+}
+.job-log-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.job-log-summary {
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+.job-log-chevron {
+  color: var(--app-text-secondary);
+}
+.job-log-body {
+  margin-top: 12px;
+}
+.job-log-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.job-log-limit {
+  font-size: 11px;
+  color: var(--app-text-placeholder);
+}
+.job-log-error {
+  font-size: 13px;
+  color: #f56c6c;
+  padding: 8px 0;
+}
+.job-history-log {
+  max-height: 420px;
+}
+.job-log-line {
+  display: flex;
+  gap: 6px;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--app-log-line-border);
+  word-break: break-all;
+}
+.job-log-line:last-child {
+  border-bottom: none;
+}
+.job-log-msg {
+  color: var(--app-log-text);
+  flex: 1;
+}
+.job-log-run {
+  margin: 8px 0 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--app-text-secondary);
+  border-left: 2px solid var(--app-accent-1);
+  background: var(--app-progress-meter-bg);
+  border-radius: 4px;
+}
+</style>

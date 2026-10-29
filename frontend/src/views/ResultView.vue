@@ -17,6 +17,7 @@ import { resolveResultBackTarget } from '../utils/navMemory'
 import ResummarizeControl from '../components/ResummarizeControl.vue'
 import AiCallChain from '../components/AiCallChain.vue'
 import TranscriptProvenance from '../components/TranscriptProvenance.vue'
+import JobLogPanel from '../components/JobLogPanel.vue'
 import ChatPanel from '../components/ChatPanel.vue'
 import {
   onAiToken, onAiDone, onAiThinking,
@@ -951,6 +952,11 @@ async function copyTranscript() {
     <el-card v-if="showCallChain" class="app-card" shadow="never">
       <AiCallChain :chain="job.ai_call_chain" />
     </el-card>
+
+    <!-- ★ 处理日志（2026-10-29）：任务当时是怎么跑的（下载/转录/AI 全过程）。
+         独立成卡而不是塞进结果 tab：失败任务没有结果区，日志恰恰是失败时最该看的；
+         jobId 用本实例快照兜底（keep-alive 下 route 可能指向别的页面）。 -->
+    <JobLogPanel :job-id="job?.id || ownJobId" :status="job?.status || ''" />
 
     <!-- ★ 历史版本面板（从后端加载）。
          单版本任务不再假装"有版本可切"——原先只列一个 chip，点了等于没点，

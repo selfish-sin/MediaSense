@@ -11,6 +11,8 @@ const apiMocks = vi.hoisted(() => ({
   screenshots: vi.fn(),
   summarize: vi.fn(),
   generateMindmap: vi.fn(),
+  // 结果页新增「处理日志」卡（2026-10-29）
+  logs: vi.fn().mockResolvedValue({ lines: [], total: 0, has_more: false, keep_limit: 1000 }),
 }))
 const messageMocks = vi.hoisted(() => ({ error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() }))
 const clipboardMocks = vi.hoisted(() => ({ copyText: vi.fn() }))
@@ -36,6 +38,7 @@ vi.mock('../utils/socket', () => ({
   onAiToken: () => vi.fn(),
   onAiDone: () => vi.fn(),
   onAiThinking: () => vi.fn(),
+  onLog: () => vi.fn(),
 }))
 
 vi.mock('../utils/api', () => ({

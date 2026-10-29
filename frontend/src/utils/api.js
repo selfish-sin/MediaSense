@@ -80,6 +80,8 @@ export const jobsApi = {
   batchDiskInfo: (jobIds) => api.post('/jobs/batch-disk-info', { job_ids: jobIds }),
   retry: (jobId, force = false) => api.post(`/jobs/${jobId}/retry`, null, { params: { force } }),
   getLogs: (lines = 300) => api.get('/logs', { params: { lines } }),
+  // 任务运行日志（历史详情页回看）：before_id 用于「加载更早」
+  logs: (jobId, params = {}) => api.get(`/jobs/${jobId}/logs`, { params }),
   running: () => api.get('/jobs/running'),
   batch: (data) => api.post('/jobs/batch', data),  // data: {urls, options, model, summary_type, do_summary, ...}
   // 批量文件：一次提交多个已上传文件（file_paths = POST /jobs/upload 返回的 file_path）
