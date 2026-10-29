@@ -228,7 +228,7 @@ onUnmounted(() => {
         :loading="submitting"
         :disabled="!canSubmit"
         @click="submit"
-      >导出（{{ jobIds.length }} 项）</el-button>
+      >导出（{{ preview?.exportable_count ?? jobIds.length }} 项）</el-button>
     </template>
   </el-dialog>
 </template>

@@ -81,6 +81,19 @@ describe('BatchExportDialog', () => {
     expect(wrapper.text()).toContain('01_2026-10-29_B站_第一集 解说_综合总结')
   })
 
+  it('按钮只说真正会导出的数量（部分任务无内容时不虚报）', async () => {
+    apiMocks.batchPreview.mockResolvedValue(preview({
+      job_count: 2,
+      exportable_count: 1,
+      skipped: [{ job_id: 'j2', title: '第二集', reason: '无可用内容（缺：AI总结）' }],
+    }))
+    const wrapper = mountDialog()
+    await open(wrapper)
+
+    expect(submitButton(wrapper).text()).toContain('导出（1 项）')
+    expect(wrapper.text()).toContain('将跳过：第二集')
+  })
+
   it('提交时带勾选内容与格式，成功后触发下载并关闭', async () => {
     const wrapper = mountDialog()
     await open(wrapper)
