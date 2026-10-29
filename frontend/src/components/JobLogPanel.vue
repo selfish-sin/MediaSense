@@ -10,9 +10,12 @@
  * - 首次/换任务：拉最近 200 条；失败/取消默认展开，其余收起
  * - 运行中：实时追加（只认自己的 jobId）；转终态后以服务端为准重拉一次（实时行没有 id）
  * - 「加载更早」按 before_id 分页，前置插入时保持视口位置不跳
+ * - 老任务（后端返回空数组）整卡不渲染：一张「0 条」的空卡片只是噪音
+ * - 所在视图被 keep-alive 缓存：切走解绑 socket（否则后台还在收事件），
+ *   切回重订阅 + 运行中的任务补拉一次（失活期间漏掉的实时行不会自己回来）
  */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ChevronDown, ChevronUp, Copy, FileText, Loader2 } from 'lucide-vue-next'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ChevronDown, ChevronUp, Copy, FileText } from 'lucide-vue-next'
 import { jobsApi } from '../utils/api'
 import { copyText } from '../utils/clipboard'
 import { onLog } from '../utils/socket'
@@ -40,6 +43,10 @@ const logRef = ref(null)
 let unsubLog = null
 let skipAutoScroll = false
 let initialized = false
+// keep-alive：首次挂载后 Vue 会紧接一次 onActivated，那一次不要重复拉取
+let firstActivate = true
+// 用户亲手点过折叠头之后，不再由「状态变化」替他自动展开/收起
+let userToggled = false
 
 const isActive = computed(() => isActiveJobStatus(props.status))
 const visible = computed(() => lines.value.length > 0 || !!error.value)
@@ -74,6 +81,11 @@ function scrollToBottom() {
 
 function shouldExpandByDefault() {
   return isActive.value || props.status === 'failed' || props.status === 'cancelled'
+}
+
+function togglePanel() {
+  userToggled = true
+  expanded.value = !expanded.value
 }
 
 async function loadLatest() {
@@ -158,20 +170,41 @@ function appendLive(msg) {
   if (!skipAutoScroll) scrollToBottom()
 }
 
-onMounted(() => {
-  loadLatest()
+function subscribeLive() {
+  if (unsubLog) return
   // 只认自己的任务；终态任务不再追加（服务端此时已定稿，重拉一次即可）
   unsubLog = onLog((data) => {
     if (!props.jobId || data?.job_id !== props.jobId) return
     if (!isActive.value) return
     appendLive(data.msg)
   })
-})
+}
 
-onUnmounted(() => {
+function unsubscribeLive() {
   if (unsubLog) unsubLog()
   unsubLog = null
+}
+
+onMounted(() => {
+  loadLatest()
+  subscribeLive()
 })
+
+// ★ ResultView 被 keep-alive 缓存（spec：onUnmounted 在缓存视图里不触发）：
+//   切走必须解绑 socket 监听，否则后台一直在收别的页面的日志；切回来要补拉，
+//   因为失活期间漏掉的实时行不会自己回来（只有终态任务不需要补，服务端已定稿）。
+onDeactivated(unsubscribeLive)
+
+onActivated(() => {
+  if (firstActivate) {
+    firstActivate = false
+    return
+  }
+  subscribeLive()
+  if (props.jobId && isActive.value) loadLatest()
+})
+
+onUnmounted(unsubscribeLive)
 
 watch(() => props.jobId, () => {
   lines.value = []
@@ -180,15 +213,19 @@ watch(() => props.jobId, () => {
   error.value = ''
   expanded.value = false
   initialized = false
+  userToggled = false
   loadLatest()
 })
 
 watch(() => props.status, (next, prev) => {
   if (!props.jobId || next === prev) return
   if (isActiveJobStatus(next)) {
-    expanded.value = true
+    if (!userToggled) expanded.value = true
     return
   }
+  // ★ 详情页的 status 是异步来的：首次挂载时 job 还没加载，`loadLatest` 那一轮
+  //   读到的 status 是 ''，失败任务会被判成「不展开」。状态到位后要重新判一次。
+  if (!userToggled) expanded.value = lines.value.length > 0 && shouldExpandByDefault()
   // 进入终态：实时行没有 id、也可能漏事件，以服务端数据为准重拉一次
   if (prev && isActiveJobStatus(prev)) loadLatest()
 })
@@ -200,7 +237,7 @@ watch(() => lines.value.length, () => {
 
 <template>
   <el-card v-if="visible" class="app-card job-log-card" shadow="never">
-    <div class="job-log-head" @click="expanded = !expanded">
+    <div class="job-log-head" @click="togglePanel">
       <span class="wb-card-title job-log-title">
         <el-icon><FileText /></el-icon>
         处理日志
@@ -224,6 +261,7 @@ watch(() => lines.value.length, () => {
           :loading="loadingMore"
           @click="loadMore"
         >加载更早</el-button>
+        <span v-if="loading" class="job-log-limit">加载中…</span>
         <span v-if="keepLimit && total >= keepLimit" class="job-log-limit">
           仅保留最近 {{ keepLimit }} 条
         </span>
@@ -237,10 +275,6 @@ watch(() => lines.value.length, () => {
         <el-button size="small" text type="primary" @click="loadLatest">重试</el-button>
       </div>
       <div v-else ref="logRef" class="log-panel job-history-log">
-        <div v-if="!lines.length" class="log-empty">
-          <el-icon v-if="loading" class="is-loading"><Loader2 /></el-icon>
-          {{ loading ? '日志加载中...' : '该任务没有记录处理日志（功能上线前的任务没有日志）' }}
-        </div>
         <template v-for="(line, i) in lines" :key="line.id || `live-${i}`">
           <div
             v-if="multiRun && (i === 0 || lines[i - 1].run !== line.run)"

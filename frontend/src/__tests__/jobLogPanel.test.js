@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { KeepAlive, defineComponent, h, nextTick, ref } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const apiMocks = vi.hoisted(() => ({ logs: vi.fn() }))
@@ -28,6 +29,12 @@ function mountPanel(props = {}) {
   return mount(JobLogPanel, {
     props: { jobId: 'j1', status: 'completed', ...props },
   })
+}
+
+/** v-show 的展开态：读 inline style（jsdom 的 getComputedStyle 会缓存旧值，不可靠） */
+function bodyExpanded(wrapper) {
+  const style = wrapper.find('.job-log-body').attributes('style') || ''
+  return !style.includes('display: none')
 }
 
 describe('JobLogPanel（历史详情页处理日志）', () => {
@@ -130,5 +137,62 @@ describe('JobLogPanel（历史详情页处理日志）', () => {
     const text = clipboardMocks.copyText.mock.calls[0][0]
     expect(text).toContain('[16:12:33] 第一行')
     expect(text).toContain('第二行')
+  })
+
+  it('status 异步到位才变成失败：仍然默认展开（详情页先有 job 才有 status）', async () => {
+    apiMocks.logs.mockResolvedValue(page([line(1, 'x')]))
+    const wrapper = mountPanel({ status: '' })
+    await flushPromises()
+    expect(bodyExpanded(wrapper)).toBe(false)
+
+    // 真实页面顺序：挂载时 job 还没加载完 → status=''，随后 GET /jobs/{id} 回来才是 failed
+    await wrapper.setProps({ status: 'failed' })
+    await flushPromises()
+    expect(bodyExpanded(wrapper)).toBe(true)
+  })
+
+  it('用户手动收起后，状态再来变化不自动替他展开', async () => {
+    apiMocks.logs.mockResolvedValue(page([line(1, 'x')]))
+    const wrapper = mountPanel({ status: 'failed' })
+    await flushPromises()
+    expect(bodyExpanded(wrapper)).toBe(true)
+
+    await wrapper.find('.job-log-head').trigger('click')
+    expect(bodyExpanded(wrapper)).toBe(false)
+
+    await wrapper.setProps({ status: 'transcribing' })
+    await flushPromises()
+    expect(bodyExpanded(wrapper)).toBe(false)
+  })
+
+  it('keep-alive 切走解绑监听、切回重订阅并补拉（缓存视图不触发 onUnmounted）', async () => {
+    apiMocks.logs.mockResolvedValue(page([line(1, '已有一行')]))
+    const show = ref(true)
+    const Host = defineComponent({
+      setup() {
+        return () => h(KeepAlive, null, {
+          default: () => (show.value
+            ? h(JobLogPanel, { jobId: 'j1', status: 'transcribing' })
+            : h('div', 'other-view')),
+        })
+      },
+    })
+
+    const wrapper = mount(Host)
+    await flushPromises()
+    expect(socketMocks.handler).not.toBeNull()
+    expect(apiMocks.logs).toHaveBeenCalledTimes(1)
+
+    show.value = false
+    await nextTick()
+    // 失活：不再收日志（否则切到别的页面还在后台吃事件）
+    expect(socketMocks.handler).toBeNull()
+
+    show.value = true
+    await nextTick()
+    await flushPromises()
+    // 切回：重新订阅 + 运行中的任务补拉一次（失活期间漏掉的实时行不会自己回来）
+    expect(socketMocks.handler).not.toBeNull()
+    expect(apiMocks.logs).toHaveBeenCalledTimes(2)
   })
 })
