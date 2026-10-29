@@ -241,6 +241,7 @@ class TestPreview:
         assert body['exportable_count'] == 1
         assert body['counts'] == {'result': 1, 'subtitle': 1}
         assert body['total_bytes'] > 0
+        assert body['media_bytes'] == 0
         assert body['limit_bytes'] > 0
         assert len(body['skipped']) == 1
         assert body['skipped'][0]['job_id'] == 'j3'

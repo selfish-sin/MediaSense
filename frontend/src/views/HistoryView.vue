@@ -3,7 +3,8 @@ import { ref, computed, onActivated, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Eye, Search, ArrowDown } from 'lucide-vue-next'
-import { jobsApi, exportApi } from '../utils/api'
+import { jobsApi } from '../utils/api'
+import BatchExportDialog from '../components/BatchExportDialog.vue'
 import {
   ACTIVE_JOB_STATUSES,
   buildRerunRoute,
@@ -220,6 +221,7 @@ function handleRowCommand(cmd, row) {
   if (cmd === 'rerun' || cmd === 'forceRetry') { handleSecondaryAction(row); return }
   if (cmd === 'cancel') { handleCancel(row.id); return }
   if (cmd === 'detail') { viewResult(row.id); return }
+  if (cmd === 'export') { openBatchExport([row]); return }
   if (cmd === 'delete') { handleDelete(row.id); return }
 }
 
@@ -402,20 +404,25 @@ async function handleBatchCancel() {
   }
 }
 
-async function handleBatchExport() {
-  if (guardSelectAllFresh()) return
-  // 只导出已完成且有结果的任务；其余状态由后端兜底跳过，不会报错
-  const exportable = activeSelection.value.filter(j => j.status === 'completed')
-  if (exportable.length === 0) {
-    ElMessage.warning('选中的任务中没有已完成且可导出结果的任务')
+// ★ 2026-10-29：批量导出改为弹窗（内容可选、体积预估、文件名预览）。
+//   这里只负责把选择集交给弹窗；「哪些任务有内容可导」由后端 preview 判定，
+//   不再在前端按 status==='completed' 预过滤（失败任务的字幕/音频同样值得导出）。
+const exportDialogVisible = ref(false)
+const exportJobs = ref([])
+
+function openBatchExport(jobs) {
+  const list = (jobs || []).filter(job => job && job.id)
+  if (list.length === 0) {
+    ElMessage.warning('请先选择要导出的任务')
     return
   }
-  try {
-    const res = await exportApi.batch(exportable.map(j => j.id))
-    ElMessage.success(`已导出 ${exportable.length} 个任务的结果（${res.filename}）`)
-  } catch (err) {
-    ElMessage.error('导出失败: ' + err.message)
-  }
+  exportJobs.value = list
+  exportDialogVisible.value = true
+}
+
+function handleBatchExport() {
+  if (guardSelectAllFresh()) return
+  openBatchExport(activeSelection.value)
 }
 
 async function handleBatchDelete() {
@@ -550,7 +557,7 @@ onActivated(() => {
         </el-button>
         <el-button size="small" type="danger" :disabled="!activeSelection.length" @click="handleBatchDelete">批量删除</el-button>
         <el-button size="small" type="success" :disabled="!activeSelection.length" @click="handleBatchExport">
-          批量导出结果（{{ activeSelection.filter(j => j.status === 'completed').length }}）
+          批量导出（{{ activeSelection.length }}）
         </el-button>
         <el-button size="small" link :disabled="!activeSelection.length" @click="resetSelection">取消选择</el-button>
       </div>
@@ -651,7 +658,8 @@ onActivated(() => {
                   </el-dropdown-item>
                   <el-dropdown-item v-if="actionFor(row).canCancel" command="cancel">取消任务</el-dropdown-item>
                   <el-dropdown-item v-if="row.status === 'failed' || row.status === 'cancelled'" command="detail">查看详情</el-dropdown-item>
-                  <el-dropdown-item divided command="delete">删除任务</el-dropdown-item>
+                  <el-dropdown-item divided command="export">导出本篇…</el-dropdown-item>
+                  <el-dropdown-item command="delete">删除任务</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
@@ -670,6 +678,8 @@ onActivated(() => {
         @current-change="handlePageChange"
       />
     </el-card>
+
+    <BatchExportDialog v-model="exportDialogVisible" :jobs="exportJobs" />
   </div>
 </template>
 

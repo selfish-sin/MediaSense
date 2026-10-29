@@ -205,8 +205,21 @@ export const exportApi = {
   pdf: (jobId, version) => _downloadExport('/export/pdf', jobId, 'pdf', version),
   html: (jobId, version) => _downloadExport('/export/html', jobId, 'html', version),
   txt: (jobId, version) => _downloadExport('/export/txt', jobId, 'txt', version),
-  // 批量导出：多个任务的结果打包为 ZIP
-  batch: (jobIds) => _downloadBlob('/export/batch', { job_ids: jobIds }),
+  // 批量导出（2026-10-29 升级）：
+  //   先预览（体积/可用内容/命名样例），再打包。打包接口返回下载 URL 而不是 Blob，
+  //   GB 级音视频包由浏览器流式落盘，不会把整个包读进前端内存。
+  batchPreview: (payload) => api.post('/export/batch/preview', payload),
+  batch: (payload) => api.post('/export/batch', payload, { timeout: 300000 }),
+}
+
+/** 触发浏览器下载（后端已用 content-disposition 给出可读文件名） */
+export function triggerDownload(url) {
+  const link = document.createElement('a')
+  link.href = url
+  link.rel = 'noopener'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
 }
 
 // 导出专用：POST返回blob文件流，触发浏览器下载（文件名取自 content-disposition）

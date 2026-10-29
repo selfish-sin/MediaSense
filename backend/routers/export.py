@@ -455,6 +455,7 @@ async def preview_batch(req: BatchExportPreviewRequest):
     skipped: List[Dict[str, str]] = []
     exportable: List[Dict[str, Any]] = []
     total_bytes = 0
+    media_bytes = 0
 
     for job_id in job_ids:
         job = get_job(job_id)
@@ -472,6 +473,7 @@ async def preview_batch(req: BatchExportPreviewRequest):
         for content in available:
             counts[content] += 1
         total_bytes += _content_bytes(job, available)
+        media_bytes += _media_bytes(job, available)
         exportable.append(job)
 
     return {
@@ -479,6 +481,7 @@ async def preview_batch(req: BatchExportPreviewRequest):
         'exportable_count': len(exportable),
         'total_bytes': total_bytes,
         'total_size_desc': _format_size(total_bytes),
+        'media_bytes': media_bytes,
         'limit_bytes': MEDIA_LIMIT_BYTES,
         'format': fmt,
         'counts': counts,
