@@ -94,6 +94,11 @@ MAX_CONCURRENT_JOBS = max(1, int(os.getenv('MAX_CONCURRENT_JOBS', '2')))
 #   设 1 = 旧的串行行为。上限 4，再高是 provider 限流（429）的净伤害。
 # BILI_SUBTITLE_URL_RETRY：B站字幕轨存在但 subtitle_url 为空时的重取次数（默认 2）。
 #   AI 字幕 URL 瞬时签发，重取一次常就能拿到；放弃等于白跑一次全量转录。
+#
+# LLM_INFLIGHT_PER_HOST / LLM_429_COOLDOWN（services/llm_throttle.py）：
+#   同 host 在飞上限（默认 4，0=关）+ 429 后该 host 冷却秒数（默认 60，0=关）。
+#   第三方中转的并发是**账号级**的（实测 stepfun 上限 5，却看到 current: 6），
+#   上层并发叠起来很容易自己把配额打穿；撞过一次就短期降权，别每次先白撞一遍。
 
 # ============ 联网搜索 Key（services/web_search 链路用，从环境变量读取，避免泄露到 Git） ============
 # 链路：Ollama（免费主路径）→ Tavily → Firecrawl → DuckDuckGo（免 Key 兜底）。
