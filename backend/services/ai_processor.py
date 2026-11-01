@@ -6,6 +6,7 @@ YouTube Tool V2 - AI 处理服务
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from typing import Optional, Tuple, Dict, Any, List
@@ -32,6 +33,38 @@ CANCEL_POLL_INTERVAL = 1.0
 
 # 单轮（一次 HTTP 流）总超时默认值，由调用方按场景下调/上调（不再硬编码在 wait_for 里）
 DEFAULT_ROUND_TIMEOUT = 600.0
+
+
+def ai_batch_concurrency() -> int:
+    """同一任务内「分批/分块」的 AI 并发数（`AI_BATCH_CONCURRENCY`，默认 2，钳制 1~4）。
+
+    ★ 2026-11-01：AI 总结占单任务总耗时约 60%（实测：60 分钟视频 362s 里 ~219s 在
+      等一次流式吐 2 万字），而分批阈值 80000 字让 2 万字转写永远走单路串行。
+      有界并发让"切块"不再只是为了塞进上下文，也成为提速手段。
+    ★ 上限 4：再多是 provider 限流（429）的净伤害——失败重试比排队更慢。
+      1 = 逐字节恢复旧串行行为（回滚开关）。
+    ★ 函数内读 env：测试/运维改环境变量后立刻生效，不需要重载模块。
+    """
+    try:
+        raw = int(os.environ.get('AI_BATCH_CONCURRENCY', '2'))
+    except (TypeError, ValueError):
+        raw = 2
+    return max(1, min(4, raw))
+
+
+class BatchChunkFailed(Exception):
+    """并行分批中某一批返回失败哨兵。
+
+    并行时不能就地抛出（其余在飞批次还在跑，就地抛会留下未 await 的 task），
+    因此携带批号/哨兵/已消耗 token，由 gather 之后统一汇总成一条可行动错误。
+    """
+
+    def __init__(self, index: int, content: str, in_tok: int = 0, out_tok: int = 0):
+        super().__init__(f'batch {index + 1} failed')
+        self.index = index
+        self.content = content
+        self.in_tok = in_tok
+        self.out_tok = out_tok
 
 
 def _usage_of(usage_state: Optional[dict]) -> Tuple[int, int]:
@@ -793,11 +826,13 @@ async def ai_process(
         else:
             chunks = [text]
 
-    results = []
+    # 预先按批次占位：并行时各批完成顺序不定，必须按批号回填才能保持合并顺序
+    results = [''] * len(chunks)
     total_in = 0
     total_out = 0
     # ★ 跨批次记忆：某批次在环上换到了 cand 并成功，后续批次直接从 cand 起步
     #   （否则每批都从环头开始重试一遍已失效的模型，兜底环反而拖慢任务）
+    #   ★ 并行分支没有这条语义（批次同时起跑），只在串行分支生效——见下方注释。
     preferred_model = model
     call_chain: list = []
 
@@ -809,79 +844,148 @@ async def ai_process(
             and not edited_prompt and not (opts or {}).get("full_override")):
         batch_whole = _output_whole_titles(dimensions)
 
-    for i, chunk in enumerate(chunks):
-        # ★ 每批开始前检查取消标记
-        _check_cancelled(job_id)
-
-        pct = int(10 + (i + 1) / len(chunks) * 80)
-        if sio:
-            from socket_handlers import emit_progress
-            await emit_progress(sio, job_id, 'ai', pct, f'AI处理中... ({i+1}/{len(chunks)})')
-
-        # 分批时每批只传入部分内容
-        if len(chunks) > 1:
-            chunk_body = f'[第 {i+1}/{len(chunks)} 部分]\n\n{chunk}'
-            if edited_prompt:
-                # ★ 用户编辑过的完整提示词（2026-10-13 修复 A3）：分批复用分支此前
-                #   只认 dimensions/custom_prompt/full_override，把 edited_prompt 丢了——
-                #   长视频上用户改过的文字完全不生效，短视频却生效（行为不一致）。
-                #   ★ P0-2：注入与单批路径共用 `_inject_content`（有占位符则替换，
-                #   无占位符则按 UI 承诺把本批内容附在末尾）。上一轮此处内联实现并注释
-                #   「与单批路径的注入点一致」，但单批路径当时恰恰没有该保护——注释断言
-                #   是错的；现在两条路径真的走同一个函数。
-                chunk_prompt = _inject_content(edited_prompt, chunk_body)
-            elif use_modular:
-                from services.prompt_builder import build_modular_prompt
-                chunk_prompt = build_modular_prompt(
-                    dimensions=dimensions,
-                    content=chunk_body,
-                    custom_prompt=custom_prompt or opts.get("custom_prompt", ""),
-                    full_override=opts.get("full_override", ""),
-                )
-            else:
-                chunk_prompt = _inject_content(prompt_template, chunk_body)
+    def _build_chunk_prompt(i: int, chunk: str) -> str:
+        """第 i 批的完整提示词（纯函数：串行/并行两条路径共用，杜绝再次漂移）。"""
+        if len(chunks) <= 1:
+            return prompt
+        chunk_body = f'[第 {i+1}/{len(chunks)} 部分]\n\n{chunk}'
+        if edited_prompt:
+            # ★ 用户编辑过的完整提示词（2026-10-13 修复 A3）：分批复用分支此前
+            #   只认 dimensions/custom_prompt/full_override，把 edited_prompt 丢了——
+            #   长视频上用户改过的文字完全不生效，短视频却生效（行为不一致）。
+            #   ★ P0-2：注入与单批路径共用 `_inject_content`（有占位符则替换，
+            #   无占位符则按 UI 承诺把本批内容附在末尾）。
+            p = _inject_content(edited_prompt, chunk_body)
+        elif use_modular:
+            from services.prompt_builder import build_modular_prompt
+            p = build_modular_prompt(
+                dimensions=dimensions,
+                content=chunk_body,
+                custom_prompt=custom_prompt or opts.get("custom_prompt", ""),
+                full_override=opts.get("full_override", ""),
+            )
         else:
-            chunk_prompt = prompt
-
+            p = _inject_content(prompt_template, chunk_body)
         # 分章形态：本批只写章节正文，全篇栏目留给合批阶段（否则 N 批 N 份综述）
         if batch_whole:
-            chunk_prompt += _batch_chapter_directive(i + 1, len(chunks), batch_whole)
+            p += _batch_chapter_directive(i + 1, len(chunks), batch_whole)
+        return p
 
-        content, in_tok, out_tok, used_model = await _call_ai_with_fallback(
-            preferred_model, chunk_prompt, timeout=120.0,
-            sio=sio, job_id=job_id, round_label=f'批次 {i+1}/{len(chunks)}', final=False,
-            call_chain=call_chain, bypass_cache=bypass_cache,
+    def _batch_failed_message(i: int, content: str) -> str:
+        """分批失败的可行动文案（单批失败契约，2026-10-13 修复 A1 的原文口径）。"""
+        detail = _strip_sentinel(content)
+        return (f'第 {i + 1}/{len(chunks)} 批 AI 处理失败：{detail}；'
+                f'分批总结已中止，不写入残缺结果（本次已消耗 token 已记账）。'
+                f'可重试该任务，或在「模型管理」换用可用模型/检查 Key 与额度后重新总结。')
+
+    async def _raise_batch_failure(failures: list):
+        """失败收尾的单一出口：记日志/推日志/回填调用链/记账，再抛出。"""
+        msg = '；'.join(f[1] for f in failures)
+        logger.error(f'[{job_id}] {msg}')
+        if sio:
+            from socket_handlers import emit_log
+            # 多条失败时逐条推，避免一行上百字挤在日志面板里看不清
+            for _i, _m in failures:
+                await emit_log(sio, job_id, f'❌ {_m}')
+        # 调用链照实回填（排障要看"这次到底调了谁、哪一批挂了"）
+        if isinstance(ctx, dict):
+            ctx['call_chain'] = call_chain
+        _record_token_usage(model, total_in, total_out, job_id)
+        # ★ 抛在 emit_ai_token(done=True) 之前：不能把失败状态推成"AI 完成"，
+        #   更不能把半截合并结果播给前端。
+        raise Exception(msg)
+
+    # ★ 有界并发（2026-11-01）：串行时 AI 阶段是单任务 60% 耗时的主要来源。
+    #   `AI_BATCH_CONCURRENCY=1` 走原串行分支（逐字节等价，便于回滚与对照）。
+    batch_parallel = len(chunks) > 1 and ai_batch_concurrency() > 1
+
+    if batch_parallel:
+        sem = asyncio.Semaphore(ai_batch_concurrency())
+        # 每批独立调用链：并行下共享一个 list 会让链顺序变成"完成顺序"，
+        # 排障时看不出是第几批挂的。收口时按批次顺序拼接。
+        per_chunk_chain: List[list] = [[] for _ in chunks]
+        used_models: List[str] = [''] * len(chunks)
+        finished = 0
+
+        async def _run_one(i: int, chunk: str):
+            nonlocal finished
+            async with sem:
+                _check_cancelled(job_id)
+                content, in_tok, out_tok, used_model = await _call_ai_with_fallback(
+                    # ★ 并行下没有「前一批成功就从它起步」的记忆语义（批次同时起跑），
+                    #   每批都从候选环头开始；这是并行换来的代价，换来的是整体耗时减半。
+                    model, _build_chunk_prompt(i, chunk), timeout=120.0,
+                    sio=sio, job_id=job_id, round_label=f'批次 {i+1}/{len(chunks)}',
+                    final=False, call_chain=per_chunk_chain[i],
+                    bypass_cache=bypass_cache,
+                )
+                if is_call_failed(content):
+                    raise BatchChunkFailed(i, content, in_tok, out_tok)
+                results[i] = content
+                used_models[i] = used_model
+                finished += 1
+                if sio:
+                    from socket_handlers import emit_progress
+                    await emit_progress(
+                        sio, job_id, 'ai', int(10 + finished / len(chunks) * 80),
+                        f'AI处理中... ({finished}/{len(chunks)} 批已完成，并发 {ai_batch_concurrency()})')
+                return in_tok, out_tok
+
+        gathered = await asyncio.gather(
+            *(_run_one(i, c) for i, c in enumerate(chunks)),
+            return_exceptions=True,
         )
-        total_in += in_tok
-        total_out += out_tok
+        failures: list = []
+        for item in gathered:
+            if isinstance(item, BaseException):
+                if isinstance(item, BatchChunkFailed):
+                    total_in += item.in_tok
+                    total_out += item.out_tok
+                    failures.append((item.index,
+                                     _batch_failed_message(item.index, item.content)))
+                    continue
+                # 取消与未知异常一律原样上抛：except 成"继续跑"会把取消吞掉
+                raise item
+            total_in += item[0]
+            total_out += item[1]
+        for chain in per_chunk_chain:
+            call_chain.extend(chain)
+        if failures:
+            failures.sort(key=lambda f: f[0])
+            await _raise_batch_failure(failures)
+        # 合并阶段（分批汇总）用最后一批成功的模型，与串行的偏好语义对齐
+        preferred_model = next((m for m in reversed(used_models) if m), model)
+    else:
+        for i, chunk in enumerate(chunks):
+            # ★ 每批开始前检查取消标记
+            _check_cancelled(job_id)
 
-        # ★ 契约 C：分批模式 fail-fast（2026-10-13 修复 A1）
-        #   任一批返回失败哨兵就整份失败：合并时哨兵串被 '# 分批处理结果' 标题前缀
-        #   顶到正文里，两处调用方的 result_text.lstrip().startswith('[处理失败')
-        #   防线在分批模式下永远不成立 → 任务标 completed、残缺文档写进
-        #   jobs.result_text 与 summary_history。宁可显式失败让用户重试。
-        #   单批模式保持原样（调用方有哨兵防线）。
-        if len(chunks) > 1 and is_call_failed(content):
-            detail = _strip_sentinel(content)
-            msg = (f'第 {i + 1}/{len(chunks)} 批 AI 处理失败：{detail}；'
-                   f'分批总结已中止，不写入残缺结果（本次已消耗 token 已记账）。'
-                   f'可重试该任务，或在「模型管理」换用可用模型/检查 Key 与额度后重新总结。')
-            logger.error(f'[{job_id}] {msg}')
+            pct = int(10 + (i + 1) / len(chunks) * 80)
             if sio:
-                from socket_handlers import emit_log
-                await emit_log(sio, job_id, f'❌ {msg}')
-            # 调用链照实回填（排障要看"这次到底调了谁、哪一批挂了"）
-            if isinstance(ctx, dict):
-                ctx['call_chain'] = call_chain
-            _record_token_usage(model, total_in, total_out, job_id)
-            # ★ 抛在 emit_ai_token(done=True) 之前：不能把失败状态推成"AI 完成"，
-            #   更不能把半截合并结果播给前端。
-            raise Exception(msg)
+                from socket_handlers import emit_progress
+                await emit_progress(sio, job_id, 'ai', pct, f'AI处理中... ({i+1}/{len(chunks)})')
 
-        # 本批成功后记住它（失败的批不记忆，否则会把"已失效"传染给后续批次）
-        if not is_call_failed(content):
-            preferred_model = used_model
-        results.append(content)
+            content, in_tok, out_tok, used_model = await _call_ai_with_fallback(
+                preferred_model, _build_chunk_prompt(i, chunk), timeout=120.0,
+                sio=sio, job_id=job_id, round_label=f'批次 {i+1}/{len(chunks)}', final=False,
+                call_chain=call_chain, bypass_cache=bypass_cache,
+            )
+            total_in += in_tok
+            total_out += out_tok
+
+            # ★ 契约 C：分批模式 fail-fast（2026-10-13 修复 A1）
+            #   任一批返回失败哨兵就整份失败：合并时哨兵串被 '# 分批处理结果' 标题前缀
+            #   顶到正文里，两处调用方的 result_text.lstrip().startswith('[处理失败')
+            #   防线在分批模式下永远不成立 → 任务标 completed、残缺文档写进
+            #   jobs.result_text 与 summary_history。宁可显式失败让用户重试。
+            #   单批模式保持原样（调用方有哨兵防线）。
+            if len(chunks) > 1 and is_call_failed(content):
+                await _raise_batch_failure([(i, _batch_failed_message(i, content))])
+
+            # 本批成功后记住它（失败的批不记忆，否则会把"已失效"传染给后续批次）
+            if not is_call_failed(content):
+                preferred_model = used_model
+            results[i] = content
 
     # 合并结果
     if batch_whole:
@@ -1124,12 +1228,8 @@ async def correct_transcript(
     total_in = 0
     total_out = 0
 
-    for i, chunk in enumerate(chunks):
-        pct = int((i + 1) / len(chunks) * 100)
-        if sio:
-            from socket_handlers import emit_progress
-            await emit_progress(sio, job_id, 'correct', pct, f'AI 校正中... ({i+1}/{len(chunks)})')
-
+    async def _call_chunk(i: int, chunk: str):
+        """单块校正调用（只有 IO，无共享状态——所以可以并行）。"""
         rules = _CORRECTION_PROMPTS.get(domain, _CORRECTION_PROMPTS['default'])
         prompt = f"""以下是语音识别（ASR）转录的文本。请校正其中的明显错误：
 
@@ -1137,12 +1237,53 @@ async def correct_transcript(
 
 【待校正文本】
 {chunk}"""
-
-        content, in_tok, out_tok = await _call_ai(
+        return await _call_ai(
             model_cfg, prompt, timeout=120.0,
             sio=sio, job_id=job_id, round_label=f'校正批次 {i+1}/{len(chunks)}',
             bypass_cache=bypass_cache, round_timeout=round_timeout,
         )
+
+    # ★ 分块并行（2026-11-01）：校验与统计（①②③④）**必须按块顺序串行**做——
+    #   它们读写同一份 stats/all_changed，并行会让计数与改动明细顺序错乱。
+    #   因此拆成两段：先并发把每块的原始返回拿到，再按序做校验与记账。
+    call_concurrency = ai_batch_concurrency()
+    raw_calls: List[tuple] = []
+    if len(chunks) > 1 and call_concurrency > 1:
+        sem = asyncio.Semaphore(call_concurrency)
+        finished = 0
+
+        async def _one(idx: int, chunk: str):
+            nonlocal finished
+            async with sem:
+                out = await _call_chunk(idx, chunk)
+                finished += 1
+                if sio:
+                    from socket_handlers import emit_progress
+                    await emit_progress(
+                        sio, job_id, 'correct', int(finished / len(chunks) * 100),
+                        f'AI 校正中... ({finished}/{len(chunks)} 批已完成，并发 {call_concurrency})')
+                return out
+
+        gathered = await asyncio.gather(
+            *(_one(i, c) for i, c in enumerate(chunks)),
+            return_exceptions=True,
+        )
+        # 按块顺序决定抛哪一个异常（取消/超时优先原样上抛，其余按首个失败块抛）
+        for item in gathered:
+            if isinstance(item, BaseException):
+                raise item
+        raw_calls = list(gathered)
+    else:
+        for i, chunk in enumerate(chunks):
+            pct = int((i + 1) / len(chunks) * 100)
+            if sio:
+                from socket_handlers import emit_progress
+                await emit_progress(sio, job_id, 'correct', pct,
+                                    f'AI 校正中... ({i+1}/{len(chunks)})')
+            raw_calls.append(await _call_chunk(i, chunk))
+
+    for i, (chunk, call) in enumerate(zip(chunks, raw_calls)):
+        content, in_tok, out_tok = call
 
         used = content
         # ① 失败标记检测：LLM 返回失败哨兵 → 回退原文

@@ -1208,3 +1208,174 @@ class TestAiProcessBatchSuccess:
 
         assert '第1批结果' in out and '第2批结果' in out
         assert (in_tok, out_tok) == (4, 6)
+
+
+# ── 分批并行（2026-11-01，AI_BATCH_CONCURRENCY）──────────────────────────
+# 背景：AI 总结占单任务总耗时约 60%（实测 362s 里 ~219s 在等一次流式吐 2 万字），
+# 而 80000 字的分批阈值让 2 万字转写永远走单路。并发后必须钉死两件事：
+# 1. 真的并发（峰值 > 1），且上限生效；
+# 2. 合并顺序仍按批次顺序，而不是「谁先完成谁在前」——否则正文顺序会乱。
+class TestAiBatchParallel:
+
+    LONG = '甲' * 25000   # word_count=500 → 20000 字/批 → 2 批
+
+    def test_concurrency_config(self, monkeypatch):
+        from services.ai_processor import ai_batch_concurrency
+        monkeypatch.delenv('AI_BATCH_CONCURRENCY', raising=False)
+        assert ai_batch_concurrency() == 2
+        monkeypatch.setenv('AI_BATCH_CONCURRENCY', '1')
+        assert ai_batch_concurrency() == 1
+        monkeypatch.setenv('AI_BATCH_CONCURRENCY', '9')
+        assert ai_batch_concurrency() == 4
+        monkeypatch.setenv('AI_BATCH_CONCURRENCY', 'oops')
+        assert ai_batch_concurrency() == 2
+
+    async def test_parallel_overlaps_and_preserves_order(self, monkeypatch):
+        """第 1 批故意更慢：若实现按完成顺序拼接，结果就会反过来。"""
+        monkeypatch.setenv('AI_BATCH_CONCURRENCY', '2')
+        state = {'in_flight': 0, 'peak': 0, 'started': []}
+
+        async def _fake(model, prompt, **kw):
+            is_first = '[第 1/2 部分]' in prompt
+            state['started'].append(1 if is_first else 2)
+            state['in_flight'] += 1
+            state['peak'] = max(state['peak'], state['in_flight'])
+            try:
+                await asyncio.sleep(0.05 if is_first else 0.01)
+            finally:
+                state['in_flight'] -= 1
+            return ('FIRST-BATCH' if is_first else 'SECOND-BATCH'), 2, 3, 'glm'
+
+        from services import ai_processor as ap
+        with patch("services.ai_processor.get_model_by_key", return_value=MOCK_CFG), \
+             patch("services.ai_processor._call_ai_with_fallback", side_effect=_fake), \
+             patch("services.ai_processor._record_token_usage"), \
+             patch("socket_handlers.emit_ai_token", new=AsyncMock()), \
+             patch("socket_handlers.emit_log", new=AsyncMock()), \
+             patch("socket_handlers.emit_progress", new=AsyncMock()):
+            out, in_tok, out_tok = await ap.ai_process(
+                self.LONG, dimensions={'word_count': '500'})
+
+        assert state['peak'] == 2, '两批必须真的同时在飞'
+        assert out.index('FIRST-BATCH') < out.index('SECOND-BATCH'), '合并顺序必须按批次'
+        assert (in_tok, out_tok) == (4, 6)
+
+    async def test_serial_when_concurrency_is_one(self, monkeypatch):
+        """AI_BATCH_CONCURRENCY=1 → 逐字节回退旧串行行为（峰值 1）。"""
+        monkeypatch.setenv('AI_BATCH_CONCURRENCY', '1')
+        state = {'in_flight': 0, 'peak': 0}
+
+        async def _fake(model, prompt, **kw):
+            state['in_flight'] += 1
+            state['peak'] = max(state['peak'], state['in_flight'])
+            try:
+                await asyncio.sleep(0.01)
+            finally:
+                state['in_flight'] -= 1
+            return '结果', 1, 1, 'glm'
+
+        from services import ai_processor as ap
+        with patch("services.ai_processor.get_model_by_key", return_value=MOCK_CFG), \
+             patch("services.ai_processor._call_ai_with_fallback", side_effect=_fake), \
+             patch("services.ai_processor._record_token_usage"), \
+             patch("socket_handlers.emit_ai_token", new=AsyncMock()), \
+             patch("socket_handlers.emit_log", new=AsyncMock()), \
+             patch("socket_handlers.emit_progress", new=AsyncMock()):
+            await ap.ai_process(self.LONG, dimensions={'word_count': '500'})
+
+        assert state['peak'] == 1
+
+    async def test_parallel_failure_names_the_batch_index(self, monkeypatch):
+        """并行下某批失败 → 仍要指名第几批，且不把哨兵串拼进正文。"""
+        monkeypatch.setenv('AI_BATCH_CONCURRENCY', '2')
+
+        async def _fake(model, prompt, **kw):
+            if '[第 2/2 部分]' in prompt:
+                return "[处理失败: 兜底环内全部模型失败——401 密钥无效]", 20, 7, 'glm'
+            return '正常批次', 10, 5, 'glm'
+
+        from services import ai_processor as ap
+        with patch("services.ai_processor.get_model_by_key", return_value=MOCK_CFG), \
+             patch("services.ai_processor._call_ai_with_fallback", side_effect=_fake), \
+             patch("services.ai_processor._record_token_usage") as rec, \
+             patch("socket_handlers.emit_ai_token", new=AsyncMock()) as emit_tok, \
+             patch("socket_handlers.emit_log", new=AsyncMock()), \
+             patch("socket_handlers.emit_progress", new=AsyncMock()):
+            with pytest.raises(Exception) as ei:
+                await ap.ai_process(self.LONG, dimensions={'word_count': '500'})
+
+        msg = str(ei.value)
+        assert '第 2/2 批' in msg and '401 密钥无效' in msg
+        assert not any(c.kwargs.get('done') for c in emit_tok.await_args_list)
+        rec.assert_called_once()
+        assert rec.call_args.args[1:3] == (30, 12)   # 两批 token 都记账
+
+
+# ── 校正分块并行（2026-11-01）────────────────────────────────────────────
+# 校正统计（failed_chunks / integrity_warnings / changed_lines）读写同一份
+# stats，**不能并行**——所以实现拆成「并发取原始返回」+「按块顺序校验记账」两段。
+# 这里钉死：调用真的并发、但输出与改动明细仍按块顺序。
+class TestCorrectTranscriptParallel:
+
+    LINE_A = 'A' * 5000
+    LINE_B = 'B' * 5000
+
+    def test_concurrency_config_shared_with_summary(self, monkeypatch):
+        from services.ai_processor import ai_batch_concurrency
+        monkeypatch.setenv('AI_BATCH_CONCURRENCY', '3')
+        assert ai_batch_concurrency() == 3
+
+    async def test_parallel_calls_keep_block_order(self, monkeypatch):
+        """第 1 块故意更慢：若实现按完成顺序拼接，校正结果就会错位。"""
+        monkeypatch.setenv('AI_BATCH_CONCURRENCY', '2')
+        state = {'in_flight': 0, 'peak': 0}
+
+        async def _fake_cfg_ai(model_cfg, prompt, **kw):
+            is_first = self.LINE_A in prompt
+            state['in_flight'] += 1
+            state['peak'] = max(state['peak'], state['in_flight'])
+            try:
+                await asyncio.sleep(0.05 if is_first else 0.01)
+            finally:
+                state['in_flight'] -= 1
+            # 只改末尾，长度变化远小于 30%（不触发 length_warnings）
+            return (('A' * 4990 + '改甲') if is_first else ('B' * 4990 + '改乙')), 1, 1
+
+        from services import ai_processor as ap
+        with patch("services.ai_processor.get_model_by_key", return_value=MOCK_CFG), \
+             patch("services.ai_processor._record_token_usage"):
+            with patch.object(ap, "_call_ai", side_effect=_fake_cfg_ai):
+                text, in_tok, out_tok, stats = await ap.correct_transcript(
+                    f'{self.LINE_A}\n{self.LINE_B}', model='glm')
+
+        assert state['peak'] == 2, '两块必须真的同时在飞'
+        first, second = text.split('\n')
+        assert first.endswith('改甲') and second.endswith('改乙')
+        assert stats['total_chunks'] == 2
+        assert stats['failed_chunks'] == 0
+        assert stats['changed_count'] == 2
+        # 改动明细也按块顺序（第 1 块在前）
+        assert stats['changed_lines'][0]['after'].endswith('改甲')
+        assert stats['changed_lines'][1]['after'].endswith('改乙')
+
+    async def test_serial_when_concurrency_is_one(self, monkeypatch):
+        monkeypatch.setenv('AI_BATCH_CONCURRENCY', '1')
+        state = {'in_flight': 0, 'peak': 0}
+
+        async def _fake_cfg_ai(model_cfg, prompt, **kw):
+            state['in_flight'] += 1
+            state['peak'] = max(state['peak'], state['in_flight'])
+            try:
+                await asyncio.sleep(0.01)
+            finally:
+                state['in_flight'] -= 1
+            return prompt, 1, 1
+
+        from services import ai_processor as ap
+        with patch("services.ai_processor.get_model_by_key", return_value=MOCK_CFG), \
+             patch("services.ai_processor._record_token_usage"):
+            with patch.object(ap, "_call_ai", side_effect=_fake_cfg_ai):
+                await ap.correct_transcript(
+                    f'{self.LINE_A}\n{self.LINE_B}', model='glm')
+
+        assert state['peak'] == 1
