@@ -126,6 +126,25 @@ describe('ResultView 换任务时的加载竞态（待复核项 2）', () => {
     expect(wrapper.vm.summaryHistory).toEqual([{ version: 1 }])
   })
 
+  it('换任务加载失败：不保留上一条任务的正文/版本（否则错误卡说的是 B、内容却是 A）', async () => {
+    apiMocks.get.mockImplementation((id) => (id === 'job-1'
+      ? Promise.resolve(jobData('job-1', 1))
+      : Promise.reject(new Error('任务 job-2 不存在'))))
+    apiMocks.getSummaryHistory.mockResolvedValue({ versions: [{ version: 1 }] })
+
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.vm.job.id).toBe('job-1')
+
+    routeHolder.state.params.jobId = 'job-2'
+    await nextTick()
+    await flushPromises()
+
+    expect(wrapper.vm.job).toBeNull()
+    expect(wrapper.vm.summaryHistory).toEqual([])
+    expect(wrapper.vm.loadError).toContain('job-2')
+  })
+
   it('正常单次加载不受影响（非回归）', async () => {
     apiMocks.get.mockResolvedValue(jobData('job-1', 2))
     apiMocks.getSummaryHistory.mockResolvedValue({ versions: [{ version: 2 }, { version: 1 }] })

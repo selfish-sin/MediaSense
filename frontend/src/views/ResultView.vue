@@ -223,6 +223,19 @@ async function loadJob() {
   } catch (err) {
     if (reqId !== loadJobSeq || route.params.jobId !== jobId) return
     loadError.value = `任务详情加载失败：${err?.message || err}`
+    // ★ 换任务失败时不能继续展示**上一条任务**的正文/版本/转录：
+    //   错误卡说的是 B 加载失败，页面里却是 A 的内容，比空白更容易误读。
+    if (job.value?.id !== jobId) {
+      job.value = null
+      summaryHistory.value = []
+      activeVersion.value = 0
+      activeVersionResult.value = null
+      isStreaming.value = false
+      streamingText.value = ''
+      resetTranscriptState()
+      clearHits()
+      nextTick(buildToc)
+    }
   } finally {
     // 只有最后一次请求才有权复位 loading
     if (reqId === loadJobSeq) loading.value = false
