@@ -1,0 +1,216 @@
+"""LLM provider 级闸门测试（2026-11-01）。
+
+背景（真机故障）：追问首选 `阶跃星辰 step-5-preview` 返回
+`429 concurrency reached, current: 6, limit: 5` —— 账号级并发被占满，
+换到下一个候选立刻成功，但用户白等了 1 分 43 秒，体感就是"网络失败"。
+
+这里钉死三件事：
+1. 同 host 在飞请求数有上限（别自己把 provider 的账号级配额打穿）；
+2. 429 后该 host 进冷却，候选解析把它排到末位——**只降权、绝不剔除**；
+3. 冷却/闸门都是进程级状态，必须能 reset（否则跨用例互相污染）。
+"""
+
+import asyncio
+
+import pytest
+
+from services import llm_throttle
+
+
+@pytest.fixture(autouse=True)
+def _clean_throttle():
+    llm_throttle.reset()
+    yield
+    llm_throttle.reset()
+
+
+class TestHostOf:
+    def test_extracts_netloc(self):
+        assert llm_throttle.host_of('https://api.stepfun.com/step_plan/v1/chat/completions') \
+            == 'api.stepfun.com'
+
+    def test_keeps_port(self):
+        assert llm_throttle.host_of('http://127.0.0.1:8080/v1/chat') == '127.0.0.1:8080'
+
+    def test_empty_and_garbage_are_stable(self):
+        assert llm_throttle.host_of('') == ''
+        # 取不到 host 时退回原串，保证同一个坏 endpoint 的 key 稳定（否则冷却记不住）
+        assert llm_throttle.host_of('not-a-url') == 'not-a-url'
+
+
+class TestInflightGuard:
+    async def test_caps_concurrent_requests_per_host(self, monkeypatch):
+        monkeypatch.setenv('LLM_INFLIGHT_PER_HOST', '2')
+        llm_throttle.reset()
+        state = {'now': 0, 'peak': 0}
+
+        async def one():
+            async with llm_throttle.guard('https://a.example.com/v1/chat'):
+                state['now'] += 1
+                state['peak'] = max(state['peak'], state['now'])
+                await asyncio.sleep(0.02)
+                state['now'] -= 1
+
+        await asyncio.gather(*[one() for _ in range(6)])
+        assert state['peak'] == 2
+
+    async def test_different_hosts_do_not_block_each_other(self, monkeypatch):
+        monkeypatch.setenv('LLM_INFLIGHT_PER_HOST', '1')
+        llm_throttle.reset()
+        state = {'peak': 0, 'now': 0}
+
+        async def one(host):
+            async with llm_throttle.guard(f'https://{host}/v1/chat'):
+                state['now'] += 1
+                state['peak'] = max(state['peak'], state['now'])
+                await asyncio.sleep(0.02)
+                state['now'] -= 1
+
+        # 两个不同 host 各 1 路 → 峰值 2（闸是按 host 的，不该退化成全局串行）
+        await asyncio.gather(one('a.example.com'), one('b.example.com'))
+        assert state['peak'] == 2
+
+    async def test_zero_disables_guard(self, monkeypatch):
+        monkeypatch.setenv('LLM_INFLIGHT_PER_HOST', '0')
+        llm_throttle.reset()
+        state = {'now': 0, 'peak': 0}
+
+        async def one():
+            async with llm_throttle.guard('https://a.example.com/v1'):
+                state['now'] += 1
+                state['peak'] = max(state['peak'], state['now'])
+                await asyncio.sleep(0.01)
+                state['now'] -= 1
+
+        await asyncio.gather(*[one() for _ in range(4)])
+        assert state['peak'] == 4
+
+    async def test_slot_released_when_body_raises(self, monkeypatch):
+        """异常路径必须释放名额，否则一次失败会永久吃掉一个并发槽。"""
+        monkeypatch.setenv('LLM_INFLIGHT_PER_HOST', '1')
+        llm_throttle.reset()
+        with pytest.raises(RuntimeError):
+            async with llm_throttle.guard('https://a.example.com/v1'):
+                raise RuntimeError('boom')
+        # 还能再拿到名额（若泄漏这里会永久挂住 → 用 wait_for 兜底判定）
+        await asyncio.wait_for(
+            _use_slot('https://a.example.com/v1'), timeout=1.0,
+        )
+
+
+async def _use_slot(endpoint):
+    async with llm_throttle.guard(endpoint):
+        return True
+
+
+class TestRateLimitCooldown:
+    def test_note_starts_cooldown(self, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        endpoint = 'https://api.stepfun.com/step_plan/v1/chat/completions'
+        assert llm_throttle.cooling_remaining(endpoint) == 0
+        llm_throttle.note_rate_limited(endpoint)
+        assert llm_throttle.cooling_remaining(endpoint) > 25
+
+    def test_retry_after_wins_when_larger(self, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '10')
+        llm_throttle.reset()
+        endpoint = 'https://a.example.com/v1'
+        llm_throttle.note_rate_limited(endpoint, retry_after='42')
+        assert llm_throttle.cooling_remaining(endpoint) > 40
+
+    def test_retry_after_smaller_does_not_shorten(self, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '10')
+        llm_throttle.reset()
+        endpoint = 'https://a.example.com/v1'
+        llm_throttle.note_rate_limited(endpoint, retry_after='1')
+        assert llm_throttle.cooling_remaining(endpoint) > 9
+
+    def test_zero_disables_cooldown(self, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '0')
+        llm_throttle.reset()
+        endpoint = 'https://a.example.com/v1'
+        llm_throttle.note_rate_limited(endpoint)
+        assert llm_throttle.cooling_remaining(endpoint) == 0
+
+    def test_other_hosts_unaffected(self, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        llm_throttle.note_rate_limited('https://a.example.com/v1')
+        assert llm_throttle.cooling_remaining('https://b.example.com/v1') == 0
+
+
+class TestRankCandidates:
+    def test_cooling_host_moves_to_end(self, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        endpoints = {
+            'step': 'https://api.stepfun.com/x',
+            'gpt': 'https://fushengyunsuan.cn/v1',
+            'gem': 'https://other.cn/v1',
+        }
+        llm_throttle.note_rate_limited(endpoints['step'])
+        out = llm_throttle.rank_candidates(list(endpoints), endpoints.get)
+        assert out == ['gpt', 'gem', 'step']
+
+    def test_never_drops_candidates(self, monkeypatch):
+        """兜底环的意义是"总能试到一个"——降权不能变成剔除。"""
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        endpoints = {'only': 'https://a.example.com/v1'}
+        llm_throttle.note_rate_limited(endpoints['only'])
+        assert llm_throttle.rank_candidates(['only'], endpoints.get) == ['only']
+
+    def test_relative_order_kept(self, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        endpoints = {
+            'a': 'https://a.cn/v1', 'b': 'https://b.cn/v1',
+            'c': 'https://c.cn/v1', 'd': 'https://d.cn/v1',
+        }
+        llm_throttle.note_rate_limited(endpoints['b'])
+        llm_throttle.note_rate_limited(endpoints['d'])
+        out = llm_throttle.rank_candidates(['a', 'b', 'c', 'd'], endpoints.get)
+        assert out == ['a', 'c', 'b', 'd']   # 可用的相对顺序一字不动
+
+    def test_missing_endpoint_does_not_crash_or_reorder(self, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        endpoints = {'a': 'https://a.cn/v1'}
+        # 'ghost' 查不到 endpoint（模型已删）→ 保持原位，不抛异常
+        assert llm_throttle.rank_candidates(['ghost', 'a'], endpoints.get) == ['ghost', 'a']
+
+
+class TestResolveAiCandidatesCooldown:
+    """候选解析单点接入降权（四个 AI 入口与追问共享这一处）。"""
+
+    def test_cooled_model_goes_last_but_stays(self, db_path, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        monkeypatch.setattr('db.model_repo.get_connection', lambda: _conn(db_path))
+        from db import model_repo
+
+        model_repo.add_model(key='m1', name='M1', endpoint='https://a.cn/v1', api_key='k')
+        model_repo.add_model(key='m2', name='M2', endpoint='https://b.cn/v1', api_key='k')
+        model_repo.set_fallback_chain(['m1', 'm2'], enabled=True)
+
+        llm_throttle.note_rate_limited('https://a.cn/v1')
+        assert model_repo.resolve_ai_candidates('m1') == ['m2', 'm1']
+
+    def test_no_cooldown_keeps_original_order(self, db_path, monkeypatch):
+        llm_throttle.reset()
+        monkeypatch.setattr('db.model_repo.get_connection', lambda: _conn(db_path))
+        from db import model_repo
+
+        model_repo.add_model(key='m1', name='M1', endpoint='https://a.cn/v1', api_key='k')
+        model_repo.add_model(key='m2', name='M2', endpoint='https://b.cn/v1', api_key='k')
+        model_repo.set_fallback_chain(['m1', 'm2'], enabled=True)
+        assert model_repo.resolve_ai_candidates('m1') == ['m1', 'm2']
+
+
+def _conn(path):
+    import sqlite3
+
+    c = sqlite3.connect(str(path))
+    c.row_factory = sqlite3.Row
+    return c

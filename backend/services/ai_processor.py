@@ -18,6 +18,7 @@ from db.model_repo import (get_model_by_key, get_default_model_key, NO_MODEL_HIN
                            model_display_label)
 from db.database import get_connection
 from services import ai_cache
+from services import llm_throttle
 from services.prompts import (
     SUMMARY_PROMPTS, build_prompt_vars,
 )
@@ -137,6 +138,7 @@ async def _emit_cached_content(
     return content, 0, 0
 
 
+@llm_throttle.limited(lambda model_cfg, *a, **kw: (model_cfg or {}).get('endpoint', ''))
 async def _call_ai(
     model_cfg: Dict[str, Any],
     prompt: str,
@@ -243,6 +245,12 @@ async def _call_ai(
                         #   ResponseNotRead（"Attempted to access streaming response content..."），
                         #   把 4xx/5xx 真实原因（如无权访问分组）掩盖成莫名其妙的流错误
                         await resp.aread()
+                        # ★ 429 = 账号级并发/配额打满 → 该 host 短期降权（2026-11-01）
+                        if resp.status_code == 429:
+                            llm_throttle.note_rate_limited(
+                                model_cfg['endpoint'],
+                                getattr(resp, 'headers', {}).get('retry-after'),
+                            )
                     resp.raise_for_status()
                     async for line in resp.aiter_lines():
                         # ★ 时间型取消轮询：端点连上却不吐字（半死连接）时零 token，
@@ -1515,7 +1523,12 @@ async def _post_chat_once(
 
     headers = _build_headers(model_cfg)
     async with _httpx.AsyncClient(timeout=timeout, verify=_client_verify(model_cfg)) as client:
-        resp = await client.post(model_cfg['endpoint'], headers=headers, json=payload)
+        async with llm_throttle.guard(model_cfg['endpoint']):
+            resp = await client.post(model_cfg['endpoint'], headers=headers, json=payload)
+        if resp.status_code == 429:
+            llm_throttle.note_rate_limited(
+                model_cfg['endpoint'], getattr(resp, 'headers', {}).get('retry-after'),
+            )
         resp.raise_for_status()
         data = resp.json()
         # 链式安全取值：中转/推理类模型可能 200 但没有 content 字段（实测 2026-10-05）

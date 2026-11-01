@@ -219,15 +219,47 @@ def resolve_ai_candidates(model: str) -> List[str]:
     典型如"账号池耗尽"的 503，30 秒内不会恢复）。
 
     环未启用时只返回本次所选模型——保持"失败就失败"的既有行为，不擅自改语义。
+
+    ★ 429 降权（2026-11-01）：刚被限流的 host（账号级并发/配额打满）排到末位——
+      仍保留在候选里（兜底环的意义是"总能试到一个"），只是不再让每次调用都先
+      白撞一次 429。实测追问首选 stepfun 撞 `concurrency reached 6/5` 后白等 1m43s。
+      降权在**候选解析这一步**做，四个 AI 入口与追问自然共享，不必各自实现。
     """
     # 未指定模型时取默认（显式默认 → 库内首个可用 → config 末位兜底），
     # 不能直接用 config.DEFAULT_MODEL：它已留空，会解析出空模型名。
     primary = str(model or '').strip() or get_default_model_key()
     cfg = get_fallback_chain()
     if not cfg['enabled']:
-        return [primary]
-    seen = {primary}
-    return [primary] + [k for k in cfg['chain'] if not (k in seen or seen.add(k))]
+        candidates = [primary]
+    else:
+        seen = {primary}
+        candidates = [primary] + [k for k in cfg['chain'] if not (k in seen or seen.add(k))]
+
+    # 迟到导入：db 层不该在导入期依赖 services（且 llm_throttle 只是纯内存状态）
+    try:
+        from services import llm_throttle
+        endpoints = _endpoints_for(candidates)
+        return llm_throttle.rank_candidates(candidates, endpoints.get)
+    except Exception as e:  # 降权失败绝不能让"拿不到候选"这种致命后果发生
+        logger.warning(f'候选 429 降权失败（按原顺序使用）: {e}')
+        return candidates
+
+
+def _endpoints_for(keys) -> Dict[str, str]:
+    """批量取 endpoint（一次查询，避免每个候选各建一次连接）。"""
+    uniq = [k for k in dict.fromkeys(keys) if k]
+    if not uniq:
+        return {}
+    conn = get_connection()
+    try:
+        placeholders = ','.join('?' * len(uniq))
+        rows = conn.execute(
+            f'SELECT key, endpoint FROM model_configs WHERE key IN ({placeholders})',
+            uniq,
+        ).fetchall()
+        return {r['key']: (r['endpoint'] or '') for r in rows}
+    finally:
+        conn.close()
 
 
 def get_all_models() -> List[Dict[str, Any]]:

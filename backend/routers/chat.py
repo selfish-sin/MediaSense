@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from db.database import get_connection
 from db.job_repo import get_job
 from db.model_repo import get_model_by_key, get_default_model_key, NO_MODEL_HINT
+from services import llm_throttle
 from services.web_search import web_search_collect, fmt_sources, SearchOutcome
 from services.ctx_select import select_transcript_context, select_result_context
 from services.httpx_errors import (
@@ -1097,6 +1098,14 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
                                 # ★ 流式响应必须先读完整 body 才能读取 response.text 透出真实原因，
                                 #   否则 describe_http_response 访问未读流会抛 ResponseNotRead
                                 await resp.aread()
+                                # ★ 429 = 账号级并发/配额打满 → 该 host 短期降权（2026-11-01）：
+                                #   实测首选 stepfun 撞 6/5 后，下一个候选换 host 立刻成功；
+                                #   记冷却是为了让"下一次追问"不再先白撞一遍。
+                                if resp.status_code == 429:
+                                    llm_throttle.note_rate_limited(
+                                        cand_endpoint,
+                                        getattr(resp, 'headers', {}).get('retry-after'),
+                                    )
                                 # 只存**原始原因**：外层统一加「模型调用失败」前缀，
                                 # 否则多个候选串起来会变成「模型调用失败 模型调用失败 …」
                                 sink.update(ok=False, reason=describe_http_response(resp))
