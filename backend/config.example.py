@@ -87,6 +87,14 @@ SERVER_HOST = "0.0.0.0"
 # ★ 默认 2（实测稳态值）；设环境变量 MAX_CONCURRENT_JOBS=1 可改成严格串行。
 MAX_CONCURRENT_JOBS = max(1, int(os.getenv('MAX_CONCURRENT_JOBS', '2')))
 
+# ---- 批量 / AI 内部的并发（2026-11-01；都不在 config.py 里读，由各自模块按 env 解析）----
+# BATCH_CONCURRENCY：批量 URL 编排内的并发（默认 2，钳制 1~4）。设 1 = 旧的严格串行行为。
+#   B站风控压力由 downloader 的进程级共享冷却窗 + 匿名/yt-dlp 兜底吸收，不靠整批排队。
+# AI_BATCH_CONCURRENCY：同一任务内「分批总结 / 分块校正」的 AI 并发（默认 2，钳制 1~4）。
+#   设 1 = 旧的串行行为。上限 4，再高是 provider 限流（429）的净伤害。
+# BILI_SUBTITLE_URL_RETRY：B站字幕轨存在但 subtitle_url 为空时的重取次数（默认 2）。
+#   AI 字幕 URL 瞬时签发，重取一次常就能拿到；放弃等于白跑一次全量转录。
+
 # ============ 联网搜索 Key（services/web_search 链路用，从环境变量读取，避免泄露到 Git） ============
 # 链路：Ollama（免费主路径）→ Tavily → Firecrawl → DuckDuckGo（免 Key 兜底）。
 # 前三级配了 Key 才参与；留空即跳过该级。智谱 Web Search 已于 2026-10-07 移除。

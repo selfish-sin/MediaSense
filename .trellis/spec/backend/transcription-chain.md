@@ -359,6 +359,11 @@ Whisper **base 是链路里最弱一环**（`asr_whisper_model` 未设置时即�
 | `BILI_RISK_LONG_COOLDOWN` | 120s | 连续 412 达阈值后的长冷却窗 |
 | `BILI_RISK_STREAK_THRESHOLD` | 5 | 连续 412 几次后升级为长冷却 |
 | `BILI_SUBTITLE_MAX_ATTEMPTS` | 9 | 单轨字幕重试次数上限（受下方预算与连续降级提前收敛） |
+| `BILI_SUBTITLE_URL_RETRY` | 2 | **轨在但 `subtitle_url` 为空**时的重取次数（2026-11-01；见坑点 7.7） |
+| `BILI_SUBTITLE_URL_RETRY_DELAY` | 2s | 上述重取前的最小间隔（真正的等待由 412 冷却负责） |
+| `BILI_BUVID_FINGER_API` | 1 | 是否向官方 `finger/spi` 申领真 buvid3/b4；0 = 直接用随机指纹（测试期 conftest 关） |
+| `BATCH_CONCURRENCY` | 2（1~4） | 批量 URL 编排内并发；**1 = 旧的严格串行**（`routers/jobs_batch._batch_concurrency`） |
+| `AI_BATCH_CONCURRENCY` | 2（1~4） | 分批总结/分块校正的 AI 并发；**1 = 旧的串行**（`ai_processor.ai_batch_concurrency`） |
 | `BILI_SUBTITLE_RETRY_BUDGET` | 90s | 单轨重试累计耗时上限（时间闸；412 冷却等待计入） |
 | `BILI_SUBTITLE_DEGRADED_MAX_STREAK` | 3 | 连续几次"仅零星几条"即弃轨换候选 |
 | `BILI_SUBTITLE_RETRY_BASE` | 5s | 递增退避首步（attempt=2 的基准） |
@@ -611,6 +616,55 @@ locale 是 **cp936**，ffmpeg 输出是 **UTF-8**，stderr 里带中文文件名
 
 - 并发默认值按槽位区分（收费 4 / 免费 8），**不要再用一个全局 8**。
 - 补录串行改并发（上限 4），输出仍按原分片索引排序。
+
+### 7.7 轨在但 `subtitle_url` 为空 → 必须重取，不能一次放弃（2026-11-01 修复，勿回退）
+
+**现象**：批量任务日志 `⚠ 字幕轨 ai-zh 无下载地址，换下一条候选轨` → `字幕提取失败`
+→ 转全量转录。批量场景下每个视频因此白付一次完整 ASR（60 分钟音频 ≈ 2 分钟 + 云
+ASR 费用），是「批量慢」的重要来源之一（批次 `7e9c5973` 九个视频 43 分钟）。
+
+**真网定位（BV1z7aBzTEpi，同一时刻三种姿势对照）**：
+
+| 请求 | 结果 |
+|---|---|
+| `x/web-interface/nav`（带 Cookie） | 200 `isLogin: true` → **Cookie 有效，不是登录失效** |
+| `x/player/v2`（legacy，带 Cookie） | 200，`ai-zh` 轨**有合法 `subtitle_url`** |
+| `x/player/wbi/v2`（带 Cookie） | **412 request was banned** |
+| 匿名 `x/player/v2` | 200 但轨列表为空（AI 字幕必须登录） |
+
+**根因**：`subtitle_url` 是**瞬时签发**的——列表接口有时只回轨元数据、url 为空串，
+紧接着重发一次就能拿到。旧 `_acquire_bilibili_subtitle` 在 `if not urls: continue`
+处一次就弃轨（对比：拿到 url 但 body 残缺反而有 9 次重试，语义完全反了）。
+
+**修法**：空 url 时按 `_BILI_SUBTITLE_URL_RETRY`（默认 2）重取轨列表，间隔
+`_BILI_SUBTITLE_URL_RETRY_DELAY`（2s，真正的等待仍由 412 冷却决定）；仍是空才弃轨，
+且日志如实写明「重取 N 次仍无下载地址」。
+
+**同批修掉的 cookie/指纹缺陷（都是「看起来像 Cookie 坏了」的来源）**：
+1. `bilibili_cookies._parse_sessdata_expiry` 要求 `len(parts) == 2`，而真实 SESSDATA 是
+   **3 段** `<token>,<expires>,<hash>` → 恒返回 `None`，**过期检测从上线起从未生效**。
+   改为取末尾纯数字段（3 段时第 3 段是 hash，自然跳过）+ 秒/毫秒量级兼容。
+2. `_bili_headers` 把 `refresh_token` 当 Cookie 发出去（登录态续期凭证，且非标准 cookie
+   本身是异常指纹特征）；空值也一并跳过。
+3. `_ensure_buvid` 用**随机 UUID + "infoc"** 冒充 buvid3/b4。改为优先请求
+   `x/frontend/finger/spi` 取官方 `b_3`/`b_4` 并进程级缓存，接口不可用才回退随机
+   （指纹要"尽量真"，但不能变成硬依赖）。测试期 `conftest` 把 `_BUVID_FINGER_API`
+   置假——单测不该发真实网络请求。
+
+**验证锚点**：`tests/test_downloader.py::TestAcquireBilibiliSubtitle::
+test_retries_when_track_has_no_url` / `test_gives_up_after_url_retry_budget`、
+`tests/test_bilibili_cookies.py::TestParseSessdataExpiry`、`TestBiliFingerprint::
+test_refresh_token_never_sent_as_cookie`。
+
+### 7.8 批量并发与「思考型模型没有正文 token」（2026-11-01）
+
+- 批量 URL 由严格串行改 `BATCH_CONCURRENCY`（默认 2）。**412 冷却窗是进程级共享的**，
+  所以并发不会放大风控惩罚，只会让整批一起减速——这是敢开并发的前提。
+- 前端批量面板要显示「当前产出」时，**只订阅 `ai_token` 不够**：思考型模型（实测
+  minimax）先吐几分钟 `reasoning_content`、正文一条不出，面板看起来像卡死。必须同时
+  订阅 `ai_thinking`。
+- `emit_ai_token(done=True)` 那次的 `token` 是**完整正文**（不是增量），前端必须替换
+  而非追加，否则成品会变成「增量 + 全文」两份。
 
 ## 8. ASR 配置管理 API（模型管理页「ASR 模型」域，2026-09-15）
 
