@@ -35,6 +35,13 @@
 - `frontend/src/utils/socket.js`（`continueSummary` 增加 ack Promise）
 - `backend/socket_handlers.py`（`continue_summary` 返回 ack 结果）
 
+## 追加范围（用户本轮追加「体验层面也做」，U5–U8）
+
+- **U5 缩短工作台流程**：卡片顺序改为 输入 → 任务目标 → 总结配置 → 高级选项 → 开始；完整维度 + 提示词预览默认收起并记住展开状态（localStorage `yt_tool_dimension_panel_expanded`）；仅字幕模式隐藏总结配置卡与「AI 加工」区；说话人分离在不支持的引擎下禁用并说明。
+- **U6 失败状态常驻**：`settingsStore` 暴露 `configError`/`asrStatusError`（工作台常驻提示 + 重试）；历史页与结果页加载失败常驻原因 + 重试，后台刷新失败保留旧数据并标「更新失败 + 上次成功时间」。
+- **U7 历史页加强查找**：状态快捷筛选（全部/处理中/已完成/失败/已取消；「处理中」走后端 `statuses` 多值参数）；三个清空动作收进「管理」下拉；筛选变化同步使「全选当前筛选」失效。
+- **U8 长文阅读**：总结章节目录（h2/h3 ≥3 时从已渲染 DOM 生成，可折叠、点击跳段）；转录 tab 可搜索（命中高亮 + 上下翻）；结果页加载失败常驻。
+
 ## 风险与回滚
 
 - 风险等级：**M2**（跨前端两页 + 后端 socket 契约，需切片）。

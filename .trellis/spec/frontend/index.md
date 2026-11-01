@@ -101,6 +101,18 @@
 - `el-tooltip` / `el-popover` 包裹**内部带 `v-if`** 的元素时，条件为假会触发
   `[ElOnlyChild] no valid child node found` 警告 → `v-if` 要提到 tooltip 外层。
 
+### 操作反馈可信度（2026-11-02 固化）
+
+用户点的每个「成功」都必须有后端凭据，否则界面在说谎：
+
+- **提交类动作一律单飞**：入口函数第一行持锁、`finally` 释放（`HomeView.handleSubmit` 是范例）。**锁不能只在某个分支末尾置位**——批量分支在置位前就 `await` 返回时，slow response + 连点会重复提交整批。
+- **取消/确认统一走一个实现**：取消 = `composables/useJobCancel`（REST + 等回执 + 同任务在飞不重发）；预览确认 = `utils/socket.continueSummary`（socket **ack**，服务端 handler 返回 dict，客户端 6s 超时兜底）。**禁止** `emit()` 后立刻改本地状态。
+- **取消是终态，不是「没跑过」**：成功后只写 `cancelled/isProcessing=false`，**不要 `jobStore.reset()`**；失败必须保留任务卡与进度，让用户看得见、能重试。
+- **同一页面同类数据各自成态**：如结果页转录三版本（corrected/raw/clean）各持 `idle/loading/ready/error/absent`，**失败/为空绝不回退到另一份数据**——「标签写 A、内容其实是 B」比报错更糟。
+- **复制/下载对象跟随当前可见内容**：主操作文案随 tab 切（复制总结/复制转录）；无可复制内容时 `ElMessage.warning(原因)`，不要静默禁用按钮。
+- **初次加载失败要常驻**：`loadError` + 重试 + （后台刷新）保留旧数据并标「更新失败 + 上次成功时间」；只弹一条会消失的 `ElMessage` 等于没提示。
+- **需要插入 DOM 高亮的纯文本必须走 `v-html`（内容先转义）**：搜索用 TreeWalker 插 `<mark>`，若文本由 Vue 的文本插值管理，下次 patch 会把高亮拆坏/覆盖。
+
 ### 主题 / 皮肤 / 效果（2026-10-05 固化）
 
 - **`--app-*` token 名与语义冻结**：21 个组件直接 `var(--app-*)` 消费，改 token 名＝全站回归。新增 token 只增不改；确需改语义时先加别名过渡。
