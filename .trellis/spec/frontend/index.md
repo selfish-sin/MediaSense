@@ -41,6 +41,12 @@
   但实测副作用更糟：从工作台点历史会落到一篇旧详情；详情页「返回」只能 back() 回菜单页，
   形成「菜单页 ⇄ 详情页」死循环（2026-10-21 用户报告）。丢位置的原始诉求已由
   keep-alive + `useScrollMemory` 覆盖（列表实例带页码/关键词/滚动位置一起缓存）。
+- **★ 窄屏页头不能让标题被压成竖排（2026-11-02）**：`.page-header` 是 `flex-wrap` + 右侧操作区，
+  `.page-header-text` 若只有 `flex: 1 1 0%; min-width: 0`，760px 下会缩到十几 px ——
+  标题与说明**一个字一行**竖着排，整张卡被撑到 700px 高（真机实测，历史页）。必须给可读下限
+  `min-width: min(220px, 100%)`：宽度不够时整块换行，而不是把文字挤成竖条。
+- **★ 吸顶工具栏要有窄屏退路（2026-11-02）**：结果页 `.result-toolbar` 在 1080px 是单行 49px（可吸顶），
+  但 ≤900px 会折成 3 行，吸顶等于吃掉半屏正文 → 媒体查询里改回 `position: static`。
 - **★ 结果页「返回」禁止裸 `router.back()`**（2026-10-21 修）：深链/刷新进来时没有应用内上一页
   （`history.state.back == null`），back() 会把用户甩出应用或原地不动。
   统一走 `navMemory.resolveResultBackTarget(window.history.state)`：无上一页 → `push('/history')`，
@@ -112,6 +118,20 @@
 - **复制/下载对象跟随当前可见内容**：主操作文案随 tab 切（复制总结/复制转录）；无可复制内容时 `ElMessage.warning(原因)`，不要静默禁用按钮。
 - **初次加载失败要常驻**：`loadError` + 重试 + （后台刷新）保留旧数据并标「更新失败 + 上次成功时间」；只弹一条会消失的 `ElMessage` 等于没提示。
 - **需要插入 DOM 高亮的纯文本必须走 `v-html`（内容先转义）**：搜索用 TreeWalker 插 `<mark>`，若文本由 Vue 的文本插值管理，下次 patch 会把高亮拆坏/覆盖。
+
+### 偏好持久化与键盘可达（2026-11-02 固化）
+
+- **工作台偏好自动记住，不设「保存为默认」**：`settingsStore` 把 `selectedDimensions / selectedSummaryType /
+  outputOptions / doSummary / selectedModel` 合并写进 `mediasense_workbench_prefs`（400ms 去抖）。
+  恢复顺序固定：后端 defaults → 叠加本地偏好（`init()` 末尾调 `restoreWorkbenchPrefs`），
+  因为「偏好里的档位是否还合法」只能靠后端维度表判断（`sanitizePrefDimensions` 丢弃已下线档位）。
+- **单次任务内容不进偏好**：提示词覆盖、维度自定义指引、编辑草稿都是「这一次任务」的东西，
+  写进全局偏好会让上次的临时指令悄悄变成默认。
+- **恢复默认必须有落点**：`backendDefaults` 记住后端 defaults，`resetWorkbenchPrefs()` 回到它并清 storage；
+  入口放在**两种任务目标下都渲染**的卡片上（仅字幕模式会隐藏总结配置卡，挂那边就点不到）。
+- **可点的 chip / tab 一律用原生 `button`**（不是 div + @click）：键盘可 Tab 到、Enter/Space 可触发，
+  顺带补 `aria-pressed` / `role="tab"` + `aria-selected` + `:focus-visible` 描边。
+  **坑**：button 不继承字体，必须写 `font-family: inherit`，否则 chip 变浏览器默认 Serif。
 
 ### 主题 / 皮肤 / 效果（2026-10-05 固化）
 
