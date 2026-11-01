@@ -504,8 +504,12 @@ async def fetch_available_models(key: str = None, endpoint: str = None, api_key:
         raise HTTPException(status_code=400, detail="缺少 endpoint 参数")
 
     headers = {}
+    # ★ 记录本次是否真的带了密钥：空密钥直发会被服务商 401「请携带密钥」，
+    #   用户却以为是自己存过的密钥没生效——报错时必须点破这一层
+    sent_auth = False
     if auth_type == 'bearer' and auth_key:
         headers["Authorization"] = f"Bearer {auth_key}"
+        sent_auth = True
 
     try:
         # ★ 端点先统一补全再推导 /models：用户手填一般是裸域名或 /v1，
@@ -540,7 +544,14 @@ async def fetch_available_models(key: str = None, endpoint: str = None, api_key:
                 response["ssl_bypassed"] = True
             return response
         reason = _extract_api_error(text)
-        return {"models": [], "error": f"获取失败: HTTP {resp.status_code}（{models_url}）：{reason}"}
+        error = f"获取失败: HTTP {resp.status_code}（{models_url}）：{reason}"
+        if resp.status_code in (401, 403) and not sent_auth:
+            # 不拦截无密钥请求本身（部分中转站允许匿名拉模型列表），
+            # 只在服务商明确拒绝时把修法说清楚
+            error += ("——本次请求未携带 API Key（密钥栏为空，或认证类型不是 Bearer）："
+                      "填好密钥后再获取；已保存过密钥的模型，直接点列表行内的"
+                      "刷新按钮会自动沿用已存密钥")
+        return {"models": [], "error": error}
     except httpx.TimeoutException:
         logger.error(f"获取模型列表超时: {models_url}")
         return {"models": [], "error": f"请求超时（{models_url}），请检查网络或代理"}

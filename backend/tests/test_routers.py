@@ -799,6 +799,21 @@ class TestModelsRouter:
         resp = client.post("/api/models/fetch", params={
             "endpoint": "https://x.com/v1/chat/completions", "api_key": "sk-test"})
         assert "Incorrect API key" in resp.json()["error"]
+        # 带了密钥的 401 是密钥本身的问题，不再叠加「未携带密钥」提示
+        assert "未携带 API Key" not in resp.json()["error"]
+
+    @patch("routers.models.httpx.AsyncClient")
+    def test_fetch_401_without_key_points_to_action(self, mock_cls, client):
+        # ★ 空密钥直发：服务商报「请携带密钥」，用户却以为存过的密钥没生效——
+        #   错误信息必须点明本次没带密钥，并给出两条修法（填表单 / 点行内刷新）
+        mock_cls.return_value = self._fake_fetch_client(
+            401, '{"error":{"message":"login fail: Please carry the API secret key (1004)"}}')
+        resp = client.post("/api/models/fetch", params={
+            "endpoint": "https://api.minimax.cn/v1/chat/completions", "api_key": ""})
+        err = resp.json()["error"]
+        assert "login fail" in err          # 服务端真实原因仍在
+        assert "未携带 API Key" in err       # 点破根因
+        assert "刷新按钮" in err             # 已存密钥模型的出路
 
     @patch("routers.models.httpx.AsyncClient")
     def test_fetch_timeout_message(self, mock_cls, client):
