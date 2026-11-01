@@ -111,7 +111,7 @@ async def resummarize_job(job_id: str, body: dict):
 
     # 运行AI处理
     try:
-        from services.ai_processor import ai_process, generate_tags
+        from services.ai_processor import ai_process
         from main import sio
 
         ai_ctx: dict = {}
@@ -142,20 +142,11 @@ async def resummarize_job(job_id: str, body: dict):
         with open(result_md_path, 'w', encoding='utf-8') as f:
             f.write(result_text)
 
-        # 自动打标签
-        #   ★ 契约（2026-10-13）：generate_tags 返回 None = 调用失败（兜底环全挂），
-        #     返回 [] = 调用成功但没解析出标签。失败时**保留任务原有标签**——
-        #     此前一律当 [] 写库，用户点一次「生成标签」就把已有标签清空了。
-        tags = None
-        try:
-            tags = await generate_tags(text_content, model=used_model, sio=sio, job_id=job_id,
-                                       bypass_cache=True)
-        except Exception as e:
-            logger.warning(f"任务 {job_id} 自动打标签异常: {e}")
-            tags = None
-        if tags is None:
-            tags = list(job.get('tags') or [])
-            logger.warning(f"任务 {job_id} 自动打标签失败，已保留原有标签（{len(tags)} 个）")
+        # ★ 自动打标签已下线（2026-11-01）：产品侧的标签功能早已撤掉（前端零调用方），
+        #   这里却仍在每次「重新总结」后多发一次完整 LLM 调用。改为**沿用任务原有标签**：
+        #   版本记录与 jobs.tags 都不被改写（端点 POST /generate-tags、PUT /tags 保留，
+        #   用户仍可显式触发，只是不再自动跑）。
+        tags = list(job.get('tags') or [])
 
         # 更新job
         new_files = dict(files)

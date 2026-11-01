@@ -1018,7 +1018,7 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
     )
     from services.downloader import prevent_sleep, allow_sleep
     from services.ai_processor import (
-        ai_process, generate_tags, TaskCancelledError,
+        ai_process, TaskCancelledError,
     )
     from services.research_processor import research_process
 
@@ -1035,6 +1035,11 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
         if not job:
             logger.error(f"任务 {job_id} 不存在")
             return sem_state['held']
+
+        # ★ 已有标签快照（2026-11-01）：自动打标签下线后，任务收尾不再产出新标签，
+        #   但也**绝不能把已有标签清空**（用户手动打过 / 历史任务留下 / 端点写入的）。
+        #   收尾写库时一律沿用这份快照。
+        existing_tags = list(job.get('tags') or [])
 
         options = job.get('options', {})
         if isinstance(options, str):
@@ -1396,18 +1401,12 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
             result['result_text'] = result_text
             result['token_usage'] = {'input': in_tok, 'output': out_tok}
 
-            # 自动打标签
-            #   ★ 契约（2026-10-13）：generate_tags 返回 None = 调用失败（兜底环全挂），
-            #     返回 [] = 调用成功但没解析出标签。标签是锦上添花，失败不拖垮主流程，
-            #     但必须可见——否则用户看到"任务成功"却没有任何标签，也无从判断原因。
-            tags = await generate_tags(text_content, model=model, sio=sio, job_id=job_id,
-                                       bypass_cache=_bypass_cache)
-            if tags is None:
-                logger.warning(f"任务 {job_id} 自动打标签失败（模型全部候选不可用）")
-                await emit_log(sio, job_id, '⚠ 自动打标签失败：模型全部候选不可用，本次结果不含标签（不影响总结内容）')
-            elif tags:
-                result['tags'] = tags
-                await emit_log(sio, job_id, f'标签: {", ".join(tags)}')
+            # ★ 自动打标签已下线（2026-11-01）：产品侧的标签功能早已撤掉
+            #   （前端 generateTags/updateTags 零调用方），但管线里仍在每个总结任务
+            #   末尾多发一次完整 LLM 调用——实测还常因首选模型只吐思考过程而换模型重试
+            #   一次。纯浪费：多一次计费 + 多几秒，对批量任务尤其明显。
+            #   端点 POST /generate-tags、PUT /tags 与 tags 列保留（历史数据/导出件
+            #   的「标签」行仍要能显示），只是不再自动触发。
 
         # ===== 完成 =====
         # ★ 取消竞态：收尾前再查一次；若已取消则不写结果、不推 success
@@ -1441,9 +1440,10 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
             })
             return sem_state['held']
 
+        # tags 刻意不出现在 update_job 的参数里：不带该字段 = 不改写，
+        # 保留用户/历史写入的标签（此前每次收尾都传 tags=[] 会把它清空）。
         update_job(job_id, title=result.get('title', title),
                    platform=result.get('platform', platform),
-                   tags=result.get('tags', []),
                    result_text=result.get('result_text', ''))
 
         # ★ 总结保存到 summary_history（2026-10-13 修复 P0）
@@ -1455,7 +1455,7 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
                 job_id=job_id,
                 summary_type=summary_type, model=model,
                 result_text=result['result_text'],
-                tags=result.get('tags', []),
+                tags=existing_tags,
                 token_usage=result.get('token_usage', {}),
                 files=result.get('files', {}),
             )

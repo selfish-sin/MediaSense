@@ -60,7 +60,7 @@ class TestProcessJob:
         jid = self._make_job()
         # ★ 空转录防线（2026-10-06）：摘要前会读 txt 并拒绝空文本——
         #   测试装置必须给真实正文，不能靠 _read_text 的 OSError 兜底拿 ''
-        with patch("main.get_job") as mj, patch("main.update_job"), \
+        with patch("main.get_job") as mj, patch("main.update_job") as update_job_mock, \
              patch("main.finish_job") as mf, \
              patch(MOCK_HANDLE, return_value=(Path("/t.txt"),Path("/t.srt"))), \
              patch(MOCK_AI, new_callable=AsyncMock) as mai, \
@@ -78,6 +78,11 @@ class TestProcessJob:
             mtg.return_value = ["t1"]
             asyncio.run(process_job(jid))
             mai.assert_called_once()
+            # ★ 2026-11-01：自动打标签已下线——总结收尾不得再发一次 LLM 调用
+            #   （此前每个总结任务末尾都白跑一次，常因首选模型只吐思考过程而换模型重试）
+            mtg.assert_not_called()
+            # 但已有标签不能被清空：update_job 收尾时**不得带 tags 字段**
+            assert all('tags' not in c.kwargs for c in update_job_mock.call_args_list)
             mf.assert_called()
 
     def test_text_preview(self):

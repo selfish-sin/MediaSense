@@ -518,7 +518,6 @@ class TestResummarizeRouter:
         mock_get.return_value = self._job(tmp_path, status="failed")
         with patch("services.ai_processor.ai_process",
                    new=AsyncMock(return_value=("结果内容", 10, 20))), \
-             patch("services.ai_processor.generate_tags", new=AsyncMock(return_value=["tag"])), \
              patch("db.job_repo.save_summary_version", return_value=True), \
              patch("main.sio", None):
             resp = client.post("/api/jobs/j1/summarize", json={"model": "m1"})
@@ -526,6 +525,28 @@ class TestResummarizeRouter:
         assert resp.json()["result_text"] == "结果内容"
         # 任务被标记回 completed
         assert any(c.kwargs.get("status") == "completed" for c in mock_update.call_args_list)
+
+    @patch("routers.jobs_ai.get_job")
+    @patch("routers.jobs_ai.update_job")
+    def test_resummarize_no_longer_auto_tags(self, mock_update, mock_get, client, tmp_path):
+        """★ 2026-11-01：自动打标签已下线——重新总结后**不得**再发一次 LLM 调用，
+        且任务原有标签必须原样保留（不能被清空）。"""
+        job = self._job(tmp_path, status="completed")
+        job["tags"] = ["已有标签"]
+        mock_get.return_value = job
+
+        with patch("services.ai_processor.ai_process",
+                   new=AsyncMock(return_value=("新正文", 1, 1))), \
+             patch("services.ai_processor.generate_tags",
+                   new=AsyncMock(return_value=["不该出现"])) as mock_tags, \
+             patch("routers.jobs_ai.append_summary_version", return_value=2) as mock_append, \
+             patch("main.sio", None):
+            resp = client.post("/api/jobs/j1/summarize", json={"model": "m1"})
+
+        assert resp.status_code == 200
+        mock_tags.assert_not_called()
+        assert resp.json()["tags"] == ["已有标签"]
+        assert mock_append.call_args.kwargs["tags"] == ["已有标签"]
 
     @patch("routers.jobs_ai.get_job")
     @patch("routers.jobs_ai.update_job")
