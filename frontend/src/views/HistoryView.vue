@@ -105,7 +105,7 @@ function invalidateSelectAll(reason) {
 /** 批量操作前的兜底闸门：全选集合过期时拒绝执行，绝不按旧集合删/导出 */
 function guardSelectAllFresh() {
   if (!isSelectAllStale()) return false
-  invalidateSelectAll('关键词已改变，「全选当前筛选」已失效：请重新全选后再批量操作')
+  invalidateSelectAll('筛选条件已改变，「全选当前筛选」已失效：请重新全选后再批量操作')
   return true
 }
 
@@ -623,14 +623,14 @@ onActivated(() => {
         <el-button size="small" plain :loading="selectAllLoading" @click="handleSelectAllFiltered">
           全选当前筛选（{{ total }} 项）
         </el-button>
-        <span class="select-all-bar__hint">逐行勾选可跨页累积；「全选当前筛选」改关键词后失效，需重新全选</span>
+        <span class="select-all-bar__hint">逐行勾选可跨页累积；「全选当前筛选」在关键词或状态筛选改变后失效，需重新全选</span>
       </div>
 
       <!-- 批量操作栏（有任务时常驻，未选中时按钮禁用；若选中才渲染，首次勾选会突然插入把表格顶下去）
            allFilteredJobs 全选模式下当前页可能为空，所以带 activeSelection 条件兜底 -->
       <div v-if="jobs.length > 0 || activeSelection.length > 0" class="batch-toolbar">
         <span class="batch-toolbar__count">
-          已选 {{ activeSelection.length }} 项{{ isSelectAllStale() ? '（关键词已改，将失效）' : (selectAllMode ? '（当前筛选全部）' : '') }}
+          已选 {{ activeSelection.length }} 项{{ isSelectAllStale() ? '（筛选已改，将失效）' : (selectAllMode ? '（当前筛选全部）' : '') }}
         </span>
         <el-button size="small" type="warning" :disabled="!activeSelection.length" @click="handleBatchCancel">
           批量取消（{{ activeSelection.filter(j => activeStatuses.includes(j.status)).length }}）

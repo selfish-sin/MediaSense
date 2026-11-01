@@ -38,7 +38,7 @@ watch(() => settings.jobGoal, (goal) => {
           <span class="mode-dot" aria-hidden="true"></span>
           <span class="adv-switch-meta">
             <span class="adv-switch-name">总结成文</span>
-            <span class="adv-switch-desc">转录/字幕 → AI 总结 → 打标签，结果可追问与导出</span>
+            <span class="adv-switch-desc">转录/字幕 → AI 总结，结果可追问与导出</span>
           </span>
         </label>
         <label class="mode-card" :class="{ on: settings.jobGoal === 'subtitle_only' }">
@@ -53,7 +53,7 @@ watch(() => settings.jobGoal, (goal) => {
 
       <!-- ★ 具体提示：得到什么/不做什么/抽查仍开，选中即见，不留猜测 -->
       <p v-if="settings.jobGoal === 'subtitle_only'" class="adv-mode-hint">
-        完成后得到 SRT 字幕 + 转录文本，可在结果页下载；不做 AI 总结、不打标签、不消耗总结 token。
+        完成后得到 SRT 字幕 + 转录文本，可在结果页下载；不做 AI 总结、不消耗总结 token。
         B站字幕拿到后仍会做内容抽查（防旧字幕）；文本来源选「自动」时，平台字幕拿不到会自动转录。
       </p>
 

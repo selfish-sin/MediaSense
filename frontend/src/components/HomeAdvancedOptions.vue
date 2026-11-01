@@ -1,9 +1,10 @@
 <script setup>
 /**
- * 工作台「高级选项」卡片（HomeView 拆分 slice-2，2026-09-12；v4 三区重构 2026-09-13）
+ * 工作台「高级选项」卡片（HomeView 拆分 slice-2，2026-09-12；v4 三区重构 2026-09-13；
+ * 2026-11-02 U5：区块①「任务目标」抽到 HomeGoalPanel 并提到输入区下方，这里只剩两个区块）
  * - 自持：settings/modelStore（Pinia 全局）+ 引擎提示 computed
- * - 三区管线：① 任务目标（模式卡+输出素材随模式展开） ② 文本获取与转录 ③ AI 加工
- * - outputOptions 在 settingsStore（结果页下载素材过滤 + video→download_video 提交映射）
+ * - 两区管线：② 文本获取与转录 ③ AI 加工（仅 `settings.doSummary` 时渲染——仅字幕模式整块隐藏）
+ * - outputOptions 已迁至 HomeGoalPanel（v-model 仍写 settingsStore）
  * - 「AI 模型」手动选择时 emit('touch-model')，父组件据此停止按字数自动推荐
  * - 「转录引擎」手动选择时调 settingsStore.touchEngine()，之后不再被后端推荐值覆盖
  */
