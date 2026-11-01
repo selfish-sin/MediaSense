@@ -239,28 +239,34 @@ function downloadPreview() {
         <span class="dim-desc">{{ dim.desc }}</span>
         <el-tag v-if="hasCustomDimension(dim.key)" type="success" size="small" style="margin-left: 6px;">含自定义</el-tag>
       </div>
-      <div class="module-chips">
-        <div
+      <div class="module-chips" role="group" :aria-label="dim.label">
+        <!-- ★ 2026-11-02（U10）：chip 用原生 button —— 原本是 div + @click，
+             键盘 Tab 到不了、Enter/Space 无反应，纯键盘用户选不了维度 -->
+        <button
           v-for="m in dim.modules"
           :key="m.key"
+          type="button"
           class="module-chip"
           :class="{ active: isSelected(dim.key, m.key) }"
           :title="m.desc"
+          :aria-pressed="isSelected(dim.key, m.key)"
           @click="selectModule(dim.key, m.key)"
         >
           <span class="module-name">{{ m.name }}</span>
           <el-icon v-if="m.is_customized" class="customized-badge" title="此模块已在模板编辑器中自定义"><Pencil /></el-icon>
-        </div>
+        </button>
         <!-- + 自定义按钮（工作台语境专用，模板页编辑器可关） -->
-        <div
+        <button
           v-if="showCustomAdd"
+          type="button"
           class="module-chip custom-add"
           :class="{ active: hasCustomDimension(dim.key) }"
+          :aria-pressed="hasCustomDimension(dim.key)"
           @click="openCustomDialog(dim.key)"
           title="为该维度添加自定义指引"
         >
           <span class="module-name">+ 自定义</span>
-        </div>
+        </button>
       </div>
     </div>
 
@@ -470,6 +476,8 @@ function downloadPreview() {
   border: 1px solid var(--app-chip-border);
   border-radius: 5px;
   cursor: pointer;
+  /* button 默认字体不继承：不写会变成浏览器默认 Serif */
+  font-family: inherit;
   font-size: 11px;
   transition: all 0.15s;
   background: var(--app-chip-bg);

@@ -1110,8 +1110,11 @@ h2, h3 { color: var(--app-text-heading) !important; }
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* ★ 2026-11-02：flex-basis 0 会让标题块被右侧操作区压到只剩十几 px，
+     窄窗口下标题与说明**一个字一行**竖着排（760px 实测，历史页整张卡被撑到 700px 高）。
+     给一个可读下限：剩余宽度不够时 flex-wrap 让整块换行，而不是把文字挤成竖排。 */
   flex: 1 1 0%;
-  min-width: 0;
+  min-width: min(220px, 100%);
 }
 .page-title {
   margin: 0;

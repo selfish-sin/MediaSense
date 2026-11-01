@@ -8,6 +8,7 @@ import { useModelStore } from '../stores/modelStore'
 import { effectiveModelKey, modelKeyLabel } from '../utils/modelDisplay'
 import { summaryTypeLabel } from '../utils/summaryType'
 import { useRafMarkdown } from '../composables/useMarkdownRender'
+import { useJobCancel } from '../composables/useJobCancel'
 import { renderInline } from '../utils/markdown'
 import { copyText } from '../utils/clipboard'
 import { createFailureNotifier, isDialogCancel } from '../utils/errorNotice'
@@ -210,6 +211,8 @@ async function loadJob() {
     // 回包时已切到别的任务 → 丢弃，绝不覆盖用户正在看的任务
     if (reqId !== loadJobSeq || route.params.jobId !== jobId) return
     job.value = jobData
+    // 失败/取消时自动展开技术信息（原因、来源、日志都在里面）
+    techOpen.value = ['failed', 'cancelled'].includes(jobData.status)
     await loadSummaryHistory()
     // ★ do_summary=false 或无总结结果但有转录文本时，默认落到转录 tab
     //   避免结果页空荡荡，让用户能看到转录/校正内容
@@ -779,20 +782,37 @@ function formatTime(time) {
   return new Date(time).toLocaleString()
 }
 
+// ============ 技术信息折叠（U8 收尾，2026-11-02）============
+// 顺序：成功任务默认收起（正文优先），失败/取消自动展开（那时最该看的是原因与日志）
+const techOpen = ref(false)
+// 收起时也能看到关键上下文，不必为了「这是哪个模型跑的」去展开四张卡
+const techInfoHint = computed(() => {
+  const parts = []
+  if (job.value?.platform) parts.push(job.value.platform)
+  if (job.value?.created_at) parts.push(formatTime(job.value.created_at))
+  if (activeModel.value && activeModel.value !== '-') parts.push(`模型 ${activeModel.value}`)
+  return parts.join(' · ')
+})
+
 // ============ 任务状态动作 ============
 const taskAction = computed(() => getJobActionModel(job.value?.status))
+
+// ★ 2026-11-02：取消统一走 useJobCancel（与工作台/进度卡同一套语义）。
+//   此前详情页自己写了一套：confirm → POST → 改 job.status → 提示，**没有 loading、不去重**，
+//   真机模拟慢响应时按钮可连点、界面也无「正在取消」的迹象。
+const { isCancelling, cancelJobWithConfirm } = useJobCancel({
+  onCancelled: (jobId) => {
+    if (job.value?.id === jobId) job.value.status = 'cancelled'
+  },
+})
 
 async function handleTaskAction(action) {
   if (!job.value) return
   if (action === 'cancel') {
-    try {
-      await ElMessageBox.confirm('确认取消该任务？后台处理将在安全检查点停止。', '取消任务', { type: 'warning' })
-      await jobsApi.cancel(job.value.id)
-      job.value.status = 'cancelled'
-      ElMessage.success('任务已取消')
-    } catch (err) {
-      if (!isDialogCancel(err)) ElMessage.error(err?.message || err)
-    }
+    await cancelJobWithConfirm(job.value.id, {
+      title: '取消任务',
+      message: '确认取消该任务？后台处理将在安全检查点停止。',
+    })
     return
   }
   if (action === 'restore') {
@@ -1071,9 +1091,10 @@ async function copyTranscript() {
           <el-button
             v-if="taskAction.canCancel"
             type="danger"
+            :loading="isCancelling(job?.id)"
             @click="handleTaskAction('cancel')"
           >
-            取消任务
+            {{ isCancelling(job?.id) ? '正在取消…' : '取消任务' }}
           </el-button>
         </div>
       </div>
@@ -1088,6 +1109,20 @@ async function copyTranscript() {
       </div>
     </el-alert>
 
+    <!-- ★ 任务信息 / 来源 / 调用链 / 日志：默认收起（2026-11-02 U8 收尾）
+         成功任务的正文是主角，四张技术卡把正文推到第二屏；失败/取消时自动展开，
+         因为那时最该看的就是「怎么失败的」。手动开关记在本实例内，切页不重置。 -->
+    <div v-if="job" class="tech-info-bar">
+      <el-button size="small" text @click="techOpen = !techOpen">
+        {{ techOpen ? '收起任务信息与技术细节' : '展开任务信息与技术细节' }}
+        <el-icon style="margin-left: 2px; vertical-align: -2px;">
+          <component :is="techOpen ? ChevronUp : ChevronDown" />
+        </el-icon>
+      </el-button>
+      <span class="tech-info-hint">{{ techInfoHint }}</span>
+    </div>
+
+    <template v-if="job && techOpen">
     <!-- 任务信息 -->
     <el-card class="app-card" shadow="never">
       <el-descriptions v-if="job" :column="3" border size="small">
@@ -1139,6 +1174,7 @@ async function copyTranscript() {
          独立成卡而不是塞进结果 tab：失败任务没有结果区，日志恰恰是失败时最该看的；
          jobId 用本实例快照兜底（keep-alive 下 route 可能指向别的页面）。 -->
     <JobLogPanel :job-id="job?.id || ownJobId" :status="job?.status || ''" />
+    </template>
 
     <!-- ★ 历史版本面板（从后端加载）。
          单版本任务不再假装"有版本可切"——原先只列一个 chip，点了等于没点，
@@ -1164,11 +1200,13 @@ async function copyTranscript() {
         用「重新总结」换模型再生成一次，这里就会出现可对比的新版本。
       </div>
       <div style="display: flex; flex-wrap: wrap; gap: 6px;">
-        <div
+        <button
           v-for="item in summaryHistory"
           :key="item.version"
+          type="button"
           class="version-chip"
           :class="{ active: activeVersion === item.version || (activeVersion === 0 && item.version === job?.summary_version) }"
+          :aria-pressed="activeVersion === item.version || (activeVersion === 0 && item.version === job?.summary_version)"
           @click="switchToVersion(item.version)"
         >
           <span style="font-weight: 500;">v{{ item.version }}</span>
@@ -1183,30 +1221,44 @@ async function copyTranscript() {
           >{{ modelKeyLabel(modelStore.models, versionModelKey(item)) }}</span>
           <span style="font-size: 10px; color: var(--app-text-placeholder); margin-left: 4px;">{{ formatTime(item.created_at) }}</span>
           <span style="font-size: 10px; color: var(--app-text-secondary); margin-left: 4px;">{{ item.char_count }}字</span>
-        </div>
+        </button>
       </div>
     </el-card>
 
     <!-- 结果展示区（固定栏，常驻显示） -->
     <div ref="resultSectionRef">
 
-      <!-- ★ 标签切换：总结 / 思维导图 / 转录 -->
-      <div v-if="displayResult || isStreaming || (job?.files?.txt)" style="display: flex; align-items: center; gap: 0; margin-bottom: 12px; border-bottom: 2px solid var(--app-border);">
-        <div
+      <!-- ★ 标签切换：总结 / 思维导图 / 转录
+           ★ 2026-11-02（U10）：改成原生 button + role=tab —— 原本 div 只能鼠标点，
+             键盘 Tab 到不了、Enter/Space 无反应（.result-tab 负责清掉按钮默认样式） -->
+      <div role="tablist" aria-label="结果内容" v-if="displayResult || isStreaming || (job?.files?.txt)" style="display: flex; align-items: center; gap: 0; margin-bottom: 12px; border-bottom: 2px solid var(--app-border);">
+        <button
+          type="button"
+          role="tab"
+          class="result-tab"
+          :aria-selected="resultTab === 'summary' ? 'true' : 'false'"
           @click="resultTab = 'summary'"
           :style="{ padding: '8px 16px', cursor: 'pointer', fontWeight: resultTab === 'summary' ? 600 : 400, color: resultTab === 'summary' ? 'var(--app-accent-1)' : 'var(--app-text-secondary)', borderBottom: resultTab === 'summary' ? '2px solid var(--app-accent-1)' : '2px solid transparent', marginBottom: '-2px' }"
-        ><el-icon style="vertical-align: -2px; margin-right: 4px;"><FileText /></el-icon>AI 总结</div>
-        <div
+        ><el-icon style="vertical-align: -2px; margin-right: 4px;"><FileText /></el-icon>AI 总结</button>
+        <button
+          type="button"
+          role="tab"
+          class="result-tab"
+          :aria-selected="resultTab === 'mindmap' ? 'true' : 'false'"
           @click="switchToMindmapTab"
           :style="{ padding: '8px 16px', cursor: 'pointer', fontWeight: resultTab === 'mindmap' ? 600 : 400, color: resultTab === 'mindmap' ? 'var(--app-accent-1)' : 'var(--app-text-secondary)', borderBottom: resultTab === 'mindmap' ? '2px solid var(--app-accent-1)' : '2px solid transparent', marginBottom: '-2px' }"
-        ><el-icon style="vertical-align: -2px; margin-right: 4px;"><Cpu /></el-icon>思维导图</div>
-        <div
+        ><el-icon style="vertical-align: -2px; margin-right: 4px;"><Cpu /></el-icon>思维导图</button>
+        <button
           v-if="job?.files?.txt"
+          type="button"
+          role="tab"
+          class="result-tab"
+          :aria-selected="resultTab === 'transcript' ? 'true' : 'false'"
           @click="switchToTranscriptTab"
           :style="{ padding: '8px 16px', cursor: 'pointer', fontWeight: resultTab === 'transcript' ? 600 : 400, color: resultTab === 'transcript' ? 'var(--app-accent-1)' : 'var(--app-text-secondary)', borderBottom: resultTab === 'transcript' ? '2px solid var(--app-accent-1)' : '2px solid transparent', marginBottom: '-2px' }"
         ><el-icon style="vertical-align: -2px; margin-right: 4px;"><FileText /></el-icon>转录文本
           <el-tag v-if="hasCorrection" size="small" type="warning" effect="plain" style="margin-left: 4px; font-size: 10px;">已校正</el-tag>
-        </div>
+        </button>
         <div style="flex: 1;" />
         <el-button v-if="resultTab === 'mindmap' && !mindmapLoading && mindmapReady" size="small" type="primary" text @click="generateMindmap" style="margin-right: 8px;"><el-icon style="vertical-align: -2px; margin-right: 4px;"><RefreshCcw /></el-icon>重新生成</el-button>
       </div>
@@ -1215,7 +1267,8 @@ async function copyTranscript() {
            ★ 用户反馈「下载放在标题栏末尾看着散、眼睛不好聚焦」→ 从页头挪回这里。
            ★ 因此 v-if 放宽到「有正文 / 正在流式 / 有素材」之外还要盖住转录 tab：
              仅生成字幕的任务没有总结正文，按旧条件整行不渲染，产物就永远拿不到。 -->
-      <div v-if="displayResult || isStreaming || jobFiles.length || resultTab === 'transcript'" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
+      <!-- ★ sticky（2026-11-02 U8 收尾）：长文滚到中段时复制/下载/搜索仍可一键触达 -->
+      <div v-if="displayResult || isStreaming || jobFiles.length || resultTab === 'transcript'" class="result-toolbar" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
         <template v-if="resultTab !== 'mindmap'">
           <el-input
             v-model="searchText"
@@ -1527,7 +1580,56 @@ async function copyTranscript() {
   background: rgba(var(--app-dim-color, 11, 17, 32), 0.5);
   color: var(--app-text);
 }
+/* 工具栏吸顶：滚动容器是 .app-main，所以 sticky 落在正文区顶部即可 */
+.result-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 8px 0;
+  margin-top: -8px;
+  /* 用主题底色而不是透明：正文从下面滑过时必须能挡住 */
+  background: var(--app-bg);
+  border-bottom: 1px solid var(--app-border);
+}
+/* 窄屏工具栏会折成 3 行，吸顶等于吃掉半屏正文 → 干脆不吸顶（760px 实测） */
+@media (max-width: 900px) {
+  .result-toolbar {
+    position: static;
+    margin-top: 0;
+  }
+}
+.tech-info-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 4px 0 12px;
+}
+.tech-info-hint {
+  font-size: 12px;
+  color: var(--app-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 结果 tab：原生 button（键盘可用）→ 清掉按钮默认外观，视觉与原 div 一致 */
+.result-tab {
+  border: 0;
+  background: none;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.result-tab:focus-visible,
+.version-chip:focus-visible {
+  outline: 2px solid var(--app-accent-1);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
 .version-chip {
+  /* button 默认字体不继承：不写会变成浏览器默认 Serif */
+  font-family: inherit;
   display: inline-flex;
   align-items: center;
   /* ★ gap 2px 会把 v1/基础/更新/类型/模型/时间/字数 挤成一串读不出边界（2026-10-21）；
