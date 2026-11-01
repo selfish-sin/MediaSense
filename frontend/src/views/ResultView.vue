@@ -68,12 +68,32 @@ const mindmapContainer = ref(null)
 //   - transcriptTab: 'transcript' 时显示转录区
 //   - transcriptView: 'corrected'(校正后) / 'raw'(校正前原文) / 'clean'(纯净阅读版)
 //   - hasCorrection: 是否做过 AI 校正（有 txt_raw 备份）
-const transcriptText = ref('')        // 校正后转录文本
-const transcriptRawText = ref('')     // 校正前原文（仅校正过才有）
-const transcriptCleanText = ref('')   // 纯净阅读版（无时间戳/说话人标记）
-const transcriptLoading = ref(false)
-const transcriptLoaded = ref(false)
+// ★ 2026-11-02（U3）：三个版本各自独立记录状态，读取失败**不再伪装成空数据**。
+//   旧实现只在 `res.ok` 时写文本、却照样标记 loaded，且 displayTranscript 在所选版本为空时
+//   回退到 transcriptText —— 用户选「校正前原文」读到的其实是校正后正文，标签与内容不一致。
+const TRANSCRIPT_VIEWS = {
+  corrected: { fileKey: 'txt', label: '校正后' },
+  raw: { fileKey: 'txt_raw', label: '校正前原文' },
+  clean: { fileKey: 'txt_clean', label: '纯净' },
+}
+
 const transcriptView = ref('corrected')  // 默认看校正后
+/** 每个版本：idle / loading / ready / error / absent（absent=任务里没有这个版本） */
+const transcriptStates = ref({
+  corrected: { status: 'idle', error: '' },
+  raw: { status: 'idle', error: '' },
+  clean: { status: 'idle', error: '' },
+})
+const transcriptTexts = ref({ corrected: '', raw: '', clean: '' })
+// 换任务时递增，用于丢弃上一个任务的迟到回包
+let transcriptEpoch = 0
+const transcriptReqIds = { corrected: 0, raw: 0, clean: 0 }
+
+const transcriptState = computed(() =>
+  transcriptStates.value[transcriptView.value] || { status: 'idle', error: '' })
+const transcriptViewLabel = computed(() =>
+  TRANSCRIPT_VIEWS[transcriptView.value]?.label || '转录')
+const transcriptLoading = computed(() => transcriptState.value.status === 'loading')
 
 // 主 tab：summary / mindmap / transcript
 const resultTab = ref('summary')
@@ -182,6 +202,7 @@ async function loadJob() {
     const hasTranscript = !!(job.value?.files?.txt)
     if (!hasSummary && hasTranscript) {
       resultTab.value = 'transcript'
+      ensureDefaultTranscriptView()
       loadTranscript()
     }
   } catch (err) {
@@ -412,11 +433,8 @@ watch(() => route.params.jobId, (newId, oldId) => {
     streamingThinking.value = ''
     invalidateMindmap()
     resultTab.value = 'summary'
-    // 重置转录状态
-    transcriptText.value = ''
-    transcriptRawText.value = ''
-    transcriptCleanText.value = ''
-    transcriptLoaded.value = false
+    // 重置转录状态（三个版本各自重置，迟到回包由 transcriptEpoch 丢弃）
+    resetTranscriptState()
     transcriptView.value = 'corrected'
     if (mindmapContainer.value) mindmapContainer.value.innerHTML = ''
     loadJob()
@@ -476,7 +494,20 @@ async function handleCopyResult() {
     ElMessage.warning('版本正文加载中，请等加载完成后再复制')
     return
   }
+  if (!displayResult.value) {
+    ElMessage.warning('没有可复制的总结正文（可先重新总结或到工作台重做）')
+    return
+  }
   return copyText(displayResult.value)
+}
+
+// ★ 2026-11-02（U4）：主复制按钮跟随当前 tab。此前它恒定复制总结正文——
+//   用户正在读转录，点上方「一键复制」拿到的却是总结，同屏两个复制入口对象还要猜。
+const copyButtonLabel = computed(() =>
+  resultTab.value === 'transcript' ? '复制转录' : '复制总结')
+
+async function handleCopyCurrent() {
+  return resultTab.value === 'transcript' ? copyTranscript() : handleCopyResult()
 }
 
 // ============ HTML 预览 ============
@@ -828,62 +859,110 @@ function switchToMindmapTab() {
 }
 
 // ============ 加载转录文本 ============
-async function loadTranscript() {
-  if (transcriptLoaded.value || transcriptLoading.value) return
-  const files = job.value?.files || {}
-  if (!files.txt) {
-    transcriptLoaded.value = true
+/** 清空三个版本的状态（换任务时调用，迟到回包由 transcriptEpoch 丢弃） */
+function resetTranscriptState() {
+  transcriptEpoch++
+  transcriptStates.value = {
+    corrected: { status: 'idle', error: '' },
+    raw: { status: 'idle', error: '' },
+    clean: { status: 'idle', error: '' },
+  }
+  transcriptTexts.value = { corrected: '', raw: '', clean: '' }
+}
+
+/**
+ * 读某一个版本（互不影响）。
+ * 失败写 `error` 且清空该版本文本——绝不回退显示别的版本（那是「标签与内容不一致」的根因）。
+ */
+async function loadTranscriptVersion(view, { force = false } = {}) {
+  const spec = TRANSCRIPT_VIEWS[view]
+  if (!spec) return
+  const path = job.value?.files?.[spec.fileKey]
+  if (!path) {
+    transcriptStates.value[view] = { status: 'absent', error: '' }
+    transcriptTexts.value[view] = ''
     return
   }
-  transcriptLoading.value = true
+  const current = transcriptStates.value[view]
+  if (!force && (current.status === 'loading' || current.status === 'ready')) return
+
+  const epoch = transcriptEpoch
+  const reqId = ++transcriptReqIds[view]
+  transcriptStates.value[view] = { status: 'loading', error: '' }
+  let next
   try {
-    // 校正后文本（txt_path，校正后已写回）
-    const res = await fetch(`/api/download/view?path=${encodeURIComponent(files.txt)}`)
-    if (res.ok) {
-      transcriptText.value = await res.text()
-    }
-    // 校正前原文（txt_raw 备份，仅校正过才有）
-    if (files.txt_raw) {
+    const res = await fetch(`/api/download/view?path=${encodeURIComponent(path)}`)
+    if (!res.ok) {
+      // 后端把原因放在 detail（文件不存在 / 越界 403），原样透出比「HTTP 404」有用
+      let detail = ''
       try {
-        const resRaw = await fetch(`/api/download/view?path=${encodeURIComponent(files.txt_raw)}`)
-        if (resRaw.ok) transcriptRawText.value = await resRaw.text()
-      } catch { /* 原文读取失败不阻塞 */ }
+        const body = await res.json()
+        detail = body?.detail || ''
+      } catch { /* 非 JSON 响应体：退回状态码 */ }
+      throw new Error(detail || `HTTP ${res.status}`)
     }
-    // 纯净阅读版（无时间戳/说话人标记）
-    if (files.txt_clean) {
-      try {
-        const resClean = await fetch(`/api/download/view?path=${encodeURIComponent(files.txt_clean)}`)
-        if (resClean.ok) transcriptCleanText.value = await resClean.text()
-      } catch { /* 纯净版读取失败不阻塞 */ }
+    const text = await res.text()
+    next = { status: 'ready', error: '' }
+    if (epoch === transcriptEpoch && reqId === transcriptReqIds[view]) {
+      transcriptTexts.value[view] = text
     }
-    // 无校正但有纯净版时，默认展示纯净版
-    if (!hasCorrection.value && hasClean.value) transcriptView.value = 'clean'
-    transcriptLoaded.value = true
   } catch (err) {
-    ElMessage.error('加载转录文本失败: ' + (err.message || err))
-  } finally {
-    transcriptLoading.value = false
+    next = { status: 'error', error: err?.message || String(err) }
+    if (epoch === transcriptEpoch && reqId === transcriptReqIds[view]) {
+      transcriptTexts.value[view] = ''
+    }
   }
+  // 过期回包（已换任务 / 已发起更新的重试）不得覆盖当前状态
+  if (epoch !== transcriptEpoch || reqId !== transcriptReqIds[view]) return
+  transcriptStates.value[view] = next
+}
+
+/** 加载当前视图；`force` 用于失败后的「重试」 */
+async function loadTranscript({ force = false } = {}) {
+  await loadTranscriptVersion(transcriptView.value, { force })
+}
+
+function retryTranscript() {
+  return loadTranscript({ force: true })
+}
+
+/** 首次进入转录区时按可用版本选默认视图（用户手动切过就不再改） */
+function ensureDefaultTranscriptView() {
+  const untouched = ['corrected', 'raw', 'clean']
+    .every((v) => transcriptStates.value[v].status === 'idle')
+  if (!untouched) return
+  transcriptView.value = (!hasCorrection.value && hasClean.value) ? 'clean' : 'corrected'
 }
 
 function switchToTranscriptTab() {
   resultTab.value = 'transcript'
-  if (!transcriptLoaded.value) loadTranscript()
+  ensureDefaultTranscriptView()
+  if (transcriptState.value.status === 'idle') loadTranscript()
 }
 
-// 当前展示的转录文本（根据校正/原文/纯净切换）
-const displayTranscript = computed(() => {
-  if (transcriptView.value === 'raw' && transcriptRawText.value) {
-    return transcriptRawText.value
-  }
-  if (transcriptView.value === 'clean' && transcriptCleanText.value) {
-    return transcriptCleanText.value
-  }
-  return transcriptText.value
+// ★ 当前视图的正文：只读这一个版本，**不做跨版本回退**
+const displayTranscript = computed(() => transcriptTexts.value[transcriptView.value] || '')
+
+// 切换版本时懒加载（回到转录 tab 才拉，避免为看总结白读三个文件）
+watch(transcriptView, (view) => {
+  if (resultTab.value !== 'transcript') return
+  if (transcriptStates.value[view]?.status === 'idle') loadTranscriptVersion(view)
 })
 
-// 复制转录文本
+// 复制转录文本（失败/加载中给可行动原因，而不是复制到空字符串）
 async function copyTranscript() {
+  if (transcriptLoading.value) {
+    ElMessage.warning('转录正文加载中，请等加载完成后再复制')
+    return
+  }
+  if (transcriptState.value.status === 'error') {
+    ElMessage.warning(`「${transcriptViewLabel.value}」读取失败，请先重试`)
+    return
+  }
+  if (!displayTranscript.value) {
+    ElMessage.warning(`「${transcriptViewLabel.value}」没有可复制的文本`)
+    return
+  }
   return copyText(displayTranscript.value)
 }
 </script>
@@ -1055,7 +1134,7 @@ async function copyTranscript() {
            ★ 用户反馈「下载放在标题栏末尾看着散、眼睛不好聚焦」→ 从页头挪回这里。
            ★ 因此 v-if 放宽到「有正文 / 正在流式 / 有素材」之外还要盖住转录 tab：
              仅生成字幕的任务没有总结正文，按旧条件整行不渲染，产物就永远拿不到。 -->
-      <div v-if="displayResult || isStreaming || jobFiles.length" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
+      <div v-if="displayResult || isStreaming || jobFiles.length || resultTab === 'transcript'" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
         <template v-if="resultTab !== 'transcript'">
           <el-input
             v-model="searchText"
@@ -1098,8 +1177,15 @@ async function copyTranscript() {
         <el-button size="small" type="primary" plain @click="goToWorkbench" :disabled="!canContinueInWorkbench && job?.status !== 'completed'">
           到工作台重做
         </el-button>
-        <el-button size="small" type="success" plain @click="handleCopyResult" :disabled="!displayResult || versionLoading">
-          一键复制
+        <!-- ★ 复制对象跟随当前内容：转录 tab 复制转录，其余复制总结（2026-11-02 U4） -->
+        <el-button
+          v-if="resultTab !== 'mindmap'"
+          size="small"
+          type="success"
+          plain
+          @click="handleCopyCurrent"
+        >
+          {{ copyButtonLabel }}
         </el-button>
         <!-- ★ 统一「下载」：素材（字幕/转录/音视频）+ 排版文档导出合并成一个下拉。
              导出的是"当前查看的版本"，所以当前停在 vN 时给出提示。 -->
@@ -1186,7 +1272,10 @@ async function copyTranscript() {
             </el-radio-group>
             <span v-else style="font-size: 12px; color: var(--app-text-secondary);">无转录文本</span>
             <div style="flex: 1;" />
-            <el-button size="small" type="success" plain @click="copyTranscript" :disabled="!displayTranscript">复制转录</el-button>
+            <!-- 复制入口统一到上方工具栏（随 tab 切换文案），不再同屏放两个复制按钮 -->
+            <span style="font-size: 12px; color: var(--app-text-secondary);">
+              复制请用上方「{{ copyButtonLabel }}」
+            </span>
           </div>
           <!-- 校正统计告警 -->
           <el-alert
@@ -1222,13 +1311,34 @@ async function copyTranscript() {
               </div>
             </el-collapse-item>
           </el-collapse>
-          <!-- 转录文本内容 -->
+          <!-- 转录文本内容：按所选版本自身的状态渲染（2026-11-02 U3） -->
           <div v-if="transcriptLoading" style="text-align: center; padding: 40px; color: var(--app-text-secondary);">
             <el-icon class="is-loading" style="font-size: 24px;"><Loader2 /></el-icon>
-            <div style="margin-top: 8px;">加载转录文本...</div>
+            <div style="margin-top: 8px;">正在加载「{{ transcriptViewLabel }}」…</div>
           </div>
+          <el-alert
+            v-else-if="transcriptState.status === 'error'"
+            type="error"
+            :closable="false"
+            show-icon
+            class="transcript-error"
+          >
+            <template #title>
+              读取「{{ transcriptViewLabel }}」失败：{{ transcriptState.error }}
+            </template>
+            <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+              <el-button size="small" type="primary" plain @click="retryTranscript">重试</el-button>
+              <span style="font-size: 12px; color: var(--app-text-secondary);">
+                这里不会改用其他版本的内容——切换上方版本可查看仍然可读的那一份。
+              </span>
+            </div>
+          </el-alert>
+          <el-empty
+            v-else-if="transcriptState.status === 'absent'"
+            :description="`该任务没有「${transcriptViewLabel}」这个版本`"
+          />
           <pre v-else-if="displayTranscript" class="transcript-text">{{ displayTranscript }}</pre>
-          <el-empty v-else description="无转录文本" />
+          <el-empty v-else :description="`「${transcriptViewLabel}」内容为空`" />
         </div>
 
         <div
