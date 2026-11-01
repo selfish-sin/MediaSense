@@ -171,7 +171,7 @@ function openEditDialog(model) {
   dialogMode.value = 'edit'
   editingKey.value = model.key
   showApiKey.value = false
-  keyTouched.value = true         // 编辑：标识已落库且不可改，别再被自动派生覆盖
+  keyTouched.value = false        // 编辑：标识未手改时仍跟着模型ID 走，保存时级联更新引用
   Object.assign(form, {
     key: model.key,
     engine: model.engine || '',
@@ -230,7 +230,7 @@ async function handleUpdate() {
   const name = form.name.trim() || form.model_id || form.key
   const endpoint = normalizeEndpoint(form.endpoint)
   if (!name || !endpoint) {
-    ElMessage.warning('请填写必填字段：名称、端点')
+    ElMessage.warning('请填写必填字段：模型ID、端点（名称可留空，会自动用模型ID）')
     return
   }
   try {
@@ -708,18 +708,12 @@ onMounted(() => {
         <el-form-item label="标识">
           <el-input
             v-model="form.key"
-            :disabled="dialogMode === 'edit'"
             :placeholder="autoKeyHint || '留空 = 由模型ID 自动生成'"
             @input="keyTouched = true"
           />
           <div style="font-size: 11px; color: #909399; line-height: 1.5; margin-top: 4px;">
-            <template v-if="dialogMode === 'edit'">
-              历史任务、默认模型与兜底环都按它引用，<b>保存后不可修改</b>（改了会让老任务溯源断裂）。
-            </template>
-            <template v-else>
-              内部唯一标识，自动由模型ID 生成<template v-if="autoKeyHint">（当前：<code>{{ autoKeyHint }}</code>）</template>；
-              仅在同一模型ID 被重复添加、需要另存一份时才手动改。
-            </template>
+            内部唯一标识，自动由模型ID 生成<template v-if="autoKeyHint">（当前：<code>{{ autoKeyHint }}</code>）</template>；
+            改模型ID 时会跟着变，历史任务/默认模型/兜底环的引用一并更新；仅在撞名时才需要手动改。
           </div>
         </el-form-item>
       </el-form>

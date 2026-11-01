@@ -12,7 +12,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 
 from models.schemas import ModelConfigCreate, ModelTestRequest, ModelTestResponse
-from db.model_repo import get_all_models, get_model_by_key, add_model, update_model, delete_model, get_default_model_key, set_default_model, get_default_correct_model_key, set_default_correct_model, get_fallback_chain, set_fallback_chain
+from db.model_repo import get_all_models, get_model_by_key, add_model, update_model, delete_model, rename_model_key, get_default_model_key, set_default_model, get_default_correct_model_key, set_default_correct_model, get_fallback_chain, set_fallback_chain
 from services.httpx_errors import describe_http_response
 
 logger = logging.getLogger(__name__)
@@ -239,16 +239,41 @@ async def delete_model_api(key: str, request: Request):
 
 @router.put("/{key}")
 async def update_model_api(key: str, model: ModelConfigCreate):
-    """更新模型配置"""
+    """更新模型配置。
+
+    ★ 2026-11-01：body.key 与路径 key 不同时执行**标识重命名**（级联默认/校正默认/
+      兜底环/历史任务/总结版本，见 model_repo.rename_model_key）。前端约定：
+      PUT 路径永远用旧 key（editingKey），body.key 是可能已跟随新模型ID 派生的新值。
+    """
     existing = get_model_by_key(key)
     if not existing:
         raise HTTPException(status_code=404, detail="模型不存在")
+    original_key = key
 
     # ★ 防星号污染：前端编辑态 api_key 留空或含脱敏星号（****）都表示"不修改"，
     #   必须保留 DB 原 key——否则脱敏串会被当成真 key 存回，导致该模型全部请求 401
     new_api_key = model.api_key
     if not new_api_key or '****' in new_api_key:
         new_api_key = existing.get('api_key', '')
+
+    new_key = (model.key or '').strip() or key
+    if new_key != key:
+        # 有活动任务引用该模型时拒绝改名：运行中任务的下一轮 AI 调用按旧 key
+        # 解析配置会直接失败，历史记录也会跟着断链——等任务结束再改。
+        from db.job_repo import get_queue_snapshot
+        snap = get_queue_snapshot()
+        busy = [j['id'] for lst in (snap.get('running') or [], snap.get('pending') or [])
+                for j in lst if j.get('model') == key]
+        if busy:
+            raise HTTPException(status_code=400, detail=(
+                f"标识暂不能修改：任务 {'、'.join(busy[:3])}"
+                f"{' 等' if len(busy) > 3 else ''} 正在使用该模型，等任务结束后再改"))
+        if not rename_model_key(key, new_key):
+            if get_model_by_key(new_key):
+                raise HTTPException(status_code=400, detail=(
+                    f"标识「{new_key}」已被另一个模型占用，请换一个标识（如 {new_key}-2）"))
+            raise HTTPException(status_code=500, detail="标识修改失败，请查看后端日志确认具体原因")
+        key = new_key
 
     success = update_model(
         key=key,
@@ -264,7 +289,8 @@ async def update_model_api(key: str, model: ModelConfigCreate):
     )
     if not success:
         raise HTTPException(status_code=400, detail="更新失败，模型不存在")
-    return {"success": True, "message": f"模型 {key} 已更新"}
+    return {"success": True, "key": key, "renamed": key != original_key,
+            "message": f"模型 {key} 已更新"}
 
 
 async def _probe_model(model_cfg: dict, *, timeout: float = 30.0,

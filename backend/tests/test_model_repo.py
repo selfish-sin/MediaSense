@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from db.model_repo import (
     get_all_models, get_model_by_key, add_model,
-    update_model, delete_model,
+    update_model, delete_model, rename_model_key,
     get_default_model_key, set_default_model,
     get_default_correct_model_key, set_default_correct_model,
     model_display_label, model_display_labels,
@@ -124,6 +124,81 @@ class TestDeleteModel:
         conn.commit()
         conn.close()
         assert delete_model("builtin") is False
+
+
+class TestRenameModelKey:
+    """编辑态改标识：主键与全部引用一次级联（2026-11-01）。
+
+    场景背景：key 由模型ID 自动派生，用户换新模型时标识应跟着走——
+    但默认模型/兜底环/历史任务都按 key 引用，漏改任何一处都会静默断链。
+    """
+
+    def _setup_referenced_model(self, db_path):
+        """建一个被默认/校正默认/兜底环/历史任务/总结版本全引用的模型"""
+        add_model("old-key", "Old", "https://x.com", api_key="sk-real")
+        set_default_model("old-key")
+        set_default_correct_model("old-key")
+        from db.model_repo import set_fallback_chain, FALLBACK_CHAIN_SETTING_KEY
+        add_model("other", "Other", "https://y.com", api_key="sk-b")
+        set_fallback_chain(["old-key", "other"], enabled=True)
+
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            "INSERT INTO jobs (id, status, model, summary_type, options) "
+            "VALUES ('job1', 'completed', 'old-key', 'summary', '{}')")
+        conn.execute(
+            "INSERT INTO summary_history (job_id, version, summary_type, model, result_text) "
+            "VALUES ('job1', 1, 'summary', 'old-key', 'text')")
+        conn.commit()
+        conn.close()
+        return FALLBACK_CHAIN_SETTING_KEY
+
+    def test_rename_cascades_all_references(self, db_path):
+        self._setup_referenced_model(db_path)
+        assert rename_model_key("old-key", "new-key")
+        # 主键
+        assert get_model_by_key("old-key") is None
+        assert get_model_by_key("new-key")["name"] == "Old"
+        # 默认 / 校正默认
+        assert get_default_model_key() == "new-key"
+        assert get_default_correct_model_key() == "new-key"
+        # 兜底环：顺序保留，key 替换
+        from db.model_repo import get_fallback_chain
+        cfg = get_fallback_chain()
+        assert cfg["chain"] == ["other"]  # new-key 成了默认，被环剔除（既有规则）
+        # 历史任务 / 总结版本
+        conn = sqlite3.connect(str(db_path))
+        assert conn.execute("SELECT model FROM jobs WHERE id='job1'").fetchone()[0] == "new-key"
+        assert conn.execute(
+            "SELECT model FROM summary_history WHERE job_id='job1'").fetchone()[0] == "new-key"
+        conn.close()
+
+    def test_rename_not_default_stays_in_ring(self, db_path):
+        """非默认模型改名后仍在兜底环里（顺序不变）"""
+        add_model("a", "A", "https://x.com", api_key="sk-a")
+        add_model("b", "B", "https://y.com", api_key="sk-b")
+        set_default_model("a")
+        from db.model_repo import set_fallback_chain, get_fallback_chain
+        set_fallback_chain(["b"], enabled=True)
+        assert rename_model_key("b", "bb")
+        assert get_fallback_chain()["chain"] == ["bb"]
+
+    def test_rename_to_existing_key_rejected(self, db_path):
+        """撞名：拒绝且原数据不动"""
+        add_model("m1", "M1", "https://x.com")
+        add_model("m2", "M2", "https://y.com")
+        assert rename_model_key("m1", "m2") is False
+        assert get_model_by_key("m1")["name"] == "M1"
+        assert get_model_by_key("m2")["name"] == "M2"
+
+    def test_rename_nonexistent_rejected(self):
+        assert rename_model_key("ghost", "new") is False
+
+    def test_rename_same_or_empty_rejected(self):
+        add_model("m", "M", "https://x.com")
+        assert rename_model_key("m", "m") is False
+        assert rename_model_key("m", "") is False
+        assert rename_model_key("", "x") is False
 
 
 class TestDefaultModel:

@@ -358,6 +358,66 @@ def update_model(key: str, **kwargs) -> bool:
         conn.close()
 
 
+def rename_model_key(old_key: str, new_key: str) -> bool:
+    """重命名模型标识（主键）并级联更新全部引用，成功返回 True。
+
+    ★ 2026-11-01：key 之前是"保存后不可修改"，用户每次换新模型还得留着旧标识
+      （或删掉重建，连带默认/兜底环全断）。既然 key 由模型ID 自动派生、用户平时
+      根本不用感知它，编辑态就应允许它跟随新模型ID——前提是把散落各处的引用
+      一次改干净，否则默认模型/兜底环/历史记录会静默断链。
+
+    级联点（同一事务，要么全成要么全不动）：
+      - model_configs.key（主键）
+      - app_settings.default_model / default_correct_model
+      - app_settings.llm_fallback_ring（JSON 数组内的 key）
+      - jobs.model / summary_history.model（历史记录：模型还是那个模型，只是标识变了）
+    ai_cache 不需要级联：缓存命中按 endpoint+model_id 计算，model 列只是记录。
+    """
+    old_key = str(old_key or '').strip()
+    new_key = str(new_key or '').strip()
+    if not old_key or not new_key or old_key == new_key:
+        return False
+    if not get_model_by_key(old_key) or get_model_by_key(new_key):
+        # 旧 key 不存在，或新 key 已被别的模型占用——都不动库（撞名由路由层给出可行动提示）
+        return False
+
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE model_configs SET key = ? WHERE key = ?", (new_key, old_key))
+        for setting in (DEFAULT_MODEL_SETTING_KEY, DEFAULT_CORRECT_MODEL_SETTING_KEY):
+            conn.execute(
+                "UPDATE app_settings SET value = ? WHERE key = ? AND value = ?",
+                (new_key, setting, old_key),
+            )
+        row = conn.execute(
+            "SELECT value FROM app_settings WHERE key = ?", (FALLBACK_CHAIN_SETTING_KEY,)
+        ).fetchone()
+        if row and row['value']:
+            try:
+                data = json.loads(row['value'])
+                chain = data.get('chain') if isinstance(data, dict) else None
+                if isinstance(chain, list) and old_key in chain:
+                    data['chain'] = [new_key if k == old_key else k for k in chain]
+                    conn.execute(
+                        "UPDATE app_settings SET value = ? WHERE key = ?",
+                        (json.dumps(data, ensure_ascii=False), FALLBACK_CHAIN_SETTING_KEY),
+                    )
+            except (ValueError, TypeError):
+                # 脏配置不打断重命名本身；下次读环时同样按未配置容错
+                logger.warning(f"重命名模型时兜底环 JSON 非法，跳过环内更新: {row['value']!r}")
+        conn.execute("UPDATE jobs SET model = ? WHERE model = ?", (new_key, old_key))
+        conn.execute("UPDATE summary_history SET model = ? WHERE model = ?", (new_key, old_key))
+        conn.commit()
+        logger.info(f"模型标识已重命名: {old_key} → {new_key}（默认/校正默认/兜底环/历史记录已级联）")
+        return True
+    except Exception as e:
+        conn.rollback()
+        logger.error(f"重命名模型标识失败 {old_key} → {new_key}: {e}")
+        return False
+    finally:
+        conn.close()
+
+
 def delete_model(key: str) -> bool:
     """删除模型（内置模型不可删除）"""
     conn = get_connection()

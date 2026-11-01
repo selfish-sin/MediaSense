@@ -1,1 +1,0 @@
-import"./createLucideIcon-B03CMayr.js";import"./css-NWURmqG7.js";var e=`失败（无错误详情）`;function t(e){return String(e??``).replace(/\s+/g,` `).trim()}function n(n,r=60){if(!n||n.status!==`failed`)return``;let i=t(n.error),a=Number(r)>0?Number(r):60;return i?i.length<=a?i:`${i.slice(0,a)}…`:e}function r(e){return!e||e.status!==`failed`?``:t(e.error)}export{r as n,n as t};
