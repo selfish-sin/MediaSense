@@ -903,43 +903,6 @@ async function copyTranscript() {
           <el-tag v-if="job" :type="jobStatusTagType(job.status)" size="small" effect="plain" round>
             {{ jobStatusLabel(job.status) }}
           </el-tag>
-          <!-- ★ 统一「下载」入口（2026-11-01 二版）：此前「下载素材」下拉与
-               Word/PDF/HTML/TXT 导出是两处按钮，用户反馈"分开了不好找"。
-               现合并为一个下拉：上半是任务真实产物（含字幕/转录/音视频），
-               分隔线后是排版文档导出。放在页头而不是结果工具栏——仅生成字幕的
-               任务没有总结正文，工具栏整块不渲染，产物就永远拿不到。 -->
-          <el-dropdown
-            v-if="jobFiles.length || displayResult"
-            size="small"
-            @command="handleDownloadCommand"
-          >
-            <el-button size="small">
-              下载<el-icon class="el-icon--right"><ArrowDown /></el-icon>
-            </el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item
-                  v-for="f in jobFiles"
-                  :key="f.key"
-                  :command="{ type: 'file', file: f }"
-                >
-                  {{ f.label }} ({{ f.ext }})
-                </el-dropdown-item>
-                <el-dropdown-item
-                  v-for="(fmt, i) in EXPORT_FORMATS"
-                  :key="fmt.format"
-                  :command="{ type: 'export', format: fmt.format }"
-                  :divided="i === 0 && jobFiles.length > 0"
-                  :disabled="!displayResult || versionLoading"
-                >{{ fmt.label }}</el-dropdown-item>
-                <el-dropdown-item
-                  :command="{ type: 'preview' }"
-                  :disabled="!displayResult || versionLoading"
-                  divided
-                >在浏览器预览</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
           <el-button
             v-if="taskAction.primary === 'restore' || taskAction.primary === 'resume'"
             type="primary"
@@ -1088,32 +1051,37 @@ async function copyTranscript() {
         <el-button v-if="resultTab === 'mindmap' && !mindmapLoading && mindmapReady" size="small" type="primary" text @click="generateMindmap" style="margin-right: 8px;"><el-icon style="vertical-align: -2px; margin-right: 4px;"><RefreshCcw /></el-icon>重新生成</el-button>
       </div>
 
-      <!-- 工具栏（总结/思维导图 tab 用） -->
-      <div v-if="(displayResult || isStreaming) && resultTab !== 'transcript'" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
-        <el-input
-          v-model="searchText"
-          placeholder="在结果中搜索...（Enter 搜索）"
-          size="small"
-          style="width: 220px;"
-          clearable
-          @keyup.enter="doSearch"
-          @clear="clearSearch"
-        >
-          <template #append>
-            <el-button :icon="Search" @click="doSearch" title="搜索" />
+      <!-- 工具栏：所有操作收在这一行（2026-11-01 三版）。
+           ★ 用户反馈「下载放在标题栏末尾看着散、眼睛不好聚焦」→ 从页头挪回这里。
+           ★ 因此 v-if 放宽到「有正文 / 正在流式 / 有素材」之外还要盖住转录 tab：
+             仅生成字幕的任务没有总结正文，按旧条件整行不渲染，产物就永远拿不到。 -->
+      <div v-if="displayResult || isStreaming || jobFiles.length" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
+        <template v-if="resultTab !== 'transcript'">
+          <el-input
+            v-model="searchText"
+            placeholder="在结果中搜索...（Enter 搜索）"
+            size="small"
+            style="width: 220px;"
+            clearable
+            @keyup.enter="doSearch"
+            @clear="clearSearch"
+          >
+            <template #append>
+              <el-button :icon="Search" @click="doSearch" title="搜索" />
+            </template>
+          </el-input>
+          <!-- 命中数 + 上一处/下一处：此前搜索只显示「1/N」却没有任何翻页入口，
+               计数永远停在 1，看起来像"搜到了但没反应" -->
+          <template v-if="searchHits.length">
+            <span style="font-size: 12px; color: var(--app-text-secondary); white-space: nowrap;">
+              {{ currentMatch }}/{{ searchHits.length }}
+            </span>
+            <el-button-group size="small">
+              <el-button :icon="ChevronUp" :disabled="searchHits.length < 2" @click="stepMatch(-1)" title="上一处（Shift+Enter）" />
+              <el-button :icon="ChevronDown" :disabled="searchHits.length < 2" @click="stepMatch(1)" title="下一处" />
+            </el-button-group>
+            <el-button size="small" text @click="clearSearch">清除</el-button>
           </template>
-        </el-input>
-        <!-- 命中数 + 上一处/下一处：此前搜索只显示「1/N」却没有任何翻页入口，
-             计数永远停在 1，看起来像"搜到了但没反应" -->
-        <template v-if="searchHits.length">
-          <span style="font-size: 12px; color: var(--app-text-secondary); white-space: nowrap;">
-            {{ currentMatch }}/{{ searchHits.length }}
-          </span>
-          <el-button-group size="small">
-            <el-button :icon="ChevronUp" :disabled="searchHits.length < 2" @click="stepMatch(-1)" title="上一处（Shift+Enter）" />
-            <el-button :icon="ChevronDown" :disabled="searchHits.length < 2" @click="stepMatch(1)" title="下一处" />
-          </el-button-group>
-          <el-button size="small" text @click="clearSearch">清除</el-button>
         </template>
         <div style="flex: 1;" />
         <!-- 流式输出指示 -->
@@ -1133,7 +1101,36 @@ async function copyTranscript() {
         <el-button size="small" type="success" plain @click="handleCopyResult" :disabled="!displayResult || versionLoading">
           一键复制
         </el-button>
-        <!-- 导出的是"当前查看的版本"，不是永远最新版：说清楚，免得导完发现不是眼前这份 -->
+        <!-- ★ 统一「下载」：素材（字幕/转录/音视频）+ 排版文档导出合并成一个下拉。
+             导出的是"当前查看的版本"，所以当前停在 vN 时给出提示。 -->
+        <el-dropdown size="small" @command="handleDownloadCommand">
+          <el-button size="small">
+            下载<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item
+                v-for="f in jobFiles"
+                :key="f.key"
+                :command="{ type: 'file', file: f }"
+              >
+                {{ f.label }} ({{ f.ext }})
+              </el-dropdown-item>
+              <el-dropdown-item
+                v-for="(fmt, i) in EXPORT_FORMATS"
+                :key="fmt.format"
+                :command="{ type: 'export', format: fmt.format }"
+                :divided="i === 0 && jobFiles.length > 0"
+                :disabled="!displayResult || versionLoading"
+              >{{ fmt.label }}</el-dropdown-item>
+              <el-dropdown-item
+                :command="{ type: 'preview' }"
+                :disabled="!displayResult || versionLoading"
+                divided
+              >在浏览器预览</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <span v-if="activeVersion > 0" style="font-size: 11px; color: var(--app-text-secondary);">
           导出/导图将按 v{{ activeVersion }} 生成
         </span>
