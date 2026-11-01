@@ -43,18 +43,51 @@ FULL_CHROME_UA = (
 # 进程级 buvid 指纹缓存（B站 风控核心维度之一，会话内保持一致，不每次现造）
 _BUVID_CACHE = {}
 
+# ★ 不能当 Cookie 发出去的键（2026-11-01）：`refresh_token` 是登录态续期凭证，
+#   既不是标准 cookie，也不该出现在每个 B站 API 请求里（等于每个请求都泄露一次
+#   长期凭证，且非标准 cookie 本身就是一个异常指纹特征）。
+_NON_COOKIE_KEYS = frozenset({'refresh_token'})
+
+# 是否向 B站官方指纹接口申领真 buvid（默认开）。测试期由 conftest 关闭：
+# 单测不该发真实网络请求，也不该因为 CI 无网而多等 8 秒超时。
+_BUVID_FINGER_API = os.environ.get('BILI_BUVID_FINGER_API', '1') == '1'
+
 
 def _ensure_buvid() -> dict:
-    """生成/缓存 buvid3/buvid4 指纹 cookie，返回 {"buvid3": ..., "buvid4": ...}"""
+    """取 buvid3/buvid4 指纹 cookie（进程级缓存），返回 {"buvid3": ..., "buvid4": ...}
+
+    ★ 2026-11-01：优先向 B站官方指纹接口 `x/frontend/finger/spi` 申领真 buvid
+      （返回 b_3/b_4）。旧实现直接现造随机 UUID + "infoc"，对风控而言是个假指纹，
+      真实日志里 412 反复出现与之相关。接口不可用时仍回退随机值——指纹是"尽量真"，
+      不是硬依赖，拿不到不能把整条链路卡死。
+    """
     global _BUVID_CACHE
     if _BUVID_CACHE:
         return _BUVID_CACHE
+    if _BUVID_FINGER_API:
+        try:
+            _throttle_bili_api()
+            resp = httpx.get(
+                'https://api.bilibili.com/x/frontend/finger/spi',
+                headers={'User-Agent': FULL_CHROME_UA, 'Referer': 'https://www.bilibili.com'},
+                timeout=8.0,
+            )
+            data = resp.json()
+            payload = data.get('data') or {}
+            b3, b4 = payload.get('b_3'), payload.get('b_4')
+            if b3 and b4:
+                _BUVID_CACHE = {'buvid3': str(b3), 'buvid4': str(b4)}
+                logger.info(f'[buvid] 已从官方指纹接口获取 buvid3={_BUVID_CACHE["buvid3"][:8]}...')
+                return _BUVID_CACHE
+            logger.warning(f'[buvid] 指纹接口返回空（code={data.get("code")}），回退随机指纹')
+        except Exception as e:
+            logger.warning(f'[buvid] 指纹接口不可用（{e}），回退随机指纹')
     import uuid
     _BUVID_CACHE = {
         'buvid3': uuid.uuid4().hex.upper() + 'infoc',
         'buvid4': uuid.uuid4().hex.upper() + 'infoc',
     }
-    logger.info(f'[buvid] 已生成会话指纹 buvid3={_BUVID_CACHE["buvid3"][:8]}...')
+    logger.info(f'[buvid] 已生成随机指纹 buvid3={_BUVID_CACHE["buvid3"][:8]}...')
     return _BUVID_CACHE
 
 
@@ -70,7 +103,8 @@ def _bili_headers(bvid: str = '', with_cookies: bool = True) -> dict:
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     }
     cookies = (load_cookies() or {}) if with_cookies else {}
-    cookies = dict(cookies)
+    cookies = {k: v for k, v in dict(cookies).items()
+               if k not in _NON_COOKIE_KEYS and v not in (None, '')}
     cookies.update(_ensure_buvid())
     headers['Cookie'] = '; '.join(f'{k}={v}' for k, v in cookies.items())
     return headers
@@ -435,6 +469,16 @@ _SUBTITLE_DEGRADED_MAX_STREAK = int(os.environ.get('BILI_SUBTITLE_DEGRADED_MAX_S
 # 单轨重试总时间预算（秒）：次数上限只管"敲几次"，管不住"等多久"——
 # 递增退避叠加 412 冷却（20s/120s）能把 9 次拖到 5~6 分钟，单任务长期占并发槽。
 _BILI_SUBTITLE_RETRY_BUDGET = float(os.environ.get('BILI_SUBTITLE_RETRY_BUDGET', '90'))
+
+# ★ 轨存在但 subtitle_url 为空时的重取次数/间隔（2026-11-01）。
+#   B站 AI 字幕的 subtitle_url 是**瞬时签发**的：列表接口有时只回轨元数据、url 是空串，
+#   紧接着重发一次就能拿到（真网实测 BV1z7aBzTEpi：任务当时无地址 → 同一接口现在 200
+#   且有合法 url）。旧实现遇到空 url 直接放弃该轨，等于每个视频白跑一次全量转录
+#   （60 分钟音频 ≈ 2 分钟 + 云 ASR 费用）。间隔刻意很短：真正的等待由
+#   `_throttle_bili_api` 的 412 冷却负责，这里只避免零间隔硬敲。
+_BILI_SUBTITLE_URL_RETRY = int(os.environ.get('BILI_SUBTITLE_URL_RETRY', '2'))
+_BILI_SUBTITLE_URL_RETRY_DELAY = float(
+    os.environ.get('BILI_SUBTITLE_URL_RETRY_DELAY', '2'))
 
 
 def _subtitle_retry_delay(attempt: int) -> float:
@@ -968,8 +1012,20 @@ async def _acquire_bilibili_subtitle(subtitles, aid, cid, bvid, video_duration,
         is_ai = lan.lower().startswith('ai')
         urls = _dedupe_urls([_normalize_subtitle_url(chosen.get('subtitle_url', ''))])
         if not urls:
-            await _log(f'  ⚠ 字幕轨 {lan} 无下载地址，换下一条候选轨')
-            continue
+            # ★ 2026-11-01：空 url 不再一次就放弃——重取轨列表拿新签发的地址（详见
+            #   `_BILI_SUBTITLE_URL_RETRY` 注释）。重取走同一条链路，因此 412 冷却、
+            #   登录态→匿名兜底全部照旧生效，只是不再"到点就认输转全量转录"。
+            for retry in range(1, _BILI_SUBTITLE_URL_RETRY + 1):
+                await _subtitle_retry_wait(_BILI_SUBTITLE_URL_RETRY_DELAY)
+                fresh = await asyncio.to_thread(_refresh_subtitle_urls, aid, cid, bvid, lan)
+                urls = _dedupe_urls(urls + fresh)
+                if urls:
+                    await _log(f'  ℹ 字幕轨 {lan} 第{retry}次重取拿到下载地址')
+                    break
+            if not urls:
+                await _log(f'  ⚠ 字幕轨 {lan} 重取 {_BILI_SUBTITLE_URL_RETRY} 次仍无下载地址，'
+                           f'换下一条候选轨')
+                continue
         degraded_streak = 0   # 本轨连续"零星几条"的次数：拿到别的形态即清零
         track_started = time.monotonic()
         for attempt in range(1, _BILI_SUBTITLE_MAX_ATTEMPTS + 1):

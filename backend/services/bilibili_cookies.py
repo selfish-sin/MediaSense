@@ -65,18 +65,30 @@ def clear_cookies():
 
 def _parse_sessdata_expiry(sessdata: str) -> Optional[float]:
     """
-    解析 SESSDATA 的过期时间戳（毫秒）→ 秒级 float
-    B 站 SESSDATA 格式: <token>,<expires_at_ms> （逗号后是毫秒时间戳）
-    解析失败返回 None（无法判断，视为未过期）
+    解析 SESSDATA 的过期时间戳 → 秒级 float（epoch 秒）
+
+    ★ 2026-11-01 修复：真实 SESSDATA 是 **3 段** `<token>,<expires>,<hash>`，
+      旧实现要求 `len(parts) == 2` ⇒ 对真实 cookie 恒返回 None，"过期检测"从上线起
+      就没生效过（实测 expires_at 永远 None）。现在改为「段数不敏感」：取末尾那段
+      纯数字（hash 段含字母，自然被跳过），并兼容秒 / 毫秒两种量级。
+      解析失败返回 None（无法判断，视为未过期）。
     """
     if not sessdata:
         return None
     try:
         from urllib.parse import unquote
         raw = unquote(sessdata)
-        parts = raw.split(',')
-        if len(parts) == 2 and parts[1].strip().isdigit():
-            return int(parts[1].strip()) / 1000.0
+        # 从后往前找第一段纯数字：3 段格式里第 3 段是 hash（含字母），第 2 段才是时间戳
+        stamp = None
+        for part in reversed(raw.split(',')):
+            token = part.strip()
+            if token.isdigit():
+                stamp = token
+                break
+        if stamp:
+            value = int(stamp)
+            # 毫秒量级（13 位，> 1e11）→ 折算成秒；秒量级（10 位）原样
+            return value / 1000.0 if value > 1e11 else float(value)
     except Exception:
         pass
     return None

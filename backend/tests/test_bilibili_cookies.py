@@ -97,3 +97,32 @@ class TestGetStatus:
         status = bc.get_status()
         assert status["logged_in"] is False
         assert status["cookies_count"] == 0
+
+
+class TestParseSessdataExpiry:
+    """★ 2026-11-01：真实 SESSDATA 是 3 段 `<token>,<expires>,<hash>`。
+
+    旧实现要求 `len(parts) == 2` ⇒ 对真实 cookie 恒返回 None，"过期检测"从上线起
+    就没生效过（实测 expires_at 永远 None）。这组用例把三种形态都钉死。
+    """
+
+    def test_three_segment_real_format(self):
+        # 真实格式：token,expires(秒),hash —— 取第 2 段的秒级时间戳
+        assert bc._parse_sessdata_expiry('47cfe0be,1800459426,b1f4b*72Cj') == 1800459426.0
+
+    def test_two_segment_legacy_format(self):
+        assert bc._parse_sessdata_expiry('token,1800459426') == 1800459426.0
+
+    def test_millisecond_magnitude_normalized(self):
+        # 13 位毫秒量级 → 折回秒
+        assert bc._parse_sessdata_expiry('t,1800459426000,h') == 1800459426.0
+
+    def test_garbage_returns_none(self):
+        assert bc._parse_sessdata_expiry('') is None
+        assert bc._parse_sessdata_expiry('no-digits-here') is None
+
+    def test_status_reports_real_expiry(self):
+        bc._bilibili_cookies['SESSDATA'] = 'tok,1800459426,hash'
+        status = bc.get_status()
+        assert status['expires_at'] == 1800459426.0
+        assert status['sessdata_expired'] is False

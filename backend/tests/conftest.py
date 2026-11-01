@@ -39,6 +39,21 @@ def _isolate_data_dir():
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _disable_buvid_finger_api():
+    """测试期关闭 B站官方 buvid 指纹接口（2026-11-01）。
+
+    `_ensure_buvid` 正常会请求 `x/frontend/finger/spi` 申领真指纹；单测不该发真实
+    网络请求（离线 CI 会白等 8 秒超时、有网时会真的打 B站）。关掉后走随机指纹回退，
+    被测的是「缓存一致性 / 回退可用」这条逻辑，不是网络。
+    """
+    import services.downloader as dl
+    original = dl._BUVID_FINGER_API
+    dl._BUVID_FINGER_API = False
+    yield
+    dl._BUVID_FINGER_API = original
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _isolate_model_dirs():
     """把所有本地模型目录重定向到临时目录（测试期不允许碰真实 models/）。
 

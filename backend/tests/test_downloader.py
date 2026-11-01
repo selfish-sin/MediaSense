@@ -421,6 +421,29 @@ class TestBiliFingerprint:
         assert first["buvid3"].endswith("infoc")
         assert first["buvid4"].endswith("infoc")
 
+    def test_refresh_token_never_sent_as_cookie(self, monkeypatch):
+        """★ 2026-11-01：`refresh_token` 是登录态续期凭证，绝不当 Cookie 发出去。
+
+        旧实现把 cookie dict 原样拼进 Cookie 头（含刷新令牌），等于每个 B站请求
+        都泄露一次长期凭证；非标准 cookie 本身也是异常指纹特征。
+        """
+        monkeypatch.setattr(
+            "services.downloader.load_cookies",
+            lambda: {"SESSDATA": "s", "bili_jct": "j", "refresh_token": "secret"},
+        )
+        cookie = _bili_headers("BV1abc123456")["Cookie"]
+        assert "refresh_token" not in cookie
+        assert "SESSDATA=s" in cookie and "bili_jct=j" in cookie
+
+    def test_empty_cookie_values_skipped(self, monkeypatch):
+        monkeypatch.setattr(
+            "services.downloader.load_cookies",
+            lambda: {"SESSDATA": "", "DedeUserID": "1"},
+        )
+        cookie = _bili_headers("BV1abc123456")["Cookie"]
+        assert "SESSDATA=" not in cookie  # 空值发出去等于污染指纹
+        assert "DedeUserID=1" in cookie
+
     @pytest.mark.asyncio
     async def test_accepts_valid_srt_when_ytdlp_returns_nonzero(self, tmp_path, monkeypatch):
         def fake_run(cmd, capture_output, timeout):
@@ -883,6 +906,62 @@ class TestAcquireBilibiliSubtitle:
             {'from': i * step, 'to': i * step + step, 'content': f'句{i}'}
             for i in range(int(duration // step))
         ]
+
+    @pytest.mark.asyncio
+    async def test_retries_when_track_has_no_url(self, tmp_path, monkeypatch):
+        """★ 2026-11-01：轨存在但 subtitle_url 为空时不再一次就放弃。
+
+        真网实测（BV1z7aBzTEpi）：任务当时拿到轨但无下载地址 → 旧实现直接放弃该轨
+        → 白跑一次 60 分钟全量转录；而紧接着重取轨列表就拿到了合法 url。
+        这里钉死「重取 → 拿到地址 → 正常下载」这条路径。
+        """
+        calls = {'refresh': 0}
+        full = self._full_body()
+
+        async def fake_fetch(url, bvid=''):
+            return full
+
+        async def fake_wait(_seconds):
+            return None
+
+        def fake_refresh(aid, cid, bvid, lan):
+            calls['refresh'] += 1
+            return ['https://cdn/fresh.json'] if calls['refresh'] >= 2 else []
+
+        monkeypatch.setattr('services.downloader._fetch_subtitle_body', fake_fetch)
+        monkeypatch.setattr('services.downloader._subtitle_retry_wait', fake_wait)
+        monkeypatch.setattr('services.downloader._refresh_subtitle_urls', fake_refresh)
+        monkeypatch.setattr('services.downloader._BILI_SUBTITLE_URL_RETRY', 3)
+
+        result = await _acquire_bilibili_subtitle(
+            [{'lan': 'ai-zh', 'subtitle_url': ''}],
+            1, 2, 'BV1abc123456', 600.0, tmp_path)
+
+        assert result['success'] is True
+        assert result['body_count'] == len(full)
+        assert calls['refresh'] == 2  # 第 1 次空 → 第 2 次拿到地址
+
+    @pytest.mark.asyncio
+    async def test_gives_up_after_url_retry_budget(self, tmp_path, monkeypatch):
+        """重取次数耗尽仍无地址 → 如实失败（不静默转成"无字幕"）。"""
+        calls = {'refresh': 0}
+
+        def fake_refresh(aid, cid, bvid, lan):
+            calls['refresh'] += 1
+            return []
+
+        monkeypatch.setattr('services.downloader._subtitle_retry_wait',
+                            lambda _s: asyncio.sleep(0))
+        monkeypatch.setattr('services.downloader._refresh_subtitle_urls', fake_refresh)
+        monkeypatch.setattr('services.downloader._BILI_SUBTITLE_URL_RETRY', 2)
+
+        result = await _acquire_bilibili_subtitle(
+            [{'lan': 'ai-zh', 'subtitle_url': ''}],
+            1, 2, 'BV1abc123456', 600.0, tmp_path)
+
+        assert result['success'] is False
+        assert result['reason'] == 'subtitle_incomplete'
+        assert calls['refresh'] == 2
 
     @pytest.mark.asyncio
     async def test_retries_degraded_body_after_refreshing_url(self, tmp_path, monkeypatch):
