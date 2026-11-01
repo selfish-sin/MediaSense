@@ -20,8 +20,6 @@ const apiMocks = vi.hoisted(() => ({
 const socketMocks = vi.hoisted(() => ({
   handlers: {},
   continueSummary: vi.fn(),
-  cancelPreview: vi.fn(),
-  cancelJob: vi.fn(),
 }))
 const messageMocks = vi.hoisted(() => ({ error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() }))
 
@@ -60,8 +58,6 @@ vi.mock('../utils/socket', () => ({
   onSocketConnect: () => vi.fn(),
   onSocketDisconnect: () => vi.fn(),
   continueSummary: socketMocks.continueSummary,
-  cancelPreview: socketMocks.cancelPreview,
-  cancelJob: socketMocks.cancelJob,
 }))
 
 vi.mock('../utils/api', () => ({

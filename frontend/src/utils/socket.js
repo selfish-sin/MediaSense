@@ -122,13 +122,12 @@ export function continueSummary(jobId, editedText = '', { timeout = 6000 } = {})
   return emitWithAck('continue_summary', { job_id: jobId, edited_text: editedText }, { timeout })
 }
 
-export function cancelPreview(jobId) {
-  socket.emit('cancel_preview', { job_id: jobId })
-}
-
-export function cancelJob(jobId) {
-  socket.emit('cancel_job', { job_id: jobId })
-}
+// ★ 2026-11-02：`cancelPreview` / `cancelJob` 两个 emit-and-forget 版本已删除。
+//   它们没有任何回执，调用方只能「发完就自称已取消」——工作台曾因此在连接断开时
+//   先清空界面再报成功。取消一律走 `composables/useJobCancel`（POST /api/jobs/{id}/cancel，
+//   等后端返回后才改终态；预览与运行中都是同一个端点）。
+//   后端 socket_handlers 里的 on_cancel_job / on_cancel_preview 保留（非本前端使用），
+//   但**不要再**从前端 emit 它们。
 
 export function editTranscript(jobId, text) {
   socket.emit('edit_transcript', { job_id: jobId, text })
