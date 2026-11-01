@@ -279,6 +279,74 @@ class TestUnusableDemotion:
         assert llm_throttle.cooling_remaining('https://a.cn/v1') == 0
 
 
+class TestOutputTruncated:
+    """输出被 max_tokens 截断 ≠ 渠道不可用（2026-11-01）。
+
+    日志实证：近 7 天 33/35 次「返回空内容」都发生在打标签这一步，而打标签的 payload
+    写死 `max_tokens: 100`；思考型模型的 reasoning 也计入该额度 → 思考吃完额度、
+    正文为空、`finish_reason=length`。minimax / stepfun / 书生 三家一起中招，
+    说明不是三家都坏，是我们预算给错了。
+    """
+
+    def _cfg(self):
+        return {'key': 'm1', 'endpoint': 'https://a.cn/v1', 'model_id': 'm1', 'api_key': 'k'}
+
+    async def test_finish_reason_length_raises_typed_error(self, monkeypatch):
+        from services import ai_processor as ap
+
+        class FakeResp:
+            status_code = 200
+            headers = {}
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    'choices': [{'message': {'content': ''}, 'finish_reason': 'length'}],
+                    'usage': {'prompt_tokens': 5, 'completion_tokens': 100},
+                }
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, *a, **kw):
+                return FakeResp()
+
+        monkeypatch.setattr(ap.httpx, 'AsyncClient', lambda **kw: FakeClient())
+
+        with pytest.raises(ap.OutputTruncatedError) as ei:
+            await ap._post_chat_once(self._cfg(), {'max_tokens': 100}, 5.0, bypass_cache=True)
+        # 文案必须点出是我们的预算问题，否则又会被当成"模型坏了"
+        assert 'max_tokens' in str(ei.value)
+        assert '不是渠道故障' in str(ei.value)
+
+    async def test_truncation_does_not_demote_channel(self, db_path, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        from db import model_repo
+        from services import ai_processor as ap
+
+        monkeypatch.setattr('db.model_repo.get_connection', lambda: _conn(db_path))
+        model_repo.add_model(key='m1', name='M1', endpoint='https://a.cn/v1', api_key='k')
+        model_repo.add_model(key='m2', name='M2', endpoint='https://b.cn/v1', api_key='k')
+        model_repo.set_fallback_chain(['m2'], enabled=True)
+
+        async def fake_post(model_cfg, payload, timeout, **kw):
+            if model_cfg['key'] == 'm1':
+                raise ap.OutputTruncatedError('输出被 max_tokens 截断')
+            return '正文', 1, 1
+
+        monkeypatch.setattr(ap, '_post_chat_once', fake_post)
+        out = await ap.run_with_fallback('m1', '打标签', 5.0, lambda cfg: {})
+        assert out == '正文'                     # 换到下一个候选照常成功
+        assert llm_throttle.cooling_remaining('https://a.cn/v1') == 0   # 但不降权
+
+
 def _conn(path):
     import sqlite3
 

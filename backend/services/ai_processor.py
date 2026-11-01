@@ -80,6 +80,16 @@ class TaskCancelledError(Exception):
     pass
 
 
+class OutputTruncatedError(RuntimeError):
+    """输出被 max_tokens 截断，正文为空（2026-11-01）。
+
+    ★ 与"渠道不可用"不是一回事：这是**本侧预算**给的太小（思考型模型的 reasoning
+      也计入 max_tokens），换模型往往同样被截断。因此：
+      - 兜底环照常换下一个候选（换到预算敏感度低的模型可能就能出正文）；
+      - 但**不给该渠道记降权**，否则我们自己配错一次就把好模型拉黑 60s。
+    """
+
+
 def _check_cancelled(job_id: str):
     """检查任务是否已被取消，是则抛出 TaskCancelledError"""
     if job_id:
@@ -565,8 +575,11 @@ async def _call_ai_with_fallback(
 
         # ★ 零正文失败 → 该渠道短期降权（2026-11-01）：不只 429，空内容/鉴权/5xx 同性质，
         #   短期内再打它还是同样结果。降权后 resolve_ai_candidates 会把它排到末位，
-        #   下个任务/下次追问不再先白撞一遍（此前只有 429 记账，minimax 空内容每天照撞）。
-        llm_throttle.note_unusable(model_cfg.get('endpoint', ''), reason)
+        #   下个任务/下次追问不再先白撞一遍。
+        # ★ 但「被 max_tokens 截断」例外：那是本侧预算配错，不是渠道故障，
+        #   给它记降权会让我们自己配错一次就把好模型拉黑 60s。
+        if 'max_tokens' not in reason:
+            llm_throttle.note_unusable(model_cfg.get('endpoint', ''), reason)
 
         if idx == len(candidates) - 1:
             break
@@ -1538,8 +1551,20 @@ async def _post_chat_once(
         resp.raise_for_status()
         data = resp.json()
         # 链式安全取值：中转/推理类模型可能 200 但没有 content 字段（实测 2026-10-05）
-        content = (data.get('choices') or [{}])[0].get('message', {}).get('content', '')
+        choice = (data.get('choices') or [{}])[0]
+        content = choice.get('message', {}).get('content', '')
         usage = data.get('usage') or {}
+        # ★ 输出被预算截断要说清是**我们的配置问题**（2026-11-01）：
+        #   思考型模型（minimax/glm/step）的 max_tokens 通常把 reasoning 也算进去，
+        #   预算给太小（实测打标签写死 100）→ 思考把额度吃完、正文为空、finish_reason=length。
+        #   此前被记成"模型返回空内容"，于是 3 家不同厂商在同一步骤一起被判定"不可用"，
+        #   还连累它们被降权——真正该改的是我们的 max_tokens。
+        if not (content or '').strip() and (choice.get('finish_reason') or '') == 'length':
+            raise OutputTruncatedError(
+                f'输出被 max_tokens 截断（本次 max_tokens={payload.get("max_tokens")}，'
+                f'思考过程把额度用完了）。这是本侧预算问题，不是渠道故障；'
+                f'请调大该步骤的 max_tokens 或改用非思考型模型。'
+            )
         if cache_key and (content or '').strip():
             ai_cache.cache_put(
                 cache_key, 'llm',
@@ -1604,6 +1629,14 @@ async def run_with_fallback(
             )
         except TaskCancelledError:
             raise
+        except OutputTruncatedError as e:
+            # ★ 我方 max_tokens 太小，不是渠道故障 → 换候选但不降权（2026-11-01）
+            last_error = e
+            last_detail = str(e)
+            logger.warning(f'[{job_id}] {step_name} 模型 {cand_label} 输出被截断: {last_detail}')
+            if call_chain is not None:
+                call_chain.append({'model': cand, 'ok': False, 'reason': last_detail})
+            continue
         except Exception as e:
             last_error = e
             # ★ 存**人话版**原因而不是原始异常：原始 httpx 异常 str() 只会得到
@@ -1688,7 +1721,10 @@ async def generate_mindmap(
             "model": cfg.get('model_id', cfg.get('key', '')),
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.3,
-            "max_tokens": 4096,
+            # ★ 4096 → 8192（2026-11-01）：思考型模型的 reasoning token 也计入 max_tokens
+            #   （实测 11-01 16:05 minimax 生成导图返回空内容、finish_reason=length）。
+            #   导图要输出整棵树，思考吃掉一半额度就不够。
+            "max_tokens": 8192,
         }
 
     def _on_ok(content: str, used_model: str, in_tok: int, out_tok: int) -> str:
@@ -1748,7 +1784,12 @@ async def generate_tags(
             "model": model_cfg.get('model_id', model_cfg.get('key', DEFAULT_MODEL)),
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.1,
-            "max_tokens": 100,
+            # ★ 原为 100（2026-11-01 订正）：思考型模型的 reasoning 也算进 max_tokens，
+            #   100 的额度被思考吃完 → 正文为空、finish_reason=length。日志实证：
+            #   近 7 天 33/35 次「返回空内容」全发生在打标签这一步，且 minimax / stepfun /
+            #   书生 三家一起中招——不是三家都坏，是我们给的预算太小。
+            #   打标签本身已于同日下线调用，此处保留正确值以免将来复用时再踩。
+            "max_tokens": 512,
         }
 
     def _parse(content: str, used_model: str, in_tok: int, out_tok: int) -> List[str]:
