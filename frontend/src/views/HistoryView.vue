@@ -17,10 +17,14 @@ import { useModelStore } from '../stores/modelStore'
 import { failureLabel, failureTitle } from '../utils/jobFailure'
 import { isDialogCancel } from '../utils/errorNotice'
 import { useContainerWidth } from '../composables/useContainerWidth'
+import { useJobCancel } from '../composables/useJobCancel'
 import { HISTORY_COLUMN_BREAKPOINTS, resolveTableLayout } from '../utils/tableLayout'
 
 const router = useRouter()
 const modelStore = useModelStore()
+
+// 取消统一实现（等后端回执 + 同任务在飞不重发 + 失败可见）；结束后重拉列表对齐真实状态
+const { cancelJobWithConfirm } = useJobCancel({ onSettled: () => loadJobs() })
 
 const jobs = ref([])
 const total = ref(0)
@@ -334,19 +338,16 @@ async function handleRetry(jobId, force = false) {
 // ============ 彻底取消 ============
 const activeStatuses = ACTIVE_JOB_STATUSES
 
+// ★ 2026-11-02：取消统一走 useJobCancel（等回执、同任务在飞不重发、失败可见）。
+//   行内入口在「更多」下拉里（菜单点了即关），所以这里不加按钮 loading，
+//   靠 composable 的 pending 去重 + 成功/失败提示表达结果；列表由 onSettled 重拉。
 async function handleCancel(jobId) {
-  try {
-    await ElMessageBox.confirm(
-      '彻底取消将终止后端所有处理步骤（下载/转录/AI总结），任务状态变为"已取消"。确认？',
-      '彻底取消任务',
-      { type: 'warning', confirmButtonText: '确认取消', cancelButtonText: '算了' }
-    )
-    await jobsApi.cancel(jobId)
-    ElMessage.success('任务已取消')
-    await loadJobs()
-  } catch (err) {
-    if (!isDialogCancel(err)) ElMessage.error(err?.message || err)
-  }
+  await cancelJobWithConfirm(jobId, {
+    title: '彻底取消任务',
+    message: '彻底取消将终止后端所有处理步骤（下载/转录/AI总结），任务状态变为"已取消"。确认？',
+    confirmButtonText: '确认取消',
+    cancelButtonText: '算了',
+  })
 }
 
 // ============ 多选 + 批量操作 ============

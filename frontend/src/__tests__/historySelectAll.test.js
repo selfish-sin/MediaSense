@@ -1,4 +1,5 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import HistoryView from '../views/HistoryView.vue'
@@ -43,6 +44,8 @@ function job(id, title) {
 const ALL = Array.from({ length: 500 }, (_, i) => job(i + 1, `任务 ${i + 1}`))
 
 async function mountView() {
+  // 取消已统一走 useJobCancel → 组件 setup 会取 jobStore，必须有 active pinia
+  setActivePinia(createPinia())
   apiMocks.list.mockImplementation(({ keyword } = {}) => {
     const rows = keyword ? ALL.filter(j => j.title.includes(keyword)) : ALL
     return Promise.resolve({ jobs: rows.slice(0, 20), total: rows.length })

@@ -6,6 +6,7 @@
  *       加载失败不吞成「暂无任务」，而是常驻原因 + 重试。
  */
 import { flushPromises, shallowMount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import HistoryView from '../views/HistoryView.vue'
@@ -46,6 +47,8 @@ function job(id, status = 'completed') {
 }
 
 async function mountView() {
+  // 取消已统一走 useJobCancel → 组件 setup 会取 jobStore，必须有 active pinia
+  setActivePinia(createPinia())
   apiMocks.list.mockResolvedValue({ jobs: [job(1)], total: 1 })
   const wrapper = shallowMount(HistoryView)
   await flushPromises()
@@ -133,6 +136,7 @@ describe('HistoryView 加载失败常驻 + 重试（U6）', () => {
 
   it('首次加载失败：loadError 有原因，不是只弹一条会消失的提示', async () => {
     apiMocks.list.mockRejectedValue(new Error('Network Error'))
+    setActivePinia(createPinia())
     const wrapper = shallowMount(HistoryView)
     await flushPromises()
 
@@ -154,6 +158,7 @@ describe('HistoryView 加载失败常驻 + 重试（U6）', () => {
 
   it('重试成功后清空错误并刷新时间', async () => {
     apiMocks.list.mockRejectedValue(new Error('Network Error'))
+    setActivePinia(createPinia())
     const wrapper = shallowMount(HistoryView)
     await flushPromises()
     expect(wrapper.vm.loadError).not.toBe('')

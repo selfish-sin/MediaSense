@@ -18,7 +18,7 @@ import { useJobStore } from '../stores/jobStore'
 import { jobsApi } from '../utils/api'
 import { isDialogCancel } from '../utils/errorNotice'
 
-export function useJobCancel({ onSettled } = {}) {
+export function useJobCancel({ onSettled, onCancelled } = {}) {
   const jobStore = useJobStore()
   /** 正在请求取消的任务（同一任务在飞期间不再发第二次） */
   const pendingIds = reactive(new Set())
@@ -43,6 +43,13 @@ export function useJobCancel({ onSettled } = {}) {
         jobStore.isProcessing = false
         jobStore.progress.msg = '任务已取消'
         jobStore.addLog('任务已取消')
+      }
+      // 视图自己的副本（结果页的 job.value / 历史页的列表行）由调用方就地更新，
+      // 不复用 jobStore —— 详情页的 job 是本地 ref，不是 store 里跟踪的那一条。
+      try {
+        onCancelled?.(jobId)
+      } catch {
+        /* 视图侧更新失败不影响取消结果（下次拉取会对齐） */
       }
       ElMessage.success('任务已取消')
       return true
