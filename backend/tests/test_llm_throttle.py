@@ -208,6 +208,77 @@ class TestResolveAiCandidatesCooldown:
         assert model_repo.resolve_ai_candidates('m1') == ['m1', 'm2']
 
 
+class TestUnusableDemotion:
+    """零正文失败也要降权（2026-11-01）。
+
+    真实数据：近 7 天 30 次「换模型」事件里 **30 次都是默认模型 minimax 返回空内容**
+    （思考型模型只吐 reasoning 就正常结束流）。这类失败此前完全不记账，于是每个任务、
+    每次追问都先白撞一遍。降权统一走 `note_unusable`，只记 429 是不够的。
+    """
+
+    async def test_empty_content_failure_demotes_channel(self, db_path, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        from db import model_repo
+        from services import ai_processor as ap
+
+        monkeypatch.setattr('db.model_repo.get_connection', lambda: _conn(db_path))
+        model_repo.add_model(key='m1', name='M1', endpoint='https://a.cn/v1', api_key='k')
+        model_repo.add_model(key='m2', name='M2', endpoint='https://b.cn/v1', api_key='k')
+        model_repo.set_fallback_chain(['m2'], enabled=True)
+
+        async def fake_call_ai(model_cfg, prompt, **kw):
+            if model_cfg['key'] == 'm1':
+                return '', 0, 0          # 思考型模型：只吐 reasoning，正文为空
+            return '完整正文', 1, 1
+
+        monkeypatch.setattr(ap, '_call_ai', fake_call_ai)
+
+        content, _, _, used = await ap._call_ai_with_fallback('m1', 'p')
+        assert used == 'm2'
+        assert content == '完整正文'
+        # 失败渠道进冷却
+        assert llm_throttle.cooling_remaining('https://a.cn/v1') > 0
+        # 下一次解析：m1 排到末位（但仍在候选里，不剔除）
+        assert model_repo.resolve_ai_candidates('m1') == ['m2', 'm1']
+
+    async def test_success_does_not_demote(self, db_path, monkeypatch):
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        from db import model_repo
+        from services import ai_processor as ap
+
+        monkeypatch.setattr('db.model_repo.get_connection', lambda: _conn(db_path))
+        model_repo.add_model(key='m1', name='M1', endpoint='https://a.cn/v1', api_key='k')
+        model_repo.set_fallback_chain([], enabled=True)
+
+        async def fake_call_ai(model_cfg, prompt, **kw):
+            return '正常正文', 1, 1
+
+        monkeypatch.setattr(ap, '_call_ai', fake_call_ai)
+        await ap._call_ai_with_fallback('m1', 'p')
+        assert llm_throttle.cooling_remaining('https://a.cn/v1') == 0
+
+    async def test_emitted_then_failed_does_not_demote(self, db_path, monkeypatch):
+        """已吐字后失败是"被切断"，不是渠道不可用——不能因此把好模型降权。"""
+        monkeypatch.setenv('LLM_429_COOLDOWN', '30')
+        llm_throttle.reset()
+        from db import model_repo
+        from services import ai_processor as ap
+
+        monkeypatch.setattr('db.model_repo.get_connection', lambda: _conn(db_path))
+        model_repo.add_model(key='m1', name='M1', endpoint='https://a.cn/v1', api_key='k')
+        model_repo.set_fallback_chain([], enabled=True)
+
+        async def fake_call_ai(model_cfg, prompt, **kw):
+            kw['state']['emitted'] = True
+            return '[处理失败: 连接中断]', 0, 0
+
+        monkeypatch.setattr(ap, '_call_ai', fake_call_ai)
+        await ap._call_ai_with_fallback('m1', 'p')
+        assert llm_throttle.cooling_remaining('https://a.cn/v1') == 0
+
+
 def _conn(path):
     import sqlite3
 

@@ -562,6 +562,12 @@ async def _call_ai_with_fallback(
             # 已吐字：换模型会造成内容混血，放弃兜底
             logger.warning(f'[{job_id}] 模型 {cand_label} 在已输出内容后失败，不再换模型: {reason}')
             return content, in_tok, out_tok, cand
+
+        # ★ 零正文失败 → 该渠道短期降权（2026-11-01）：不只 429，空内容/鉴权/5xx 同性质，
+        #   短期内再打它还是同样结果。降权后 resolve_ai_candidates 会把它排到末位，
+        #   下个任务/下次追问不再先白撞一遍（此前只有 429 记账，minimax 空内容每天照撞）。
+        llm_throttle.note_unusable(model_cfg.get('endpoint', ''), reason)
+
         if idx == len(candidates) - 1:
             break
         content, in_tok, out_tok = '', 0, 0
@@ -1606,6 +1612,8 @@ async def run_with_fallback(
             #   否则一次具体的鉴权/额度失败会被降级成人看不懂的状态码。
             last_detail = describe_http_error(e) if isinstance(e, httpx.HTTPStatusError) else str(e)
             logger.warning(f'[{job_id}] {step_name} 模型 {cand_label} 失败: {last_detail}')
+            # 该渠道短期降权（与流式路径同一规则，2026-11-01）
+            llm_throttle.note_unusable(model_cfg.get('endpoint', ''), last_detail)
             if call_chain is not None:
                 call_chain.append({'model': cand, 'ok': False, 'reason': last_detail})
             continue
@@ -1616,6 +1624,7 @@ async def run_with_fallback(
             last_error = Exception('模型返回空内容（可能只输出了思考过程）')
             last_detail = str(last_error)
             logger.warning(f'[{job_id}] {step_name} 模型 {cand_label} 返回空内容，视为失败换下一候选')
+            llm_throttle.note_unusable(model_cfg.get('endpoint', ''), last_detail)
             if call_chain is not None:
                 call_chain.append({'model': cand, 'ok': False, 'reason': last_detail})
             continue

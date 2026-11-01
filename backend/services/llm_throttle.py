@@ -120,8 +120,14 @@ def limited(endpoint_of):
     return decorator
 
 
-def note_rate_limited(endpoint: str, retry_after=None) -> None:
-    """记一次 429（含 body 里的配额错误）：该 host 进入冷却窗，候选解析时排到最后。"""
+def note_unusable(endpoint: str, reason: str = '', retry_after=None) -> None:
+    """记一次「这个渠道当前不可用」：进冷却窗，候选解析时排到最后。
+
+    ★ 不只 429（2026-11-01 追加）：近 7 天 30 次换模型事件里 **30 次都是默认模型
+      minimax 返回空内容**（思考型模型只吐 reasoning 就正常结束流）。这类"200 但零正文"
+      与 429 是同一性质——短期内再打它一次还是同样的结果，却让每个任务/每次追问
+      都先白撞一遍。把它一并纳入降权，才是"不用人工维护顺序"的做法。
+    """
     host = host_of(endpoint)
     cooldown = _cooldown_seconds()
     if cooldown <= 0:
@@ -136,7 +142,13 @@ def note_rate_limited(endpoint: str, retry_after=None) -> None:
     until = time.monotonic() + wait
     if until > _cooldown_until.get(host, 0.0):
         _cooldown_until[host] = until
-        logger.warning(f'LLM 限流：{host} 进入冷却 {wait:.0f}s（后续候选降权到末位）')
+        why = f'（{reason[:60]}）' if reason else ''
+        logger.warning(f'LLM 渠道降权：{host} 冷却 {wait:.0f}s{why}（后续候选排到末位）')
+
+
+def note_rate_limited(endpoint: str, retry_after=None) -> None:
+    """记一次 429（含 body 里的配额错误）：语义同 `note_unusable`。"""
+    note_unusable(endpoint, 'HTTP 429', retry_after=retry_after)
 
 
 def cooling_remaining(endpoint: str) -> float:
