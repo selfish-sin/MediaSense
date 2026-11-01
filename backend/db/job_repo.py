@@ -84,18 +84,29 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
 
 
 def get_jobs(status: Optional[str] = None, limit: int = 50, offset: int = 0,
-             keyword: Optional[str] = None) -> List[Dict[str, Any]]:
+             keyword: Optional[str] = None,
+             statuses: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """获取任务列表
 
     keyword 非空时按 title / input_url 模糊匹配（LIKE 通配符 % _ 已转义）。
-    可与 status 叠加（AND）。
+    status（单值）/ statuses（多值，`status IN (...)`）/ keyword 可叠加（AND）。
+
+    ★ 2026-11-02：新增 `statuses` 是为了历史页「处理中」筛选——那不是一个状态而是
+      pending/downloading/transcribing/preview/summarizing 的合集，单值 status 查不出来；
+      在服务端过滤（而不是前端二次筛）才能让总数/翻页与筛选范围一致。
+      `statuses` 优先级高于 `status`（两者都给时按集合查）。
     """
     conn = get_connection()
     try:
-        # 构造 WHERE 子句：status 和 keyword 可叠加
+        # 构造 WHERE 子句：status(es) 和 keyword 可叠加
         clauses = []
         params: list = []
-        if status:
+        clean_statuses = [s for s in (statuses or []) if s]
+        if clean_statuses:
+            placeholders = ", ".join("?" * len(clean_statuses))
+            clauses.append(f"status IN ({placeholders})")
+            params.extend(clean_statuses)
+        elif status:
             clauses.append("status = ?")
             params.append(status)
         if keyword:

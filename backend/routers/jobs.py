@@ -343,12 +343,24 @@ async def submit_job(job: JobCreate):
 @router.get("", response_model=JobListResponse)
 async def list_jobs(
     status: Optional[str] = None,
+    statuses: Optional[str] = Query(None, description="逗号分隔的多个状态（如「处理中」的合集）；优先于 status"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0, le=1_000_000),
     keyword: Optional[str] = Query(None, description="按标题/URL 关键词过滤"),
 ):
-    """获取任务列表（可按 status + keyword 过滤）"""
-    jobs, total = get_jobs(status=status, limit=limit, offset=offset, keyword=keyword)
+    """获取任务列表（可按 status / statuses + keyword 过滤）
+
+    ★ 2026-11-02：`statuses` 支持多状态合集（历史页「处理中」筛选）；
+      单值筛选用 `status`，两者同时给时以 `statuses` 为准。
+    """
+    status_list = [s.strip() for s in (statuses or "").split(",") if s.strip()]
+    jobs, total = get_jobs(
+        status=status,
+        limit=limit,
+        offset=offset,
+        keyword=keyword,
+        statuses=status_list or None,
+    )
     return JobListResponse(jobs=jobs, total=total)
 
 

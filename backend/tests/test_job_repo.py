@@ -148,6 +148,38 @@ class TestGetJobs:
         jobs, total = get_jobs(status="pending", keyword="youtube")
         assert total == 1
 
+    def test_list_by_statuses_collection(self):
+        """多状态合集（历史页「处理中」筛选）：total 也要按集合算，翻页才对得上"""
+        jid_a = create_job(input_type="url", input_url="a")
+        jid_b = create_job(input_type="url", input_url="b")
+        jid_c = create_job(input_type="url", input_url="c")
+        update_job(jid_a, status="transcribing")
+        update_job(jid_b, status="summarizing")
+        update_job(jid_c, status="completed")
+
+        jobs, total = get_jobs(statuses=["pending", "transcribing", "summarizing"])
+        assert total == 2
+        assert {j["id"] for j in jobs} == {jid_a, jid_b}
+
+    def test_statuses_takes_precedence_over_status(self):
+        """同时给 status 与 statuses 时按集合查（避免两个过滤打架）"""
+        jid_a = create_job(input_type="url", input_url="a")
+        jid_b = create_job(input_type="url", input_url="b")
+        update_job(jid_a, status="transcribing")
+        update_job(jid_b, status="completed")
+
+        jobs, total = get_jobs(status="completed", statuses=["transcribing"])
+        assert total == 1
+        assert jobs[0]["id"] == jid_a
+
+    def test_empty_statuses_falls_back_to_status(self):
+        jid = create_job(input_type="url", input_url="a")
+        update_job(jid, status="completed")
+        create_job(input_type="url", input_url="b")
+        jobs, total = get_jobs(status="completed", statuses=[])
+        assert total == 1
+        assert jobs[0]["id"] == jid
+
 
 # ── get_running_jobs ──
 class TestGetRunningJobs:

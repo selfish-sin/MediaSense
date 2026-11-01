@@ -33,17 +33,61 @@ const tableRef = ref(null)    // 用于 clearSelection / toggleRowSelection
 const selectAllMode = ref(false)
 const allFilteredJobs = ref([])
 const selectAllLoading = ref(false)
-// ★ 全选集合建立时用的关键词：关键词一变，集合与表格里看到的就不是一回事了
-const selectAllKeyword = ref('')
+// ★ 全选集合建立时的筛选签名（关键词+状态）：筛选一变，集合与表格里看到的就不是一回事了
+const selectAllSignature = ref('')
 const SELECT_ALL_CAP = 2000   // 安全上限，避免误选上万条后一次批量删除/ZIP
+
+// ============ 状态筛选（2026-11-02 U7）============
+// 任务越积越多时，「找昨天失败的那一条」不该靠翻页。后端 `GET /api/jobs` 已支持
+// status + keyword 联合查询；「处理中」是 5 个活跃状态的合集，用 statuses 一次查。
+const STATUS_FILTERS = [
+  { value: '', label: '全部' },
+  { value: 'active', label: '处理中' },
+  { value: 'completed', label: '已完成' },
+  { value: 'failed', label: '失败' },
+  { value: 'cancelled', label: '已取消' },
+]
+const statusFilter = ref('')
+const ACTIVE_STATUS_VALUES = ['pending', 'downloading', 'transcribing', 'preview', 'summarizing']
+
+/** 筛选签名：全选集合是否还跟当前筛选一致，靠它判断 */
+function listSignature() {
+  return `${searchQuery.value.trim()}||${statusFilter.value}`
+}
+
+/** 列表/全选共用的查询参数（单点，避免两处各拼一套导致全选范围与列表不一致） */
+function buildListParams(extra = {}) {
+  const params = { ...extra }
+  const q = searchQuery.value.trim()
+  if (q) params.keyword = q
+  if (statusFilter.value === 'active') params.statuses = ACTIVE_STATUS_VALUES.join(',')
+  else if (statusFilter.value) params.status = statusFilter.value
+  return params
+}
+
+// ============ 加载失败常驻提示（2026-11-02 U6）============
+// 此前失败只弹一条会消失的 message，表格仍显示「暂无任务」——用户分不清
+// 「确实没有数据」和「接口挂了」。现在失败原因常驻 + 重试，且不清空已有数据。
+const loadError = ref('')
+const lastLoadedAt = ref('')
+
+function handleStatusFilter(next) {
+  if (next === statusFilter.value) return
+  statusFilter.value = next
+  page.value = 1
+  if (selectAllMode.value) {
+    invalidateSelectAll('筛选已改变，「全选当前筛选」已失效：如需批量操作请重新全选')
+  }
+  loadJobs()
+}
 
 // 当前生效的选择集：全选模式优先，否则用表格勾选
 const activeSelection = computed(() =>
   selectAllMode.value ? allFilteredJobs.value : selectedJobs.value)
 
-/** 全选集合是否已与当前关键词脱节（表格内容变了、批量操作却还作用在旧集合上） */
+/** 全选集合是否已与当前筛选脱节（表格内容变了、批量操作却还作用在旧集合上） */
 function isSelectAllStale() {
-  return selectAllMode.value && selectAllKeyword.value !== searchQuery.value.trim()
+  return selectAllMode.value && selectAllSignature.value !== listSignature()
 }
 
 /**
@@ -71,13 +115,10 @@ function guardSelectAllFresh() {
 async function loadJobs({ silent = false } = {}) {
   if (!silent) loading.value = true
   try {
-    // ★ 关键词过滤：按标题/URL 过滤列表（后端 get_jobs 的 keyword 参数）
-    const q = searchQuery.value.trim()
-    const fetchPage = async (p) => {
-      const params = { limit: pageSize.value, offset: (p - 1) * pageSize.value }
-      if (q) params.keyword = q
-      return jobsApi.list(params)
-    }
+    const fetchPage = async (p) => jobsApi.list(buildListParams({
+      limit: pageSize.value,
+      offset: (p - 1) * pageSize.value,
+    }))
     let res = await fetchPage(page.value)
     // ★ 删掉末页最后一条后页码会越过末页：表格空着、分页却停在已不存在的第 3 页，
     //   用户只看到「没有数据」不知为何。回退到真实末页重拉一次（只重试一次，避免递归）。
@@ -88,8 +129,14 @@ async function loadJobs({ silent = false } = {}) {
     }
     jobs.value = res.jobs || []
     total.value = res.total || 0
+    loadError.value = ''
+    lastLoadedAt.value = new Date().toLocaleTimeString()
   } catch (err) {
-    ElMessage.error(err.message)
+    // ★ 常驻错误 + 保留已有数据：后台静默刷新失败时表格照旧可读，
+    //   只在上方标出「更新失败」，而不是把列表清空/只弹一条会消失的提示
+    loadError.value = silent
+      ? `列表更新失败：${err?.message || err}（下面的数据是上一次成功加载的结果）`
+      : `任务列表加载失败：${err?.message || err}`
   } finally {
     // silent 刷新不动 loading：否则会提前关掉并发中的可见加载态
     if (!silent) loading.value = false
@@ -176,6 +223,13 @@ async function handleClearFailed() {
   }
 }
 
+// 「管理」菜单：清空是低频且不可恢复的动作，不该和搜索平铺在同一层
+function handleManageCommand(cmd) {
+  if (cmd === 'clearCompleted') { handleClearByStatus('completed', '成功'); return }
+  if (cmd === 'clearFailed') { handleClearFailed(); return }
+  if (cmd === 'clearAll') { handleClearAll() }
+}
+
 function handlePageChange(p) {
   // 翻页**不清空**选择：row-key + reserve-selection 让勾选跨页累积
   page.value = p
@@ -241,7 +295,7 @@ async function doSearch() {
   // ★ 改关键词后表格内容就换了，全选集合还是旧关键词的那一批 —— 此时批量操作作用的
   //   对象与用户看到的完全不是一回事（曾导致按标签理解就删错）→ 关键词一变就失效。
   //   同关键词重复搜索不算变，不该白白丢掉有效选择。
-  if (selectAllMode.value && selectAllKeyword.value !== q) {
+  if (selectAllMode.value && selectAllSignature.value !== listSignature()) {
     invalidateSelectAll('关键词已改变，「全选当前筛选」已失效：如需批量操作请重新全选')
   }
   try {
@@ -322,7 +376,7 @@ function handleSelectionChange(selection) {
 function resetSelection() {
   selectAllMode.value = false
   allFilteredJobs.value = []
-  selectAllKeyword.value = ''
+  selectAllSignature.value = ''
   selectedJobs.value = []
   tableRef.value?.clearSelection()
 }
@@ -331,14 +385,11 @@ function resetSelection() {
 async function handleSelectAllFiltered() {
   selectAllLoading.value = true
   try {
-    const keyword = searchQuery.value.trim()
     const collected = []
     let offset = 0
     let matched = 0
     while (collected.length < SELECT_ALL_CAP) {
-      const params = { limit: 200, offset }
-      if (keyword) params.keyword = keyword
-      const res = await jobsApi.list(params)
+      const res = await jobsApi.list(buildListParams({ limit: 200, offset }))
       matched = res.total || 0
       const batch = res.jobs || []
       if (!batch.length) break
@@ -353,7 +404,7 @@ async function handleSelectAllFiltered() {
     tableRef.value?.clearSelection()
     selectedJobs.value = []
     allFilteredJobs.value = collected
-    selectAllKeyword.value = keyword
+    selectAllSignature.value = listSignature()
     selectAllMode.value = true
     if (matched > collected.length) {
       ElMessage.warning(`筛选命中 ${matched} 项，已全选前 ${collected.length} 项（上限 ${SELECT_ALL_CAP}）`)
@@ -529,15 +580,43 @@ onActivated(() => {
             <template #prefix><el-icon><Search /></el-icon></template>
           </el-input>
           <el-button type="primary" :loading="searching" @click="doSearch">搜索</el-button>
-          <el-button type="success" plain @click="handleClearByStatus('completed', '成功')">清空成功</el-button>
-          <el-button type="danger" plain @click="handleClearFailed">清空失败/取消</el-button>
-          <el-button type="danger" plain @click="handleClearAll">清空全部</el-button>
+          <!-- 清空（不可恢复）收进「管理」菜单：高频查找与低频清理不同层级 -->
+          <el-dropdown trigger="click" @command="handleManageCommand">
+            <el-button plain>管理<el-icon class="el-icon--right"><ArrowDown /></el-icon></el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="clearCompleted">清空「已完成」任务</el-dropdown-item>
+                <el-dropdown-item command="clearFailed">清空「失败/取消」任务</el-dropdown-item>
+                <el-dropdown-item command="clearAll" divided>清空全部任务</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
+      </div>
+      <!-- 状态快捷筛选：与关键词叠加生效（「处理中」= 排队/下载/转录/待确认/总结） -->
+      <div class="status-filter-row">
+        <el-radio-group v-model="statusFilter" size="small" @change="handleStatusFilter">
+          <el-radio-button v-for="f in STATUS_FILTERS" :key="f.value" :value="f.value">
+            {{ f.label }}
+          </el-radio-button>
+        </el-radio-group>
+        <span class="status-filter-hint">可与关键词叠加；切换筛选会重算「全选当前筛选」的范围</span>
       </div>
     </el-card>
 
-    <!-- 任务列表（搜索时按 keyword 过滤） -->
+    <!-- 任务列表（按 keyword + status 过滤） -->
     <el-card class="app-card" shadow="never">
+      <!-- 加载失败常驻提示：不带重试的错误提示会消失，用户分不清「没有数据」和「接口挂了」 -->
+      <el-alert v-if="loadError" type="error" :closable="false" show-icon style="margin-bottom: 12px;">
+        <template #title>{{ loadError }}</template>
+        <div style="margin-top: 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+          <el-button size="small" plain @click="loadJobs()">重试</el-button>
+          <span style="font-size: 12px;">
+            {{ lastLoadedAt ? `上次成功更新：${lastLoadedAt}` : '还没有成功加载过列表数据' }}
+          </span>
+        </div>
+      </el-alert>
+
       <!-- 跨页选择：分页时提供"一键全选当前筛选"，否则只能一页页手点 -->
       <div v-if="total > pageSize" class="select-all-bar">
         <el-button size="small" plain :loading="selectAllLoading" @click="handleSelectAllFiltered">
@@ -570,7 +649,7 @@ onActivated(() => {
         v-loading="loading"
         stripe
         style="width: 100%;"
-        :empty-text="searchQuery.trim() ? '未找到匹配的任务' : '暂无任务'"
+        :empty-text="(searchQuery.trim() || statusFilter) ? '没有符合当前筛选的任务' : '暂无任务'"
         @selection-change="handleSelectionChange"
       >
         <!-- reserve-selection 必须配 row-key：翻页/换筛选后已勾选项不丢失 -->
@@ -722,6 +801,21 @@ onActivated(() => {
 /* flex gap 已负责间距，清掉 Element Plus 相邻按钮的 margin-left，换行后间距才均匀 */
 .batch-toolbar :deep(.el-button + .el-button) {
   margin-left: 0;
+}
+
+/* ========== 状态快捷筛选（U7） ========== */
+.status-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--app-border);
+}
+.status-filter-hint {
+  font-size: 11.5px;
+  color: var(--app-text-secondary);
 }
 
 /* ========== 跨页全选栏 ========== */
