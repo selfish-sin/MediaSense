@@ -4,7 +4,10 @@ httpx_errors 描述助手测试：验证报错"回音"服务端响应体里的�
 """
 import httpx
 
-from services.httpx_errors import describe_http_error, describe_http_response
+from services.httpx_errors import (
+    describe_http_error, describe_http_response, error_message,
+    looks_like_moderation, moderation_message,
+)
 
 
 def _resp(body: str, status: int = 404) -> httpx.Response:
@@ -69,3 +72,58 @@ class TestDescribeHttpError:
         exc = httpx.HTTPStatusError("Client error '402' for url 'https://api.example.com/v1/chat/completions'",
                                     request=request, response=response)
         assert describe_http_error(exc) == "HTTP 402: 余额不足"
+
+
+class TestErrorMessage:
+    """流内 `error` 字段归一（2026-11-01）。
+
+    ★ 真实故障：MiniMax 在 SSE 里发的 error 是**对象**，旧代码 `str(dict)` 把
+      Python repr 直接拼进用户可见文案：
+      `模型调用失败 {'type': 'unprocessable_entity_error', 'message': 'output new_sensitive (1027)', ...}`
+    """
+
+    def test_dict_takes_message_field(self):
+        value = {"type": "unprocessable_entity_error",
+                 "message": "output new_sensitive (1027)",
+                 "http_code": "422"}
+        assert error_message(value) == "output new_sensitive (1027)"
+
+    def test_dict_without_message_uses_type(self):
+        # 没有 message 时至少回 type（比整段 repr 可读）
+        assert error_message({"type": "unprocessable_entity_error"}) == "unprocessable_entity_error"
+
+    def test_dict_with_no_known_key_falls_back_to_json(self):
+        assert error_message({"weird": 1}) == '{"weird": 1}'
+
+    def test_string_passthrough(self):
+        assert error_message("  boom  ") == "boom"
+
+    def test_truncated(self):
+        assert len(error_message("A" * 500)) == 300
+
+
+class TestModeration:
+    def test_detects_common_moderation_wording(self):
+        for reason in (
+            "HTTP 422: output new_sensitive (1027)",
+            "content_filter triggered",
+            "该内容涉嫌违规",
+            "Safety system blocked",
+        ):
+            assert looks_like_moderation(reason), reason
+
+    def test_does_not_flag_plain_failures(self):
+        for reason in (
+            "HTTP 401: 密钥无效",
+            "HTTP 429: rate limit",
+            "Connection refused",
+            "HTTP 500: 服务端返回空响应",
+        ):
+            assert not looks_like_moderation(reason), reason
+
+    def test_message_is_actionable_and_names_cause(self):
+        msg = moderation_message("HTTP 422: output new_sensitive (1027)")
+        assert "内容安全策略拒绝" in msg
+        assert "new_sensitive" in msg
+        assert "换模型通常也一样会被拒" in msg   # 明确告诉用户换模型无用
+        assert "{" not in msg                  # 绝不泄露 dict repr

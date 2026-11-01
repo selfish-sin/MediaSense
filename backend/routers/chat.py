@@ -31,7 +31,9 @@ from db.job_repo import get_job
 from db.model_repo import get_model_by_key, get_default_model_key, NO_MODEL_HINT
 from services.web_search import web_search_collect, fmt_sources, SearchOutcome
 from services.ctx_select import select_transcript_context, select_result_context
-from services.httpx_errors import describe_http_response
+from services.httpx_errors import (
+    describe_http_response, error_message, looks_like_moderation, moderation_message,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -1113,7 +1115,9 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
                                 except Exception:
                                     continue
                                 if chunk.get("error"):
-                                    sink.update(ok=False, reason=str(chunk["error"])[:300])
+                                    # ★ 流内 error 可能是对象（MiniMax 实测发 dict）：
+                                    #   旧代码 str(dict) 会把整个 repr 拼给用户，见 error_message 注释
+                                    sink.update(ok=False, reason=error_message(chunk["error"]))
                                     return
                                 choice = (chunk.get("choices") or [{}])[0]
                                 delta = choice.get("delta", {})
@@ -1145,6 +1149,7 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
             used_model = model_key
             last_reason = ""
             last_exc = None
+            moderation_hit = False
             for idx, cand in enumerate(candidates):
                 cand_cfg = get_model_by_key(cand)
                 if not cand_cfg or not cand_cfg.get("endpoint"):
@@ -1183,6 +1188,16 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
                     break
                 last_reason = sink.get("reason") or "未知原因"
                 last_exc = sink.get("exc")
+                if looks_like_moderation(last_reason):
+                    # ★ 内容安全拒绝（2026-11-01）：同一份内容换模型基本无效——
+                    #   实测 8 个候选全因 `output new_sensitive (1027)` 失败，
+                    #   把兜底环走完只是白烧 token 且让用户多等。立刻停，给可行动文案。
+                    moderation_hit = True
+                    logger.warning(
+                        f"[chat] 内容安全拒绝，停止继续换模型 job={job_id} "
+                        f"session={session_id}（已试 {idx + 1}/{len(candidates)}）: {last_reason}"
+                    )
+                    break
                 if content_text or thinking_text:
                     # 已吐出正文/思考过程 → 绝不换模型：换过去会变成
                     #「A 的半截 + B 的完整」混血，比直接失败更难判断
@@ -1198,6 +1213,10 @@ async def chat_stream(job_id: str, session_id: str, msg: ChatMessage, request: R
                     #   （落一条「(生成出错)」并照常发 done——用户能看见这轮失败过、
                     #   可删除/重生成）。只有 HTTP 非 200 才是「不落库 + error」。
                     raise last_exc
+                if moderation_hit:
+                    yield _sse({"type": "error",
+                                "message": moderation_message(last_reason)})
+                    return
                 yield _sse({"type": "error", "message": f"模型调用失败 {last_reason}"})
                 return
 

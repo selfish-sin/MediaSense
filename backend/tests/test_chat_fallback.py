@@ -233,6 +233,48 @@ class TestZeroOutputFallback:
         assert len(h.tried) == 1
 
 
+class TestModerationShortCircuit:
+    """★ 2026-11-01：内容安全拒绝不再把兜底环走完。
+
+    真实日志（11-01 14:43:16）：追问「…为什么会有一个死亡」→ 8 个候选全部因
+    `output new_sensitive (1027)`（HTTP 422）失败，用户只看到
+    `模型调用失败 {'type': 'unprocessable_entity_error', ...}`——不可读也不可行动。
+    """
+
+    def test_http_422_moderation_stops_after_first_candidate(self, client, monkeypatch):
+        body = json.dumps({"type": "unprocessable_entity_error",
+                           "message": "output new_sensitive (1027)",
+                           "http_code": "422"})
+        h = _Harness(monkeypatch, [
+            ('http', 422, body),
+            ('http', 422, '{"error":{"message":"不该被尝试"}}'),
+        ], ['m1', 'm2', 'm3'])
+
+        resp = h.post(client)
+        assert len(h.tried) == 1, '内容安全拒绝换模型基本无效，不该把候选走完'
+        assert '"type": "error"' in resp.text
+        assert '内容安全策略拒绝' in resp.text        # 可行动文案
+        assert 'new_sensitive' in resp.text           # 保留服务端真实原因
+        assert 'unprocessable_entity_error' not in resp.text, '不得回显 dict 结构'
+        assert '不该被尝试' not in resp.text
+        assert [role for role, _ in h.inserted] == ['user'], '失败不落库'
+
+    def test_stream_error_object_is_flattened(self, client, monkeypatch):
+        """SSE 里的 error 是对象时，也必须取 message 而不是 str(dict)。"""
+        payload = {"error": {"type": "unprocessable_entity_error",
+                             "message": "output new_sensitive (1027)",
+                             "http_code": "422"}}
+        h = _Harness(monkeypatch, [
+            ('stream', ['data: ' + json.dumps(payload)]),
+        ], ['m1', 'm2'])
+
+        resp = h.post(client)
+        assert '内容安全策略拒绝' in resp.text
+        assert 'output new_sensitive (1027)' in resp.text
+        assert "'type':" not in resp.text
+        assert len(h.tried) == 1
+
+
 class TestNoSwitchAfterEmitting:
     def test_emitted_content_stops_fallback(self, client, monkeypatch):
         """★ 已吐出正文后失败 → 绝不换模型：换过去会变成「A 半截 + B 完整」混血，

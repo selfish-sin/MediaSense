@@ -90,3 +90,46 @@ def describe_http_response(resp: httpx.Response, *, max_body: int = _MAX_BODY) -
 def describe_http_error(exc: httpx.HTTPStatusError, *, max_body: int = _MAX_BODY) -> str:
     """HTTPStatusError 形态的 describe_http_response（raise_for_status 时用）"""
     return describe_http_response(exc.response, max_body=max_body)
+
+
+def error_message(value: Any, *, max_body: int = _MAX_BODY) -> str:
+    """把「流内 error 字段」归一成一行原因（2026-11-01）。
+
+    ★ 坑：部分网关（实测 MiniMax）在 SSE 里发的 `error` 是**对象**而不是字符串，
+      旧代码 `str(chunk["error"])` 直接把 Python dict repr 拼给用户：
+      `模型调用失败 {'type': 'unprocessable_entity_error', 'message': 'output new_sensitive (1027)', ...}`
+      —— 既不可读也无法据此采取行动。这里优先取 message/msg。
+    """
+    if isinstance(value, dict):
+        for k in ('message', 'msg', 'detail', 'type', 'code'):
+            v = value.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()[:max_body]
+        return json.dumps(value, ensure_ascii=False)[:max_body]
+    return str(value).strip()[:max_body]
+
+
+# 内容安全/风控类拒绝的关键词（大小写不敏感）。命中即「换模型基本无效」——
+# 同一份内容多家都会拒，把兜底环走完只是白烧 token 和时间。
+_MODERATION_HINTS = (
+    'new_sensitive', 'sensitive', 'content_filter', 'content_filtered',
+    'content policy', 'contentpolicy', 'safety system', 'safety_check',
+    'moderation', 'risk_control', 'risk control',
+    '内容安全', '敏感', '违规',
+)
+
+
+def looks_like_moderation(reason: str) -> bool:
+    """判断失败原因是否属于「输入/输出内容被安全策略拒绝」。"""
+    low = (reason or '').lower()
+    return any(h in low for h in _MODERATION_HINTS)
+
+
+def moderation_message(reason: str) -> str:
+    """内容安全拒绝的可行动文案（对用户，不是日志）。"""
+    brief = re.sub(r'\s+', ' ', (reason or '').strip())[:120]
+    return (
+        f'回答被模型侧内容安全策略拒绝（{brief}）。'
+        f'这不是网络或密钥问题，换模型通常也一样会被拒：'
+        f'可以调整提问措辞、避开原文里触发审核的片段，或先删掉相关材料再问。'
+    )
