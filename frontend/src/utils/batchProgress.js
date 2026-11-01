@@ -1,6 +1,7 @@
 // 批量任务进度辅助：从批次子任务列表里挑选"当前进行中"的任务。
-// 批量严格串行（backend `_run_batch_sequential`），任何时刻至多一个子任务在跑，
-// 因此"第一个未终态任务"即当前任务（未启动的排在后面，状态为 pending）。
+// 批量 URL 走有界并发（backend `_run_batch`，默认 2），批量文件走全局槽位，
+// 因此可能有多个子任务同时在跑；这里只挑一个作为"当前任务"展示进度/日志/正文
+// （第一个未终态任务；未启动的排在后面，状态为 pending）。
 
 export const TERMINAL_JOB_STATUSES = Object.freeze(['completed', 'failed', 'cancelled'])
 

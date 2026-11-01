@@ -11,7 +11,7 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { jobStatusLabel, jobStatusTagType } from '../utils/jobStatus'
 import { isTerminalStatus, pickActiveJobId } from '../utils/batchProgress'
-import { onProgress, onLog, onAiToken } from '../utils/socket'
+import { onProgress, onLog, onAiToken, onAiThinking } from '../utils/socket'
 import JobProgressDetail from './JobProgressDetail.vue'
 
 const props = defineProps({
@@ -44,10 +44,18 @@ const cancellableCount = computed(() => jobs.value.filter(j => !isTerminalStatus
 // 此前批量面板只有进度条 + 日志，AI 生成中的正文**完全不可见**：用户只能在
 // 子任务跑完后点进历史详情页看成品。这里直接订阅 ai_token，跟随当前跟踪的子任务。
 const activeStreamText = ref('')
+// ★ 思考型模型占位（真机实测必须）：minimax 这类模型先吐几分钟 reasoning_content，
+//   `ai_token` 一条都没有。只订阅正文时面板看起来"卡住不动"，用户依然看不到过程。
+const activeThinkingText = ref('')
 const streamRef = ref(null)
 const autoScrollStream = ref(true)
 
-watch(() => activeStreamText.value.length, () => {
+// 正文优先；正文还没出就展示思考过程（并标明是思考，别让人误当成品）
+const streamBody = computed(() => activeStreamText.value || activeThinkingText.value)
+const streamLabel = computed(() => (activeStreamText.value ? '当前产出' : 'AI 思考中…'))
+const streamIsThinking = computed(() => !activeStreamText.value && !!activeThinkingText.value)
+
+watch(() => streamBody.value.length, () => {
   if (!autoScrollStream.value) return
   nextTick(() => {
     const el = streamRef.value
@@ -62,6 +70,7 @@ function switchTo(jobId) {
   activeProgress.value = { step: '', pct: 0, msg: '' }
   activeLogs.value = []
   activeStreamText.value = ''
+  activeThinkingText.value = ''
 }
 
 // summary 更新（batch_progress 推送 / 轮询）后对齐当前任务：
@@ -117,6 +126,14 @@ onMounted(() => {
       return
     }
     activeStreamText.value += data.token || ''
+  }))
+  socketUnsubs.push(onAiThinking((data) => {
+    if (!shouldTrack(data.job_id)) return
+    if (data.done) {
+      activeThinkingText.value = data.token || activeThinkingText.value
+      return
+    }
+    activeThinkingText.value += data.token || ''
   }))
 })
 onUnmounted(() => {
@@ -180,14 +197,15 @@ onUnmounted(() => {
 
         <!-- ★ 当前产出（2026-11-01）：AI 生成中的正文实时显示在这里。
              没有这块时用户只能等子任务跑完再点进历史详情页看成品。 -->
-        <div v-if="activeStreamText" class="batch-stream">
+        <div v-if="streamBody" class="batch-stream">
           <div class="batch-stream-head">
-            <span class="batch-stream-label">当前产出</span>
-            <span class="batch-stream-meta">{{ activeStreamText.length }} 字符</span>
+            <span class="batch-stream-label">{{ streamLabel }}</span>
+            <span class="batch-stream-meta">{{ streamBody.length }} 字符</span>
+            <span v-if="streamIsThinking" class="batch-stream-meta">（思考过程，正文随后出现）</span>
             <div style="flex: 1;" />
             <el-switch v-model="autoScrollStream" active-text="自动滚动" size="small" />
           </div>
-          <pre ref="streamRef" class="batch-stream-text">{{ activeStreamText }}</pre>
+          <pre ref="streamRef" class="batch-stream-text" :class="{ thinking: streamIsThinking }">{{ streamBody }}</pre>
         </div>
       </div>
 
@@ -328,6 +346,12 @@ onUnmounted(() => {
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
+}
+/* 思考过程用次级色，避免被误当成成品正文 */
+.batch-stream-text.thinking {
+  color: var(--app-text-secondary);
+  font-style: italic;
+  max-height: 140px;
 }
 .batch-job-list {
   max-height: 250px;
