@@ -1470,8 +1470,8 @@ async function copyTranscript() {
         </div>
       </el-card>
 
-      <!-- 空状态 -->
-      <el-empty v-else-if="!loading" description="该任务没有结果文本">
+      <!-- 空状态：加载失败时不再叠加「该任务没有结果文本」（上方错误卡已说明原因） -->
+      <el-empty v-else-if="!loading && !loadError" description="该任务没有结果文本">
         <!-- ★ 必须带 restore 参数：光 push('/') 到的是「没有这个任务」的空白工作台，用户还得再去历史里找一遍 -->
         <el-button
           v-if="job?.status === 'failed'"

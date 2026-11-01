@@ -143,6 +143,10 @@
 - store 失败语义分两类（`asrStore` 是范例）：**只读总览**失败落 `error` 字段并清空列表（供页面失败态，
   不展示陈旧数据），**写操作**抛错由视图 ElMessage 提示；可写 `computed` 做设置项，保存失败时显示值
   自动回到后端真值（避免"UI 已改、后端没改"的假成功）
+- Element Plus 交互坑：**`el-radio-group` 的 `@change` 是在 v-model 已经写回之后触发的**，
+  handler 里 `if (next === model.value) return` 这种「没变化就跳过」的去重会把每次点击都判成没变化
+  （筛选器亮了但列表不刷新，2026-11-02 真机实测踩到，单测因直接调用参数而漏掉）——要么不比较，
+  要么把「已应用值」单独存一个 ref 再比。
 - Element Plus 交互坑：`el-select` 必须点 `.el-select__wrapper`（点外层 `.el-select` 事件不冒泡到触发器，
   下拉不会打开）；判断 popper 可见性用 `getComputedStyle(popper).display`，**不要用 `offsetParent`**
   （fixed 定位元素恒为 null）；`el-dropdown` 的菜单项会为每行都渲染并全部留在 DOM 里，
