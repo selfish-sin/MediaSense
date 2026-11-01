@@ -70,7 +70,9 @@ describe('HistoryView 状态筛选（U7）', () => {
   it('切到「失败」：请求带 status=failed，并回到第 1 页', async () => {
     const wrapper = await mountView()
     wrapper.vm.page = 3
-    wrapper.vm.handleStatusFilter('failed')
+    // el-radio-group 的真实顺序：v-model 先写回，再触发 change
+    wrapper.vm.statusFilter = 'failed'
+    wrapper.vm.handleStatusFilter()
     await flushPromises()
 
     const params = apiMocks.list.mock.calls.at(-1)[0]
@@ -80,7 +82,8 @@ describe('HistoryView 状态筛选（U7）', () => {
 
   it('「处理中」：用 statuses 传 5 个活跃状态的合集（单值 status 查不出来）', async () => {
     const wrapper = await mountView()
-    wrapper.vm.handleStatusFilter('active')
+    wrapper.vm.statusFilter = 'active'
+    wrapper.vm.handleStatusFilter()
     await flushPromises()
 
     const params = apiMocks.list.mock.calls.at(-1)[0]
@@ -93,7 +96,8 @@ describe('HistoryView 状态筛选（U7）', () => {
   it('状态筛选与关键词叠加，且全选也用同一套参数', async () => {
     const wrapper = await mountView()
     wrapper.vm.searchQuery = '任务'
-    wrapper.vm.handleStatusFilter('completed')
+    wrapper.vm.statusFilter = 'completed'
+    wrapper.vm.handleStatusFilter()
     await flushPromises()
 
     const listParams = apiMocks.list.mock.calls.at(-1)[0]
@@ -112,7 +116,8 @@ describe('HistoryView 状态筛选（U7）', () => {
     await wrapper.vm.handleSelectAllFiltered()
     expect(wrapper.vm.selectAllMode).toBe(true)
 
-    wrapper.vm.handleStatusFilter('failed')
+    wrapper.vm.statusFilter = 'failed'
+    wrapper.vm.handleStatusFilter()
     await flushPromises()
 
     expect(wrapper.vm.selectAllMode).toBe(false)

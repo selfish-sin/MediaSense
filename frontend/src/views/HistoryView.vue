@@ -71,9 +71,10 @@ function buildListParams(extra = {}) {
 const loadError = ref('')
 const lastLoadedAt = ref('')
 
-function handleStatusFilter(next) {
-  if (next === statusFilter.value) return
-  statusFilter.value = next
+// ★ el-radio-group 的 @change 是在 v-model 已经写回之后触发的，
+//   所以这里**不能**用「next === statusFilter.value 就提前返回」去重——
+//   那会让每次点击都被判成"没变化"，筛选器亮了但列表不刷新（真机实测踩到）。
+function handleStatusFilter() {
   page.value = 1
   if (selectAllMode.value) {
     invalidateSelectAll('筛选已改变，「全选当前筛选」已失效：如需批量操作请重新全选')
