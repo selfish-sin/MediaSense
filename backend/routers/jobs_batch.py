@@ -5,6 +5,7 @@ YouTube Tool V2 - 任务批量域路由（批量提交 / 批量状态 / 转录�
 """
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Query
@@ -18,30 +19,71 @@ from routers.jobs import _resolve_staged_upload, attach_staged_upload
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# ★ 批量任务严格串行编排：批量提交只 spawn 一个编排任务，按顺序逐个 await
-#   前一个任务跑完再启动下一个（任务序列，一次只跑一个）。目的：批量不会同时
-#   向平台发起多个字幕/元数据请求——2026-09-08 复盘发现并发 2 时 B站 偶发降级
-#   （player/v2 返回 subtitle_url="/" 占位），用户明确要求"批量=任务序列"。
-#   批量内串行，不影响单个任务；全局 MAX_CONCURRENT_JOBS 上限仍然生效。
+# ★ 批量任务编排：一次只 spawn 一个编排任务，内部**有界并发**跑子任务。
+#   历史：2026-09-08 为躲 B站风控改成严格串行（并发 2 时 player/v2 偶发降级），
+#   代价是 9 个 60 分钟视频要跑 43 分钟（实测批次 7e9c5973）。2026-11-01 改为
+#   「默认并发 2 + 保留串行开关」：风控压力由 downloader 的进程级共享冷却窗
+#   （412 后整体减速）与匿名/yt-dlp 兜底吸收，而不是靠整批排队来吸收。
+#   BATCH_CONCURRENCY=1 即逐字节恢复旧行为（严格串行），用于回滚。
 _batch_seq_tasks: set = set()
+
+
+def _batch_concurrency() -> int:
+    """批量 URL 并发数（env BATCH_CONCURRENCY，默认 2，钳制 1~4）。
+
+    上限 4：再高就是 B站风控的净伤害（冷却窗会把整批拖慢，且惩罚递增）。
+    ★ 函数内读取而非模块常量：测试与本进程改 env 后立刻生效，不需要重载模块。
+    """
+    try:
+        raw = int(os.environ.get('BATCH_CONCURRENCY', '2'))
+    except (TypeError, ValueError):
+        raw = 2
+    return max(1, min(4, raw))
+
 
 # ★ 批量文件一次最多提交多少个（2026-10-20）。比批量 URL（200）保守：
 #   文件批量每个都要占一个处理槽位跑完整条链（转录+总结），且上传体积不受控。
 MAX_BATCH_FILES = 30
 
 
-async def _run_batch_sequential(job_ids):
-    """按提交顺序逐个执行批量子任务：启动 → await 完成/失败 → 下一个。"""
+async def _run_batch(job_ids):
+    """有界并发执行批量子任务；`BATCH_CONCURRENCY=1` 时退化为严格串行。
+
+    - 并发由局部信号量限制（全局 `MAX_CONCURRENT_JOBS` 仍是最终上限）；
+    - 单个子任务异常不拖垮整批（保留既有「继续下一个」语义）；
+    - `CancelledError` 一律上抛，交给 asyncio 取消编排本身。
+    """
     from main import start_job
-    for job_id in job_ids:
-        try:
-            task = start_job(job_id)
-            if task is not None:
-                await task
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            logger.warning(f'批量任务 {job_id} 执行异常，继续下一个: {e}')
+
+    limit = _batch_concurrency()
+    if limit <= 1:
+        # 旧路径逐字节保留：便于回滚与对照排查
+        for job_id in job_ids:
+            try:
+                task = start_job(job_id)
+                if task is not None:
+                    await task
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning(f'批量任务 {job_id} 执行异常，继续下一个: {e}')
+        return
+
+    sem = asyncio.Semaphore(limit)
+
+    async def _worker(job_id: str):
+        async with sem:
+            try:
+                task = start_job(job_id)
+                if task is not None:
+                    await task
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning(f'批量任务 {job_id} 执行异常，继续下一个: {e}')
+
+    logger.info(f'批量编排启动：{len(job_ids)} 个任务，并发 {limit}')
+    await asyncio.gather(*(_worker(j) for j in job_ids))
 
 
 @router.post("/batch")
@@ -49,9 +91,9 @@ async def batch_submit(request: Request):
     """批量提交URL
     body: {"urls": ["url1","url2",...], "options": {...}}  或直接 ["url1","url2",...]（兼容旧前端缓存）
 
-    批量任务严格串行：创建全部子任务后只启动一个编排任务（_run_batch_sequential），
-    按提交顺序逐个执行，一次只跑一个（用户要求"批量=任务序列"，防平台风控降级）；
-    全局信号量（MAX_CONCURRENT_JOBS）仍对跨批量/单个任务生效。
+    批量任务有界并发：创建全部子任务后只启动一个编排任务（_run_batch），
+    默认并发 2（`BATCH_CONCURRENCY` 可调，设 1 回退严格串行）；全局信号量
+    （MAX_CONCURRENT_JOBS）仍是跨批量/单个任务的最终上限。
 
     ★ 提交即全跑（2026-09-13 用户定稿）：批量=排队，提交几行就跑几个，不做任何
     URL 去重跳过（此前按 BV 号规范化去重，B站分P/合集多行链接被误判同一条静默
@@ -137,9 +179,10 @@ async def batch_submit(request: Request):
         )
         job_ids.append(job_id)
 
-    # ★ 批量严格串行：只启动一个编排任务，按顺序逐个执行（任务序列，一次只跑一个），
-    #   不再一次性把全部子任务并发丢进全局队列（避免同时向平台发起多个请求触发风控降级）
-    _orchestrator = asyncio.create_task(_run_batch_sequential(job_ids))
+    # ★ 批量有界并发：只启动一个编排任务，内部按 `BATCH_CONCURRENCY` 并发跑子任务。
+    #   不把全部子任务一次性丢进全局队列（那会绕过批量自己的风控节流），也不退化成
+    #   严格串行（9 个 60 分钟视频要 43 分钟，实测批次 7e9c5973）。
+    _orchestrator = asyncio.create_task(_run_batch(job_ids))
     _batch_seq_tasks.add(_orchestrator)
     _orchestrator.add_done_callback(_batch_seq_tasks.discard)
 
@@ -200,8 +243,9 @@ async def batch_submit_files(request: Request):
       - 输入是**暂存文件**不是 URL：路径必须过 ``_resolve_staged_upload``
         （服务端创建的暂存文件、扩展名白名单、位于 uploads/ 直属）；
       - 走**全局处理槽位**（``MAX_CONCURRENT_JOBS``，默认 2），其余任务停在 pending 排队。
-        URL 批量之所以严格串行，是 2026-09-08 为躲 B 站风控降级定的（见本文件顶部注释），
-        本地文件不碰平台，用不着串行；这也正是"排一个队列"该有的样子；
+        URL 批量走自己的有界并发（`BATCH_CONCURRENCY`，同样默认 2，但可独立调小以
+        躲 B站风控，见本文件顶部注释）；本地文件不碰平台，直接用全局槽位，
+        这也正是"排一个队列"该有的样子；
       - 固定不做转录预览确认（与 URL 批量一致）：等人工确认会把整批堵在第一个任务上。
 
     ★ 失败必须回滚：已建的 job 全删（连文件），暂存文件搬回暂存目录，
