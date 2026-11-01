@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { effectiveModelKey, modelDisplayName, modelKeyLabel } from '../utils/modelDisplay'
+import {
+  effectiveModelKey, isAutoDerivedName, modelDisplayName, modelKeyLabel,
+} from '../utils/modelDisplay'
 
 const MODELS = [
   { key: 'gemini-3-8-flash-high', engine: '随想', name: 'gemini-4-argon-thinking' },
@@ -34,6 +36,34 @@ describe('modelKeyLabel', () => {
   it('空 key / 空列表安全', () => {
     expect(modelKeyLabel(MODELS, '')).toBe('')
     expect(modelKeyLabel(null, 'x')).toBe('x')
+  })
+})
+
+describe('isAutoDerivedName（名称是否还跟着模型ID 走）', () => {
+  it('名称为空 → 自动派生', () => {
+    expect(isAutoDerivedName('', 'gpt-6-astra')).toBe(true)
+    expect(isAutoDerivedName('   ', 'gpt-6-astra')).toBe(true)
+    expect(isAutoDerivedName(null, 'gpt-6-astra')).toBe(true)
+  })
+
+  it('名称仍等于切换前的模型ID → 自动派生（换模型时应跟随）', () => {
+    // 真实故障：编辑「浮生云算-gpt-6.1-sol」时选用 gpt-6-astra，
+    // 名称栏还留着 gpt-6.1-sol，用户每次都得手动删掉重打。
+    expect(isAutoDerivedName('gpt-6.1-sol', 'gpt-6.1-sol')).toBe(true)
+  })
+
+  it('名称是用户手起的（≠ 旧模型ID）→ 保留不动', () => {
+    expect(isAutoDerivedName('通义千问-Plus', 'qwen-plus')).toBe(false)
+    expect(isAutoDerivedName('我的私有模型', 'deepseek-v4-pro-0813')).toBe(false)
+  })
+
+  it('没有旧模型ID 可比对时，非空名称一律视为用户自定义', () => {
+    expect(isAutoDerivedName('随便起的', '')).toBe(false)
+    expect(isAutoDerivedName('随便起的', undefined)).toBe(false)
+  })
+
+  it('两侧空格不影响判定', () => {
+    expect(isAutoDerivedName('  gpt-6.1-sol  ', ' gpt-6.1-sol ')).toBe(true)
   })
 })
 

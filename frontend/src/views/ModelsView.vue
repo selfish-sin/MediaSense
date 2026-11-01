@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshCcw, Eye, EyeOff, ArrowDown } from 'lucide-vue-next'
 import { useModelStore } from '../stores/modelStore'
 import { modelsApi } from '../utils/api'
-import { modelDisplayName } from '../utils/modelDisplay'
+import { modelDisplayName, isAutoDerivedName } from '../utils/modelDisplay'
 import { isDialogCancel } from '../utils/errorNotice'
 import { useContainerWidth } from '../composables/useContainerWidth'
 import { MODELS_COLUMN_BREAKPOINTS, resolveTableLayout } from '../utils/tableLayout'
@@ -82,10 +82,48 @@ function applyPreset(p) {
   form.auth_type = p.auth
   // 模板可能不带 modelHint（避免预填已弃用的模型 ID）：为空时不覆盖用户已填内容
   if (p.modelHint) {
+    const prevId = form.model_id
     form.model_id = p.modelHint
-    if (!form.key) form.key = deriveKey(p.modelHint)
-    if (!form.name) form.name = p.modelHint
+    // 名称与标识都由模型ID 派生（用户手动改过的部分不覆盖）
+    syncDerivedFields(p.modelHint, prevId)
   }
+}
+
+/**
+ * 「名称」跟随新模型（2026-11-01 用户反馈）。
+ *
+ * 现象：编辑模型时用「获取模型列表 → 选用」换了模型ID，名称栏还留着**上一个模型的
+ * 名字**，每次都得手动删掉再打。根因是各处都写着 `if (!form.name) form.name = ...`
+ * ——只在空的时候填，一旦有值就永远不动。
+ *
+ * 规则：名称**为空**或**仍等于切换前的模型ID** 时，视为自动派生，跟着新模型走；
+ * 否则说明用户手工起过名字（如「通义千问-Plus」对 `qwen-plus`），保留不动。
+ */
+function syncAutoName(newId, prevId) {
+  syncDerivedFields(newId, prevId)
+}
+
+// 「标识」是否被用户手动改过。没有就让它一直跟着模型ID 派生（同名称的规则）。
+const keyTouched = ref(false)
+
+/** 模型ID 变 → 自动派生的「名称」「标识」一起跟随（用户手动改过的部分不覆盖）。 */
+function syncDerivedFields(newId, prevId) {
+  if (!newId) return
+  if (isAutoDerivedName(form.name, prevId)) form.name = newId
+  if (!keyTouched.value) form.key = deriveKey(newId)
+}
+
+/** 「标识」自动派生值的提示（用户手改过时会和实际值不同，显示出来便于对照）。 */
+const autoKeyHint = computed(() => deriveKey(form.model_id || form.name || ''))
+
+// 手动改「模型ID」输入框时同样让自动派生名称跟随。
+// 用 focus 记原值 + change（失焦/回车）再比对，避免逐字打断用户输入。
+let modelIdOnFocus = ''
+function onModelIdFocus() {
+  modelIdOnFocus = form.model_id
+}
+function onModelIdChange(val) {
+  syncAutoName(val, modelIdOnFocus)
 }
 
 function deriveKey(id) {
@@ -120,6 +158,7 @@ function isDefaultModel(row) {
 function openAddDialog() {
   dialogMode.value = 'add'
   showApiKey.value = false
+  keyTouched.value = false        // 新建：标识跟着模型ID 自动派生
   Object.assign(form, {
     key: '', engine: '', name: '', api_key: '', endpoint: '',
     model_id: '', auth_type: 'bearer', temperature: 0.3, max_tokens: null,
@@ -132,6 +171,7 @@ function openEditDialog(model) {
   dialogMode.value = 'edit'
   editingKey.value = model.key
   showApiKey.value = false
+  keyTouched.value = true         // 编辑：标识已落库且不可改，别再被自动派生覆盖
   Object.assign(form, {
     key: model.key,
     engine: model.engine || '',
@@ -164,7 +204,7 @@ async function handleAdd() {
   const derivedName = form.name.trim() || form.model_id || derivedKey
   const endpoint = normalizeEndpoint(form.endpoint)
   if (!derivedKey || !derivedName || !endpoint) {
-    ElMessage.warning('请填写必填字段：Key、名称、端点（或点击上方服务商模板）')
+    ElMessage.warning('请填写必填字段：模型ID、端点（名称可留空，会自动用模型ID）')
     return
   }
   try {
@@ -172,7 +212,17 @@ async function handleAdd() {
     ElMessage.success('模型已添加')
     dialogVisible.value = false
   } catch (err) {
-    ElMessage.error(err.message)
+    // 标识由模型ID 自动派生 → 同一个模型ID 存第二份时会撞名。
+    // 这条报错必须指出「改哪个字段」，否则用户看到「已存在」不知道该动哪里。
+    const msg = String(err?.message || '')
+    if (/已存在|重复|UNIQUE|unique/i.test(msg)) {
+      ElMessage.error({
+        message: `标识「${derivedKey}」已存在——同一模型ID 想另存一份，请到最下方把「标识」改成别的名字（如 ${derivedKey}-2）；否则请直接编辑已有模型。`,
+        duration: 8000,
+      })
+      return
+    }
+    ElMessage.error(msg)
   }
 }
 
@@ -374,10 +424,11 @@ function handleFetchResult(res) {
 }
 
 function handlePickFetched(row) {
-  // ★ 选取即回填表单：模型ID 直接填入，名称空缺时自动带上；
+  // ★ 选取即回填表单：模型ID 直接填入，名称按「自动派生才跟随」的规则同步；
   //   用户确认端点/密钥后点「添加/保存」落库（编辑已存模型 = 把模型ID换到当前模型上）
+  const prevId = form.model_id
   form.model_id = row.id
-  if (!form.name.trim()) form.name = row.id
+  syncAutoName(row.id, prevId)
   fetchDialogVisible.value = false
   ElMessage.success(`已选用模型 ${row.id}，确认后点「${dialogMode.value === 'edit' ? '保存' : '添加'}」`)
 }
@@ -388,6 +439,8 @@ async function handleQuickAdd(modelId) {
     ElMessage.warning('请先填写端点地址')
     return
   }
+  // 名称若还是自动派生值 → 跟着这次要添加的模型走（否则会存成上一个模型的名字）
+  syncAutoName(modelId, form.model_id)
   const key = deriveKey(modelId)
   const payload = {
     ...form,
@@ -564,8 +617,37 @@ onMounted(() => {
             >{{ p.label }}</el-tag>
           </div>
         </el-form-item>
-        <el-form-item label="Key" required>
-          <el-input v-model="form.key" :disabled="dialogMode === 'edit'" placeholder="唯一标识，如 my-gpt4" />
+        <!-- ★ 字段顺序按「先是什么模型，再叫什么、怎么连」排（2026-11-01 整理）：
+             模型ID 是源头（引擎/名称/标识都由它派生），原来排在名称之后，等于让用户
+             先编名字再填 ID，顺序反了。 -->
+        <el-form-item label="模型ID" required>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <el-input
+              v-model="form.model_id"
+              placeholder="API 调用时的模型名，如 gpt-6-astra"
+              style="flex: 1;"
+              @focus="onModelIdFocus"
+              @change="onModelIdChange"
+            />
+            <el-tooltip content="从端点获取可用模型列表" placement="top">
+              <el-button
+                :icon="RefreshCcw"
+                circle
+                size="small"
+                @click="fetchModelsFromForm"
+                :loading="fetchingModels && fetchingModelKey === '__form__'"
+              />
+            </el-tooltip>
+          </div>
+          <div style="font-size: 11px; color: #909399; line-height: 1.5; margin-top: 4px;">
+            真正发给服务端的模型名。改了它，下面的引擎/名称/标识会自动跟着变。
+          </div>
+        </el-form-item>
+        <el-form-item label="名称">
+          <el-input v-model="form.name" placeholder="显示名称（留空 = 用模型ID）" />
+          <div style="font-size: 11px; color: #909399; line-height: 1.5; margin-top: 4px;">
+            只用于界面显示。默认跟着模型ID 走；你手动改过之后就固定下来，换模型不再覆盖。
+          </div>
         </el-form-item>
         <el-form-item label="引擎">
           <el-select
@@ -574,17 +656,14 @@ onMounted(() => {
             allow-create
             default-first-option
             clearable
-            placeholder="选择常见引擎或直接输入，如 阿里云"
+            placeholder="可选，留空就不带前缀"
             style="width: 100%;"
           >
             <el-option v-for="e in ENGINE_OPTIONS" :key="e" :label="e" :value="e" />
           </el-select>
           <div style="font-size: 11px; color: #909399; line-height: 1.5; margin-top: 4px;">
-            填写后显示为「{{ form.engine || '引擎' }}-{{ form.name || '模型名' }}」，如 阿里云-qwen-plus；留空则直接显示名称
+            <b>只有显示作用</b>（厂商前缀，如「{{ form.engine || '引擎' }}-{{ form.name || '模型名' }}」，日志同此叫法），不影响调用。
           </div>
-        </el-form-item>
-        <el-form-item label="名称" required>
-          <el-input v-model="form.name" placeholder="显示名称" />
         </el-form-item>
         <el-form-item label="API Key">
           <el-input
@@ -617,26 +696,31 @@ onMounted(() => {
             勾选后获取模型列表、测试连接与 AI 调用对该端点都跳过证书校验
           </div>
         </el-form-item>
-        <el-form-item label="模型ID">
-          <div style="display: flex; gap: 6px; align-items: center;">
-            <el-input v-model="form.model_id" placeholder="API调用时的模型名" style="flex: 1;" />
-            <el-tooltip content="从端点获取可用模型列表" placement="top">
-              <el-button
-                :icon="RefreshCcw"
-                circle
-                size="small"
-                @click="fetchModelsFromForm"
-                :loading="fetchingModels && fetchingModelKey === '__form__'"
-              />
-            </el-tooltip>
-          </div>
-        </el-form-item>
         <el-form-item label="温度">
           <el-slider v-model="form.temperature" :min="0" :max="2" :step="0.1" show-input />
         </el-form-item>
         <el-form-item label="最大Tokens">
           <el-input-number v-model="form.max_tokens" :min="0" :max="200000" :step="256" placeholder="留空=模型自动" controls-position="right" />
           <span style="font-size: 11px; color: #909399; margin-left: 6px;">留空 = 模型自动决定</span>
+        </el-form-item>
+        <!-- ★ 标识（旧称 Key）降到最末且非必填（2026-11-01 整理）：它是技术主键，
+             用户平时根本不用管 —— 自动由模型ID 派生；只在撞名时才有必要手改。 -->
+        <el-form-item label="标识">
+          <el-input
+            v-model="form.key"
+            :disabled="dialogMode === 'edit'"
+            :placeholder="autoKeyHint || '留空 = 由模型ID 自动生成'"
+            @input="keyTouched = true"
+          />
+          <div style="font-size: 11px; color: #909399; line-height: 1.5; margin-top: 4px;">
+            <template v-if="dialogMode === 'edit'">
+              历史任务、默认模型与兜底环都按它引用，<b>保存后不可修改</b>（改了会让老任务溯源断裂）。
+            </template>
+            <template v-else>
+              内部唯一标识，自动由模型ID 生成<template v-if="autoKeyHint">（当前：<code>{{ autoKeyHint }}</code>）</template>；
+              仅在同一模型ID 被重复添加、需要另存一份时才手动改。
+            </template>
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>

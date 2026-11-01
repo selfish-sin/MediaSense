@@ -21,6 +21,23 @@ export function modelKeyLabel(models, key) {
 }
 
 /**
+ * 「名称」是不是自动派生值（= 当前/切换前的模型ID，或为空）。
+ *
+ * 用于「换模型时要不要同步名称」：模型管理里编辑模型、用「获取模型列表 → 选用」
+ * 换了模型ID 后，名称栏原来会一直留着上一个模型的名字（各处都是
+ * `if (!form.name) form.name = ...`，有值就永不更新），用户每次都得手动删掉重打。
+ *
+ * 判定规则：名称**为空**或**仍等于切换前的模型ID** → 视为自动派生，跟着新模型走；
+ * 否则说明用户手工起过名字（如「通义千问-Plus」对 `qwen-plus`），保留不动。
+ */
+export function isAutoDerivedName(currentName, prevModelId) {
+  const cur = String(currentName || '').trim()
+  if (!cur) return true
+  const prev = String(prevModelId || '').trim()
+  return !!prev && cur === prev
+}
+
+/**
  * 这份结果真正由哪个模型产出。
  *
  * 兜底环换过模型时，`jobs.model` 在早期数据里记的是「首选」（请求的那个），
