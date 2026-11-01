@@ -183,7 +183,7 @@ describe('JobLogPanel（历史详情页处理日志）', () => {
       },
     })
 
-    const wrapper = mount(Host)
+    mount(Host)
     await flushPromises()
     expect(socketMocks.handler).not.toBeNull()
     expect(apiMocks.logs).toHaveBeenCalledTimes(1)

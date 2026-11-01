@@ -12,6 +12,7 @@ import { useJobStore } from '../stores/jobStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { jobsApi, exportApi, resultApi } from '../utils/api'
 import { buildSamePromptPayload } from '../utils/jobActions'
+import { buildJobFiles, filterJobFiles, jobFileDownloadUrl } from '../utils/jobFiles'
 import { copyText } from '../utils/clipboard'
 import { useRafMarkdown } from '../composables/useMarkdownRender'
 import { createFailureNotifier } from '../utils/errorNotice'
@@ -100,39 +101,15 @@ const _jobFiles = ref([])
 const jobFiles = computed(() => {
   if (!jobStore.currentJobId) return []
   // ★ 输出素材过滤（v4 起真实生效）：高级选项勾选 = 这里展示哪些产物。
-  //   txt 组覆盖其衍生文件（纯净版/校正原文备份）；未登记键（历史遗留等）不过滤始终展示
-  const FILE_GROUP_KEYS = {
-    result_md: ['result_md'],
-    srt: ['srt'],
-    txt: ['txt', 'txt_clean', 'txt_raw'],
-    audio: ['audio'],
-    video: ['video'],
-  }
-  const keyToGroup = new Map(
-    Object.entries(FILE_GROUP_KEYS).flatMap(([group, keys]) => keys.map((k) => [k, group])),
-  )
-  return _jobFiles.value.filter((f) => {
-    const group = keyToGroup.get(f.key)
-    return group ? settings.outputOptions.includes(group) : true
-  })
+  //   映射与「下载素材」标签统一在 utils/jobFiles.js（详情页共用同一份）。
+  return filterJobFiles(_jobFiles.value, settings.outputOptions)
 })
 
 async function loadJobFiles(jobId) {
   if (!jobId) { _jobFiles.value = []; return }
   try {
     const job = await jobsApi.get(jobId)
-    const files = job.files || {}
-    const labelMap = {
-      result_md: 'AI总结', srt: '字幕文件', txt: '转录文本',
-      audio: '纯音频', video: '视频文件', translated_srt: '翻译字幕', translation: '翻译文本',
-    }
-    const result = []
-    for (const [key, path] of Object.entries(files)) {
-      if (!path || typeof path !== 'string') continue
-      const ext = path.split('.').pop()?.toUpperCase() || '?'
-      result.push({ key, path, label: labelMap[key] || key, ext })
-    }
-    _jobFiles.value = result
+    _jobFiles.value = buildJobFiles(job.files)
     jobFilesNotifier.ok()
   } catch {
     jobFilesNotifier.fail()
@@ -141,13 +118,9 @@ async function loadJobFiles(jobId) {
 }
 
 function downloadJobFile(file) {
-  if (!file?.path) return
-  // ★ 传 job_id + label：后端用视频名生成可读下载名（{视频名}_{素材类型}.{ext}），
-  //   不再直接暴露磁盘名（audio.m4a / bilibili_subtitle.srt）
-  const params = new URLSearchParams({ path: file.path })
-  if (jobStore.currentJobId) params.set('job_id', jobStore.currentJobId)
-  if (file.label) params.set('label', file.label)
-  window.open(`/api/download/file?${params.toString()}`, '_blank')
+  const url = jobFileDownloadUrl(file, jobStore.currentJobId)
+  if (!url) return
+  window.open(url, '_blank')
 }
 
 // 任务完成时加载文件列表

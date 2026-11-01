@@ -2,7 +2,7 @@
 import { ref, computed, onActivated, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowLeft, Search, Loader2, ExternalLink, FileText, Cpu, RefreshCcw, ChevronUp, ChevronDown } from 'lucide-vue-next'
+import { ArrowLeft, Search, Loader2, ExternalLink, FileText, Cpu, RefreshCcw, ChevronUp, ChevronDown, ArrowDown } from 'lucide-vue-next'
 import { jobsApi, exportApi } from '../utils/api'
 import { useModelStore } from '../stores/modelStore'
 import { effectiveModelKey, modelKeyLabel } from '../utils/modelDisplay'
@@ -12,6 +12,7 @@ import { renderInline } from '../utils/markdown'
 import { copyText } from '../utils/clipboard'
 import { createFailureNotifier, isDialogCancel } from '../utils/errorNotice'
 import { buildRerunRoute, buildRestoreRoute, getJobActionModel, buildSamePromptPayload } from '../utils/jobActions'
+import { buildJobFiles, jobFileDownloadUrl } from '../utils/jobFiles'
 import { isActiveJobStatus, jobStatusLabel, jobStatusTagType } from '../utils/jobStatus'
 import { resolveResultBackTarget } from '../utils/navMemory'
 import ResummarizeControl from '../components/ResummarizeControl.vue'
@@ -443,6 +444,19 @@ async function handleExport(format) {
   } catch (err) {
     ElMessage.error(err.message)
   }
+}
+
+// ============ 下载素材（2026-11-01）============
+// 此前详情页**没有任何下载入口**：只有导出 Word/PDF/HTML/TXT（且只含总结正文），
+// 字幕/转录/音频/视频完全拿不到。产物映射与首页共用 utils/jobFiles.js。
+// ★ 这里**不按 outputOptions 过滤**：历史任务要能看到当时真实产出的全部素材，
+//   用当前工作台的勾选去裁它只会让人以为文件丢了。
+const jobFiles = computed(() => buildJobFiles(job.value?.files))
+
+function downloadJobFile(file) {
+  const url = jobFileDownloadUrl(file, job.value?.id)
+  if (!url) return
+  window.open(url, '_blank')
 }
 
 // ============ 一键复制 ============
@@ -881,6 +895,21 @@ async function copyTranscript() {
           <el-tag v-if="job" :type="jobStatusTagType(job.status)" size="small" effect="plain" round>
             {{ jobStatusLabel(job.status) }}
           </el-tag>
+          <!-- ★ 下载素材（2026-11-01）：此前详情页没有任何下载入口，字幕/转录/音频
+               只能靠导出 Word/PDF/TXT 拿总结正文。放在页头而不是结果工具栏——仅生成
+               字幕的任务没有总结正文，工具栏整块不渲染，产物就永远拿不到了。 -->
+          <el-dropdown v-if="jobFiles.length" size="small" @command="downloadJobFile">
+            <el-button size="small">
+              下载素材<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="f in jobFiles" :key="f.key" :command="f">
+                  {{ f.label }} ({{ f.ext }})
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-button
             v-if="taskAction.primary === 'restore' || taskAction.primary === 'resume'"
             type="primary"

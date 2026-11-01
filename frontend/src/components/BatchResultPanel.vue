@@ -11,7 +11,7 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { jobStatusLabel, jobStatusTagType } from '../utils/jobStatus'
 import { isTerminalStatus, pickActiveJobId } from '../utils/batchProgress'
-import { onProgress, onLog } from '../utils/socket'
+import { onProgress, onLog, onAiToken } from '../utils/socket'
 import JobProgressDetail from './JobProgressDetail.vue'
 
 const props = defineProps({
@@ -40,12 +40,28 @@ const activeJobIndex = computed(() => jobs.value.findIndex(j => j.id === activeJ
 // 未终态子任务（pending/running/preview…）可取消；有才显示「取消剩余」
 const cancellableCount = computed(() => jobs.value.filter(j => !isTerminalStatus(j.status)).length)
 
+// ── 当前子任务的流式正文（2026-11-01）──
+// 此前批量面板只有进度条 + 日志，AI 生成中的正文**完全不可见**：用户只能在
+// 子任务跑完后点进历史详情页看成品。这里直接订阅 ai_token，跟随当前跟踪的子任务。
+const activeStreamText = ref('')
+const streamRef = ref(null)
+const autoScrollStream = ref(true)
+
+watch(() => activeStreamText.value.length, () => {
+  if (!autoScrollStream.value) return
+  nextTick(() => {
+    const el = streamRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+})
+
 function switchTo(jobId) {
   if (jobId === activeJobId.value) return
   activeJobId.value = jobId
-  // 切任务即清屏：日志/进度是"当前任务"的，不能与上一个任务混在一起
+  // 切任务即清屏：日志/进度/正文都是"当前任务"的，不能与上一个任务混在一起
   activeProgress.value = { step: '', pct: 0, msg: '' }
   activeLogs.value = []
+  activeStreamText.value = ''
 }
 
 // summary 更新（batch_progress 推送 / 轮询）后对齐当前任务：
@@ -91,6 +107,16 @@ onMounted(() => {
     if (!shouldTrack(data.job_id)) return
     activeLogs.value.push({ time: new Date().toLocaleTimeString(), msg: data.msg })
     if (activeLogs.value.length > 500) activeLogs.value = activeLogs.value.slice(-500)
+  }))
+  socketUnsubs.push(onAiToken((data) => {
+    if (!shouldTrack(data.job_id)) return
+    // ★ 收尾那次 emit 带 done=True 且 token 是**完整正文**（不是增量）：
+    //   必须替换而不是追加，否则成品会被拼成「增量 + 全文」两份。
+    if (data.done) {
+      activeStreamText.value = data.token || activeStreamText.value
+      return
+    }
+    activeStreamText.value += data.token || ''
   }))
 })
 onUnmounted(() => {
@@ -151,6 +177,18 @@ onUnmounted(() => {
           :empty-hint="`等待「${activeJob.title || activeJob.input_url || activeJob.id}」输出…`"
           @clear="activeLogs = []"
         />
+
+        <!-- ★ 当前产出（2026-11-01）：AI 生成中的正文实时显示在这里。
+             没有这块时用户只能等子任务跑完再点进历史详情页看成品。 -->
+        <div v-if="activeStreamText" class="batch-stream">
+          <div class="batch-stream-head">
+            <span class="batch-stream-label">当前产出</span>
+            <span class="batch-stream-meta">{{ activeStreamText.length }} 字符</span>
+            <div style="flex: 1;" />
+            <el-switch v-model="autoScrollStream" active-text="自动滚动" size="small" />
+          </div>
+          <pre ref="streamRef" class="batch-stream-text">{{ activeStreamText }}</pre>
+        </div>
       </div>
 
       <div ref="listRef" class="batch-job-list">
@@ -255,6 +293,41 @@ onUnmounted(() => {
   white-space: nowrap;
   font-size: 12px;
   color: var(--app-text-secondary);
+}
+/* 当前产出：与日志区同材质，但只读正文用等宽/保留换行 */
+.batch-stream {
+  margin-top: 10px;
+}
+.batch-stream-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.batch-stream-label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--app-text);
+}
+.batch-stream-meta {
+  font-size: 11px;
+  color: var(--app-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.batch-stream-text {
+  margin: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: var(--app-card-bg);
+  color: var(--app-text);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .batch-job-list {
   max-height: 250px;
