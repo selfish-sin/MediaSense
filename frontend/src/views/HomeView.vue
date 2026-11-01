@@ -18,6 +18,7 @@ import { createFailureNotifier } from '../utils/errorNotice'
 import { isSubmitShortcut } from '../utils/shortcut'
 import BackendLogPanel from '../components/BackendLogPanel.vue'
 import HomeAdvancedOptions from '../components/HomeAdvancedOptions.vue'
+import HomeGoalPanel from '../components/HomeGoalPanel.vue'
 import HomeInputPanel from '../components/HomeInputPanel.vue'
 import HomeResultPanel from '../components/HomeResultPanel.vue'
 import HomeTokenPanel from '../components/HomeTokenPanel.vue'
@@ -286,6 +287,23 @@ onUnmounted(() => {
   socketUnsubs = []
   window.removeEventListener('keydown', handleShortcutKeydown)
 })
+
+// ============ 配置加载失败：常驻提示 + 重试（U6）============
+const retryingConfig = ref(false)
+async function retryConfig() {
+  if (retryingConfig.value) return
+  retryingConfig.value = true
+  try {
+    await settings.init()
+    if (settings.configError || settings.asrStatusError) {
+      ElMessage.warning('仍有配置没加载成功，请先确认后端服务正常')
+    } else {
+      ElMessage.success('配置已重新加载')
+    }
+  } finally {
+    retryingConfig.value = false
+  }
+}
 
 // ============ 桌面通知 ============
 let lastNotifiedJobId = null
@@ -696,6 +714,22 @@ const tokenPanelRef = ref(null)
 <template>
   <div class="home-workbench">
 
+    <!-- 配置加载失败常驻提示（U6）：只写 console 时，页面显示的"默认值"看起来就像正常状态 -->
+    <el-alert
+      v-if="settings.configError || settings.asrStatusError"
+      type="warning"
+      :closable="false"
+      show-icon
+      class="config-error-alert"
+    >
+      <template #title>工作台配置没有完整加载，下面看到的是默认值</template>
+      <div class="config-error-body">
+        <p v-if="settings.configError">提示词维度/配方：{{ settings.configError }}</p>
+        <p v-if="settings.asrStatusError">转录引擎状态：{{ settings.asrStatusError }}</p>
+        <el-button size="small" plain :loading="retryingConfig" @click="retryConfig">重试加载</el-button>
+      </div>
+    </el-alert>
+
     <!-- 输入区（已拆为 HomeInputPanel 组件，2026-09-12 slice-A） -->
     <HomeInputPanel
       ref="inputPanelRef"
@@ -713,11 +747,15 @@ const tokenPanelRef = ref(null)
       @submit="handleSubmit"
     />
 
-    <!-- 总结配置 -->
-    <el-card class="wb-card" shadow="never">
+    <!-- 任务目标：输入之后第一个决定（总结 or 只要字幕），决定下面还配什么 -->
+    <HomeGoalPanel />
+
+    <!-- 总结配置：仅总结成文模式需要（仅字幕模式整卡不渲染，少看一堆用不上的维度） -->
+    <el-card v-if="settings.doSummary" class="wb-card" shadow="never">
       <template #header>
         <div class="card-head-row">
           <span class="wb-card-title">总结配置</span>
+          <span class="card-head-hint">选一个预设配方即可开始，完整维度按需展开</span>
         </div>
       </template>
       <SplitPromptPanel />
@@ -821,6 +859,22 @@ const tokenPanelRef = ref(null)
   max-width: 1040px;
   margin: 0 auto;
   padding: 24px 24px 48px;
+}
+
+/* 配置加载失败提示（U6） */
+.config-error-alert {
+  margin-bottom: 16px;
+}
+.config-error-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.config-error-body p {
+  margin: 0;
 }
 
 .wb-card {

@@ -52,6 +52,19 @@ watch(
   },
   { deep: true, immediate: true },
 )
+
+// ★ 2026-11-02（U5）：完整维度 + 提示词预览默认收起——常见任务用预设配方就够，
+//   8 个维度全展开+提示词正文把「开始处理」按钮推到很远。展开状态记到 localStorage，
+//   习惯逐项调的人不用每次再点开。
+const EXPANDED_KEY = 'yt_tool_dimension_panel_expanded'
+function readExpanded() {
+  try { return localStorage.getItem(EXPANDED_KEY) === '1' } catch { return false }
+}
+const expanded = ref(readExpanded())
+function toggleExpanded() {
+  expanded.value = !expanded.value
+  try { localStorage.setItem(EXPANDED_KEY, expanded.value ? '1' : '0') } catch { /* 隐私模式：仅本次生效 */ }
+}
 </script>
 
 <template>
@@ -108,10 +121,21 @@ watch(
 
       <el-divider style="margin: 10px 0 8px;" />
 
-      <DimensionSelector
-        v-model="settings.selectedDimensions"
-        :show-recipes="false"
-      />
+      <!-- 完整维度 + 提示词预览：默认收起，展开状态记住 -->
+      <div class="dim-toggle-row">
+        <el-button size="small" text type="primary" @click="toggleExpanded">
+          {{ expanded ? '收起完整维度与提示词预览' : '展开完整维度与提示词预览' }}
+        </el-button>
+        <span class="dim-toggle-hint">
+          已按所选配方自动定好，需要逐项微调时再展开
+        </span>
+      </div>
+      <div v-show="expanded" class="dim-expanded">
+        <DimensionSelector
+          v-model="settings.selectedDimensions"
+          :show-recipes="false"
+        />
+      </div>
     </div>
 
     <!-- ── 完全自定义 Tab ── -->
@@ -159,7 +183,22 @@ watch(
 }
 
 .tab-content {
-  min-height: 280px;
+  min-height: 120px;
+}
+
+/* 完整维度展开/收起行 */
+.dim-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dim-toggle-hint {
+  font-size: 11px;
+  color: var(--app-text-secondary);
+}
+.dim-expanded {
+  margin-top: 8px;
 }
 
 /* ====== 预设配方：紧凑小卡片 ====== */

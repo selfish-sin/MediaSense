@@ -124,6 +124,11 @@ export const useSettingsStore = defineStore('settings', () => {
   const doSummary = ref(true)
   const previewBeforeSummary = ref(false)  // 默认不做转录预览确认（批量固定忽略此开关）
 
+  // ★ 2026-11-02（U6）：配置加载失败要能说明白。此前只 console.error，
+  //   页面上看到的是「一片默认值」——用户以为是自己的配置，其实是没加载成功。
+  const configError = ref('')      // 维度/配方加载失败原因（空 = 正常）
+  const asrStatusError = ref('')   // ASR 状态加载失败原因（空 = 正常）
+
   // ★ 任务目标（仅生成字幕模式，2026-09-13）：summary=完整处理 / subtitle_only=只出字幕不总结。
   //   后端 do_summary=false 本就「拿完文本即收尾」，这里只做语义包装：jobGoal↔doSummary、
   //   subtitleSource↔advancedOptions.force_transcribe 单点映射，组件不各自翻译布尔。
@@ -156,8 +161,10 @@ export const useSettingsStore = defineStore('settings', () => {
         // 派生兼容字段
         advancedOptions.value.word_count = res.defaults.word_count || '3000'
       }
+      configError.value = ''
     } catch (err) {
       console.error('加载模块化提示词配置失败:', err)
+      configError.value = err?.message || '提示词配置加载失败'
     }
   }
 
@@ -180,6 +187,7 @@ export const useSettingsStore = defineStore('settings', () => {
       if (recommended && !engineTouched.value) {
         advancedOptions.value.transcribe_engine = recommended
       }
+      asrStatusError.value = ''
     } catch (err) {
       console.error('加载云端 ASR 状态失败:', err)
       cloudAsrAvailable.value = false
@@ -187,6 +195,8 @@ export const useSettingsStore = defineStore('settings', () => {
       if (!engineTouched.value) {
         advancedOptions.value.transcribe_engine = 'local'
       }
+      // ★ 必须可见：引擎被静默改成「本地 Whisper」，用户以为云端配置没用上
+      asrStatusError.value = err?.message || '转录引擎状态加载失败（已临时按本地 Whisper 处理）'
     }
   }
 
@@ -315,6 +325,8 @@ export const useSettingsStore = defineStore('settings', () => {
     subtitleSource,
     previewBeforeSummary,
     outputOptions,
+    configError,
+    asrStatusError,
     // actions
     loadDeepConfig,
     loadCloudAsrStatus,

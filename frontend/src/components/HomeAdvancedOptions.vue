@@ -7,7 +7,7 @@
  * - 「AI 模型」手动选择时 emit('touch-model')，父组件据此停止按字数自动推荐
  * - 「转录引擎」手动选择时调 settingsStore.touchEngine()，之后不再被后端推荐值覆盖
  */
-import { computed, watch } from 'vue'
+import { computed } from 'vue'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useModelStore } from '../stores/modelStore'
 import { modelDisplayName } from '../utils/modelDisplay'
@@ -16,13 +16,6 @@ const settings = useSettingsStore()
 const modelStore = useModelStore()
 
 const emit = defineEmits(['touch-model'])
-
-// ★ 仅生成字幕模式下字幕是任务本体：输出素材强制包含 srt（结果页不可把它过滤掉）
-watch(() => settings.jobGoal, (goal) => {
-  if (goal === 'subtitle_only' && !settings.outputOptions.includes('srt')) {
-    settings.outputOptions = [...settings.outputOptions, 'srt']
-  }
-}, { immediate: true })
 
 // ── 校正模型选择器占位：展示后端配置的校正默认模型（留空时生效的那个） ──
 const correctModelPlaceholder = computed(() => {
@@ -41,14 +34,20 @@ const engineHint = computed(() => {
   }
   if (engine === 'local') return ''
   if (engine === 'cloud_free') {
-    return settings.freeCloudAvailable ? '' : '免费引擎未配置（config.py 缺 ASR_FREE_API_KEY）'
+    return settings.freeCloudAvailable ? '' : '免费引擎未配置：到「模型管理 → ASR 模型」填 Key'
   }
-  return settings.cloudAsrAvailable ? '' : '云端未配置（config.py 缺 ASR_CLOUD_API_KEY）'
+  return settings.cloudAsrAvailable ? '' : '云端未配置：到「模型管理 → ASR 模型」填 Key'
+})
+// ★ 说话人分离仅本地 Whisper 支持：其它引擎下开关**禁用**（此前仍可开，
+//   用户以为生效了其实被后端忽略——「能点但没用的开关」比隐藏更糟）
+const speakerSupported = computed(() => {
+  const engine = settings.advancedOptions.transcribe_engine
+  return !['cloud', 'cloud_free', 'firered'].includes(engine)
 })
 const speakerDiarizationDesc = computed(() => {
   const engine = settings.advancedOptions.transcribe_engine
-  if (engine === 'cloud' || engine === 'cloud_free') return '云端引擎暂不支持，仅本地 Whisper 生效'
-  if (engine === 'firered') return 'FireRedASR 暂不支持，仅本地 Whisper 生效'
+  if (engine === 'cloud' || engine === 'cloud_free') return '云端引擎暂不支持；切到「本地 Whisper」后才能开'
+  if (engine === 'firered') return 'FireRedASR 暂不支持；切到「本地 Whisper」后才能开'
   return '区分不同发言人'
 })
 const transcribeLanguageHint = computed(() => {
@@ -68,63 +67,8 @@ const transcribeLanguageHint = computed(() => {
     </template>
 
     <div class="adv-body">
-      <!-- ① 任务目标：模式卡 + 输出素材随模式展开（v4，2026-09-13）。
-           仅生成字幕 = do_summary=false（后端本就「拿完文本即收尾」），此处只做语义包装；
-           历史回填/提交 payload 直读 do_summary，无需新字段 -->
-      <section class="adv-section">
-        <div class="adv-section-title">任务目标</div>
-        <div class="mode-grid">
-          <label class="mode-card" :class="{ on: settings.jobGoal === 'summary' }">
-            <input v-model="settings.jobGoal" type="radio" value="summary" class="mode-input" />
-            <span class="mode-dot" aria-hidden="true"></span>
-            <span class="adv-switch-meta">
-              <span class="adv-switch-name">总结成文</span>
-              <span class="adv-switch-desc">转录/字幕 → AI 总结 → 打标签，结果可追问与导出</span>
-            </span>
-          </label>
-          <label class="mode-card" :class="{ on: settings.jobGoal === 'subtitle_only' }">
-            <input v-model="settings.jobGoal" type="radio" value="subtitle_only" class="mode-input" />
-            <span class="mode-dot" aria-hidden="true"></span>
-            <span class="adv-switch-meta">
-              <span class="adv-switch-name">仅生成字幕</span>
-              <span class="adv-switch-desc">只要字幕文件，不做 AI 总结</span>
-            </span>
-          </label>
-        </div>
-        <!-- ★ 具体提示：得到什么/不做什么/抽查仍开，选中即见，不留猜测 -->
-        <p v-if="settings.jobGoal === 'subtitle_only'" class="adv-mode-hint">
-          完成后得到 SRT 字幕 + 转录文本，可在结果页下载；不做 AI 总结、不打标签、不消耗总结 token。
-          B站字幕拿到后仍会做内容抽查（防旧字幕）；文本来源选「自动」时，平台字幕拿不到会自动转录。
-        </p>
-        <!-- ★ 输出素材随模式展开（用户原意）：勾选 = 结果页「下载素材」实际展示该产物；
-             「视频」勾选在提交时映射为既有 options.download_video（链接任务真实下载视频原件） -->
-        <div class="adv-output-block">
-          <div class="adv-field-label">输出素材</div>
-          <el-checkbox-group v-model="settings.outputOptions" class="adv-output-group">
-            <el-checkbox
-              v-if="settings.jobGoal === 'summary'"
-              value="result_md"
-              border
-              class="adv-output-item"
-            >AI 总结 (.md)</el-checkbox>
-            <el-checkbox
-              value="srt"
-              border
-              class="adv-output-item"
-              :disabled="settings.jobGoal === 'subtitle_only'"
-            >字幕 (.srt)</el-checkbox>
-            <el-checkbox value="txt" border class="adv-output-item">转录文本 (.txt)</el-checkbox>
-            <el-checkbox value="audio" border class="adv-output-item">纯音频 (.m4a)</el-checkbox>
-            <el-checkbox value="video" border class="adv-output-item">视频 (.mp4)</el-checkbox>
-          </el-checkbox-group>
-          <p class="adv-output-hint">
-            勾选 = 结果页「下载素材」中展示该产物；「视频」勾选时链接任务会下载视频原件（较大，仅在发生下载时生效）
-          </p>
-        </div>
-      </section>
-
       <!-- ② 文本获取与转录：文本来源常显（吸收原「强制转录」tile——同一 force_transcribe 选项单一控制点） -->
-      <section class="adv-section">
+      <section class="adv-section" :class="{ 'adv-section--last': !settings.doSummary }">
         <div class="adv-section-title">文本获取与转录</div>
         <div class="src-row src-row--lead">
           <span class="adv-field-label">文本来源</span>
@@ -186,12 +130,19 @@ const transcribeLanguageHint = computed(() => {
             <p v-if="transcribeLanguageHint" class="adv-field-hint">{{ transcribeLanguageHint }}</p>
           </div>
         </div>
-        <!-- 说话人分离：转录域配置归位（仅本地 Whisper 生效） -->
+        <!-- 说话人分离：转录域配置归位（仅本地 Whisper 生效，其它引擎直接禁用并说明） -->
         <label
           class="adv-switch-tile adv-switch-tile--single"
-          :class="{ on: settings.advancedOptions.speaker_diarization }"
+          :class="{
+            on: settings.advancedOptions.speaker_diarization,
+            'is-disabled': !speakerSupported,
+          }"
         >
-          <el-switch v-model="settings.advancedOptions.speaker_diarization" size="small" />
+          <el-switch
+            v-model="settings.advancedOptions.speaker_diarization"
+            size="small"
+            :disabled="!speakerSupported"
+          />
           <span class="adv-switch-meta">
             <span class="adv-switch-name">说话人分离</span>
             <span class="adv-switch-desc">{{ speakerDiarizationDesc }}</span>
@@ -199,8 +150,10 @@ const transcribeLanguageHint = computed(() => {
         </label>
       </section>
 
-      <!-- ③ AI 加工：总结/校正共用模型 + 文本加工开关 -->
-      <section class="adv-section adv-section--last">
+      <!-- ③ AI 加工：总结/校正共用模型 + 文本加工开关。
+           ★ 仅字幕模式整块隐藏（2026-11-02 U5）：不总结、不校正、不调模型，
+             这些开关留着只会让人以为任务还会跑 AI。 -->
+      <section v-if="settings.doSummary" class="adv-section adv-section--last">
         <div class="adv-section-title">AI 加工</div>
         <div class="adv-field adv-model-field">
           <div class="adv-field-label">AI 模型（总结 / 校正共用）</div>
@@ -360,37 +313,7 @@ const transcribeLanguageHint = computed(() => {
   line-height: 1.35;
 }
 
-/* 任务目标模式卡：与流程方块同视觉语言，置顶（2 列宽卡） */
-.mode-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
-  gap: 8px;
-  margin-bottom: 12px;
-}
-.mode-card {
-  /* ★ 必须相对定位：隐藏 radio(.mode-input) 是 absolute，没有定位祖先时会
-     飘到文档底部，label 点击聚焦触发 scrollIntoView，页面瞬间"飞"到底 */
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border);
-  background: var(--app-hover-bg, transparent);
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
-}
-.mode-card:hover {
-  border-color: rgba(var(--app-accent-1-rgb), 0.45);
-}
-.mode-card.on {
-  border-color: rgba(var(--app-accent-1-rgb), 0.55);
-  background: var(--app-chip-active-soft);
-  box-shadow: 0 0 0 1px rgba(var(--app-accent-1-rgb), 0.12);
-}
-/* 原生 radio 视觉隐藏：label 点击切换，样式层 .mode-dot 表达选中态 */
+/* 原生 radio 视觉隐藏（文本来源 chip 用）：样式层 .mode-dot 表达选中态 */
 .mode-input {
   position: absolute;
   opacity: 0;
@@ -406,11 +329,9 @@ const transcribeLanguageHint = computed(() => {
   box-sizing: border-box;
   position: relative;
 }
-.mode-card.on .mode-dot,
 .src-chip.on .mode-dot {
   border-color: rgb(var(--app-accent-1-rgb));
 }
-.mode-card.on .mode-dot::after,
 .src-chip.on .mode-dot::after {
   content: "";
   position: absolute;
@@ -418,28 +339,13 @@ const transcribeLanguageHint = computed(() => {
   border-radius: 50%;
   background: rgb(var(--app-accent-1-rgb));
 }
-/* 仅字幕模式提示块：得到什么/不做什么，选中即见 */
-.adv-mode-hint {
-  margin: 0 0 12px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  border: 1px dashed var(--app-border);
-  background: var(--app-hover-bg, transparent);
-  font-size: 11.5px;
-  color: var(--app-text-secondary);
-  line-height: 1.55;
+/* 禁用的开关块：能看见但不能点，说明里写了去哪开 */
+.adv-switch-tile.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.72;
 }
-/* 输出素材块：随模式展开在任务目标区内 */
-.adv-output-block {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.adv-output-hint {
-  margin: 0;
-  font-size: 11px;
-  color: var(--app-text-secondary);
-  line-height: 1.4;
+.adv-switch-tile.is-disabled:hover {
+  border-color: var(--app-border);
 }
 /* 字幕来源子选项行：lead 变体作为区块首行不带虚线分隔 */
 .src-row {
@@ -519,22 +425,4 @@ const transcribeLanguageHint = computed(() => {
   border-top: 1px dashed var(--app-border);
 }
 
-/* 输出素材 */
-.adv-output-group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.adv-output-item {
-  margin: 0 !important;
-  border-radius: 8px !important;
-  height: auto !important;
-  padding: 8px 12px !important;
-}
-.adv-output-item :deep(.el-checkbox__label) {
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--app-text);
-  padding-left: 6px;
-}
 </style>

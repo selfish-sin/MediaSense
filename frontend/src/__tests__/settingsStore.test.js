@@ -192,3 +192,53 @@ describe('settingsStore 本地自定义配方清理', () => {
     expect(setItem).not.toHaveBeenCalledWith('yt_tool_user_recipes', expect.anything())
   })
 })
+
+describe('settingsStore 配置加载失败可见（U6）', () => {
+  let consoleSpy
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+    vi.clearAllMocks()
+    consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    consoleSpy.mockRestore()
+  })
+
+  it('deepConfig 失败：configError 带原因（页面据此提示而不是显示成默认值）', async () => {
+    summaryApi.deepConfig.mockRejectedValue(new Error('Network Error'))
+    const store = useSettingsStore()
+    await store.loadDeepConfig()
+    expect(store.configError).toBe('Network Error')
+  })
+
+  it('deepConfig 成功：清空上一次的 configError', async () => {
+    summaryApi.deepConfig.mockRejectedValueOnce(new Error('Network Error'))
+    const store = useSettingsStore()
+    await store.loadDeepConfig()
+    expect(store.configError).toBe('Network Error')
+
+    summaryApi.deepConfig.mockResolvedValue({ dimensions: {}, recipes: [], defaults: {} })
+    await store.loadDeepConfig()
+    expect(store.configError).toBe('')
+  })
+
+  it('ASR 状态失败：asrStatusError 可见，且引擎保守落 local', async () => {
+    apiMocks.status.mockRejectedValue(new Error('Network Error'))
+    const store = useSettingsStore()
+    await store.loadCloudAsrStatus()
+    expect(store.asrStatusError).toBe('Network Error')
+    expect(store.advancedOptions.transcribe_engine).toBe('local')
+  })
+
+  it('ASR 状态成功：清空 asrStatusError', async () => {
+    apiMocks.status.mockRejectedValueOnce(new Error('Network Error'))
+    const store = useSettingsStore()
+    await store.loadCloudAsrStatus()
+    apiMocks.status.mockResolvedValue({ recommended_engine: 'cloud_free' })
+    await store.loadCloudAsrStatus()
+    expect(store.asrStatusError).toBe('')
+  })
+})
