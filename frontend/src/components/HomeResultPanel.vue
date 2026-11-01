@@ -138,16 +138,53 @@ watch(() => jobStore.jobStatus, (val) => {
 })
 
 // ============ 结果在线编辑 ============
+// ★ 2026-11-02（U9）：编辑草稿按任务存 sessionStorage（同标签页刷新/切页不丢）。
+//   此前只在内存：切去历史页再回来、或提交新任务（reset 退出编辑）后，
+//   改了一半的正文直接消失且没有任何提示。
+const EDIT_DRAFT_KEY = 'yt_tool_result_edit_draft'
+function readEditDraft(jobId) {
+  if (!jobId) return null
+  try {
+    const raw = sessionStorage.getItem(EDIT_DRAFT_KEY)
+    const d = raw ? JSON.parse(raw) : null
+    return d && d.jobId === jobId && typeof d.text === 'string' ? d.text : null
+  } catch {
+    return null   // 隐私模式/坏 JSON：当作没有草稿
+  }
+}
+function writeEditDraft(jobId, text) {
+  if (!jobId) return
+  try { sessionStorage.setItem(EDIT_DRAFT_KEY, JSON.stringify({ jobId, text })) } catch { /* ignore */ }
+}
+function clearEditDraft(jobId) {
+  try {
+    const raw = sessionStorage.getItem(EDIT_DRAFT_KEY)
+    const d = raw ? JSON.parse(raw) : null
+    if (!d || !jobId || d.jobId === jobId) sessionStorage.removeItem(EDIT_DRAFT_KEY)
+  } catch { /* ignore */ }
+}
+
 const editMode = ref(false)
 const editText = ref('')
 const savingEdit = ref(false)
+// 草稿合并写（长正文每次按键都 JSON.stringify 会卡主线程）
+let draftTimer = null
+watch(editText, (text) => {
+  if (!editMode.value || !jobStore.currentJobId) return
+  clearTimeout(draftTimer)
+  draftTimer = setTimeout(() => writeEditDraft(jobStore.currentJobId, text), 400)
+})
 
 function enterEditMode() {
-  editText.value = jobStore.resultText
+  const draft = readEditDraft(jobStore.currentJobId)
+  editText.value = typeof draft === 'string' ? draft : jobStore.resultText
+  if (typeof draft === 'string') ElMessage.info('已恢复上次未保存的编辑草稿')
   editMode.value = true
   resultTab.value = 'markdown'
 }
 function cancelEdit() {
+  // 取消 = 明确放弃这次草稿（否则下次进编辑又冒出「已恢复草稿」，像幽灵）
+  clearEditDraft(jobStore.currentJobId)
   editMode.value = false
   editText.value = ''
 }
@@ -159,6 +196,7 @@ async function saveEdit() {
       await resultApi.editResult(jobStore.currentJobId, editText.value)
     }
     jobStore.resultText = editText.value
+    clearEditDraft(jobStore.currentJobId)
     editMode.value = false
     ElMessage.success('已保存')
   } catch (err) {
@@ -280,7 +318,9 @@ async function copyResult() {
 const showThinking = ref(true)
 
 // ============ 父组件接口 ============
-/** 提交新任务时复位结果区（等价原 handleSubmit 的 editMode=false + resultTab='markdown'） */
+/** 提交新任务时复位结果区（等价原 handleSubmit 的 editMode=false + resultTab='markdown'）
+ *  ★ 草稿**不清**：新任务不该抹掉上一条任务未保存的编辑，回到该任务仍可继续改。
+ */
 function reset() {
   editMode.value = false
   resultTab.value = 'markdown'

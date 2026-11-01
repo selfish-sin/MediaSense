@@ -1,10 +1,12 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { summaryApi, asrApi } from '../utils/api'
 
 export const useSettingsStore = defineStore('settings', () => {
   // ============ 模块化提示词系统（9 维度） ============
   const promptDimensions = ref({})      // 9 维度的模块定义（从后端加载，含 DB 覆盖）
+  // 后端给的默认维度档位：只作为「恢复默认配置」的落点（loadDeepConfig 每次刷新）
+  const backendDefaults = ref({})
   // ★ 预设配方 = 后端 RECIPES + 前端本地自定义配方（localStorage 持久化，不改后端）
   const backendRecipes = ref([])        // 后端返回的内置配方（只读）
   const USER_RECIPES_KEY = 'yt_tool_user_recipes'
@@ -147,6 +149,85 @@ export const useSettingsStore = defineStore('settings', () => {
   //   默认含核心产物 md/srt/txt；「仅生成字幕」模式强制包含 srt（HomeAdvancedOptions watcher）
   const outputOptions = ref(['result_md', 'srt', 'txt'])
 
+  // ============ 工作台偏好持久化（2026-11-02 U9）============
+  // 现状：维度/任务目标/输出素材/模型只在内存，刷新即回后端 defaults —— 每次开页面都得重选。
+  // 这里只持久化**跨任务稳定**的五项；提示词覆盖、维度自定义指引、编辑草稿属单次任务内容，
+  // 不写进偏好（否则「上次任务的临时提示词」会悄悄变成全局默认）。
+  const PREFS_KEY = 'mediasense_workbench_prefs'
+
+  /** 只保留后端仍存在的维度键与档位（后端删档位后本地偏好不能把已失效值带回去） */
+  function sanitizePrefDimensions(dims) {
+    const out = {}
+    for (const [dimKey, modKey] of Object.entries(dims || {})) {
+      const mods = promptDimensions.value?.[dimKey]?.modules || []
+      if (mods.some((m) => m.key === modKey)) out[dimKey] = modKey
+    }
+    return out
+  }
+
+  /** 把本地偏好叠到后端 defaults 之上；返回是否真的恢复过 */
+  function restoreWorkbenchPrefs() {
+    let prefs = null
+    try {
+      const raw = localStorage.getItem(PREFS_KEY)
+      prefs = raw ? JSON.parse(raw) : null
+    } catch {
+      return false   // 隐私模式 / 坏 JSON：当作没有偏好
+    }
+    if (!prefs || typeof prefs !== 'object') return false
+
+    const dims = sanitizePrefDimensions(prefs.selectedDimensions)
+    if (Object.keys(dims).length) {
+      selectedDimensions.value = { ...selectedDimensions.value, ...dims }
+      advancedOptions.value.dimensions = { ...selectedDimensions.value }
+      advancedOptions.value.word_count = selectedDimensions.value.word_count || advancedOptions.value.word_count
+    }
+    if (prefs.selectedSummaryType) selectedSummaryType.value = prefs.selectedSummaryType
+    if (Array.isArray(prefs.outputOptions) && prefs.outputOptions.length) {
+      outputOptions.value = [...prefs.outputOptions]
+    }
+    if (typeof prefs.doSummary === 'boolean') doSummary.value = prefs.doSummary
+    // 模型只恢复用户显式选过的（空串交给「模型管理里的默认模型」逻辑，别把旧 key 钉死）
+    if (prefs.selectedModel) selectedModel.value = prefs.selectedModel
+    return true
+  }
+
+  let prefsSaveTimer = null
+  function schedulePersistPrefs() {
+    clearTimeout(prefsSaveTimer)
+    prefsSaveTimer = setTimeout(() => {
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify({
+          selectedDimensions: selectedDimensions.value,
+          selectedSummaryType: selectedSummaryType.value,
+          outputOptions: outputOptions.value,
+          doSummary: doSummary.value,
+          selectedModel: selectedModel.value,
+        }))
+      } catch { /* quota / 隐私模式：降级为不持久化 */ }
+    }, 400)
+  }
+
+  // 变化即存：用户不必点「保存为默认」，改完就是这个工作台的样子
+  watch([selectedDimensions, selectedSummaryType, outputOptions, doSummary, selectedModel],
+    schedulePersistPrefs, { deep: true })
+
+  /** 恢复默认配置：清掉本地偏好并回到后端 defaults（不是「回到出厂」，模型选择也一并还给默认逻辑） */
+  function resetWorkbenchPrefs() {
+    try { localStorage.removeItem(PREFS_KEY) } catch { /* ignore */ }
+    const defaults = backendDefaults.value
+    if (defaults && Object.keys(defaults).length) {
+      selectedDimensions.value = { ...defaults }
+      advancedOptions.value.dimensions = { ...defaults }
+      advancedOptions.value.word_count = defaults.word_count || '3000'
+    }
+    doSummary.value = true
+    previewBeforeSummary.value = false
+    outputOptions.value = ['result_md', 'srt', 'txt']
+    selectedModel.value = ''
+    selectedSummaryType.value = 'summary'
+  }
+
   // ============ Actions ============
   async function loadDeepConfig() {
     try {
@@ -155,6 +236,7 @@ export const useSettingsStore = defineStore('settings', () => {
       backendRecipes.value = res.recipes || []
       sanitizeUserRecipes(promptDimensions.value)
       if (res.defaults) {
+        backendDefaults.value = { ...res.defaults }
         selectedDimensions.value = { ...res.defaults }
         // 同步到 advancedOptions.dimensions
         advancedOptions.value.dimensions = { ...res.defaults }
@@ -171,6 +253,9 @@ export const useSettingsStore = defineStore('settings', () => {
   // 兼容旧的 init 函数（被 HomeView onMounted 调用）
   async function init() {
     await Promise.all([loadDeepConfig(), loadCloudAsrStatus()])
+    // ★ 2026-11-02（U9）：后端 defaults 之上叠加「我的工作偏好」。
+    //   顺序不能反：先有 defaults 才能判断偏好里的维度/档位是否还合法（sanitize）。
+    restoreWorkbenchPrefs()
   }
 
   // 拉取云端 ASR 配置状态：默认引擎消费后端推荐（免费优先），云端选项可用性同步
@@ -327,6 +412,9 @@ export const useSettingsStore = defineStore('settings', () => {
     outputOptions,
     configError,
     asrStatusError,
+    // 工作台偏好（2026-11-02 U9）
+    restoreWorkbenchPrefs,
+    resetWorkbenchPrefs,
     // actions
     loadDeepConfig,
     loadCloudAsrStatus,

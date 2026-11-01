@@ -13,6 +13,8 @@ import { watch } from 'vue'
 import { useSettingsStore } from '../stores/settingsStore'
 
 const settings = useSettingsStore()
+// 「恢复默认配置」放在这张卡：它在两种任务目标下都渲染（总结配置卡在仅字幕模式下整卡隐藏）
+const emit = defineEmits(['reset-prefs'])
 
 // ★ 仅生成字幕模式下字幕是任务本体：输出素材强制包含 srt（结果页不可把它过滤掉）
 watch(() => settings.jobGoal, (goal) => {
@@ -28,6 +30,9 @@ watch(() => settings.jobGoal, (goal) => {
       <div class="card-head-row">
         <span class="wb-card-title">任务目标</span>
         <span class="card-head-hint">先定目标，下面的配置会跟着变</span>
+        <div class="card-head-actions">
+          <el-button size="small" text @click="emit('reset-prefs')">恢复默认配置</el-button>
+        </div>
       </div>
     </template>
 

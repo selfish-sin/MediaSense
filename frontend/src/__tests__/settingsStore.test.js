@@ -242,3 +242,108 @@ describe('settingsStore 配置加载失败可见（U6）', () => {
     expect(store.asrStatusError).toBe('')
   })
 })
+
+// ── 工作台偏好（U9，2026-11-02）──
+const PREFS_KEY = 'mediasense_workbench_prefs'
+
+function mockDeepConfig() {
+  summaryApi.deepConfig.mockResolvedValue({
+    dimensions: {
+      role: { modules: [{ key: 'general' }, { key: 'academic' }] },
+      word_count: { modules: [{ key: '3000' }, { key: '5000' }] },
+    },
+    recipes: [],
+    defaults: { role: 'general', word_count: '3000' },
+  })
+  apiMocks.status.mockResolvedValue({ recommended_engine: 'cloud_free' })
+}
+
+describe('settingsStore 工作台偏好持久化（U9）', () => {
+  let consoleSpy
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+    vi.clearAllMocks()
+    consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    consoleSpy.mockRestore()
+  })
+
+  it('初始化时在后端 defaults 之上恢复偏好（维度/目标/素材/模型）', async () => {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      selectedDimensions: { role: 'academic', word_count: '5000' },
+      doSummary: false,
+      outputOptions: ['srt', 'txt'],
+      selectedModel: 'x-model',
+      selectedSummaryType: 'chapters',
+    }))
+    mockDeepConfig()
+    const store = useSettingsStore()
+    await store.init()
+
+    expect(store.selectedDimensions.role).toBe('academic')
+    expect(store.selectedDimensions.word_count).toBe('5000')
+    expect(store.doSummary).toBe(false)
+    expect(store.outputOptions).toEqual(['srt', 'txt'])
+    expect(store.selectedModel).toBe('x-model')
+    expect(store.selectedSummaryType).toBe('chapters')
+  })
+
+  it('偏好里的维度档位已下线时不带回来（后端删档位后不能把失效值写回去）', async () => {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      selectedDimensions: { role: 'removed_module', word_count: '5000' },
+    }))
+    mockDeepConfig()
+    const store = useSettingsStore()
+    await store.init()
+
+    expect(store.selectedDimensions.role).toBe('general')    // 保留后端默认
+    expect(store.selectedDimensions.word_count).toBe('5000') // 合法项照常恢复
+  })
+
+  it('坏 JSON 不崩：当作没有偏好，仍能正常初始化', async () => {
+    localStorage.setItem(PREFS_KEY, '{not json')
+    mockDeepConfig()
+    const store = useSettingsStore()
+    await store.init()
+
+    expect(store.configError).toBe('')
+    expect(store.selectedDimensions.role).toBe('general')
+  })
+
+  it('改动后自动写回（无需手动「保存为默认」）', async () => {
+    mockDeepConfig()
+    const store = useSettingsStore()
+    await store.init()
+
+    store.doSummary = false
+    store.outputOptions = ['srt']
+    await new Promise((r) => setTimeout(r, 500))   // 400ms 合并写
+
+    const saved = JSON.parse(localStorage.getItem(PREFS_KEY))
+    expect(saved.doSummary).toBe(false)
+    expect(saved.outputOptions).toEqual(['srt'])
+  })
+
+  it('恢复默认：回到后端 defaults 并清掉本地偏好', async () => {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({
+      selectedDimensions: { role: 'academic' },
+      doSummary: false,
+      selectedModel: 'x-model',
+    }))
+    mockDeepConfig()
+    const store = useSettingsStore()
+    await store.init()
+    expect(store.selectedDimensions.role).toBe('academic')
+
+    store.resetWorkbenchPrefs()
+
+    expect(store.selectedDimensions.role).toBe('general')
+    expect(store.doSummary).toBe(true)
+    expect(store.selectedModel).toBe('')
+    expect(localStorage.getItem(PREFS_KEY)).toBeNull()
+  })
+})

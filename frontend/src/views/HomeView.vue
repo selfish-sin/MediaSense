@@ -169,6 +169,12 @@ onMounted(async () => {
   if (!modelTouched.value && isLegacyModelSelection(settings.selectedModel) && modelStore.defaultModel) {
     settings.selectedModel = modelStore.defaultModel
   }
+  // ★ 2026-11-02（U9）：偏好里记住的模型可能已在模型管理页删除。
+  //   直接提交一个不存在的 key 会让任务在 AI 阶段才失败 —— 这里当场回落到默认模型。
+  if (settings.selectedModel && modelStore.models.length
+      && !modelStore.models.some(m => m.key === settings.selectedModel)) {
+    settings.selectedModel = modelStore.defaultModel || ''
+  }
 
   // 恢复输入内容（sessionStorage）
   loadInputState()
@@ -303,6 +309,25 @@ async function retryConfig() {
   } finally {
     retryingConfig.value = false
   }
+}
+
+// ============ 恢复默认配置（U9）============
+// 偏好是自动记住的（改完即存），所以只需要一个「回到后端默认」的出口；
+// 不提供「设为我的默认」按钮——那会让用户以为不点就不生效，与自动记忆矛盾。
+async function handleResetPrefs() {
+  try {
+    await ElMessageBox.confirm(
+      '恢复默认配置会清掉本机记住的任务目标、维度、模型与输出素材（不影响已提交的任务与结果）。确认？',
+      '恢复默认配置',
+      { type: 'warning', confirmButtonText: '恢复默认', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  settings.resetWorkbenchPrefs()
+  modelTouched.value = false
+  if (modelStore.defaultModel) settings.selectedModel = modelStore.defaultModel
+  ElMessage.success('已恢复默认配置')
 }
 
 // ============ 桌面通知 ============
@@ -748,7 +773,8 @@ const tokenPanelRef = ref(null)
     />
 
     <!-- 任务目标：输入之后第一个决定（总结 or 只要字幕），决定下面还配什么 -->
-    <HomeGoalPanel />
+    <!-- 「恢复默认配置」挂在这张卡上：仅字幕模式下总结配置整卡隐藏，挂在那边就点不到了 -->
+    <HomeGoalPanel @reset-prefs="handleResetPrefs" />
 
     <!-- 总结配置：仅总结成文模式需要（仅字幕模式整卡不渲染，少看一堆用不上的维度） -->
     <el-card v-if="settings.doSummary" class="wb-card" shadow="never">
