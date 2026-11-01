@@ -167,7 +167,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   /** 把本地偏好叠到后端 defaults 之上；返回是否真的恢复过 */
   function restoreWorkbenchPrefs() {
-    let prefs = null
+    let prefs
     try {
       const raw = localStorage.getItem(PREFS_KEY)
       prefs = raw ? JSON.parse(raw) : null
