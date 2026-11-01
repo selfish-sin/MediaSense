@@ -80,3 +80,17 @@ export function jobFileDownloadUrl(file, jobId) {
   if (file.label) params.set('label', file.label)
   return `/api/download/file?${params.toString()}`
 }
+
+/**
+ * 统一「下载」下拉里的文档导出项（2026-11-01 二版）。
+ *
+ * 用户反馈「下载素材」和 Word/PDF/HTML/TXT 分成两处按钮、不好找，现合并为一个下拉。
+ * 这里只放**排版文档导出**（走 `/api/export/*`，含文档信息块/目录），
+ * 任务真实产物（字幕/转录/音视频）由 `buildJobFiles` 出，两组语义不要混。
+ */
+export const EXPORT_FORMATS = [
+  { format: 'docx', label: '导出 Word (.docx)' },
+  { format: 'pdf', label: '导出 PDF' },
+  { format: 'html', label: '导出 HTML' },
+  { format: 'txt', label: '导出 TXT' },
+]

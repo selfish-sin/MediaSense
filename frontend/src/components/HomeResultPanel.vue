@@ -12,7 +12,7 @@ import { useJobStore } from '../stores/jobStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { jobsApi, exportApi, resultApi } from '../utils/api'
 import { buildSamePromptPayload } from '../utils/jobActions'
-import { buildJobFiles, filterJobFiles, jobFileDownloadUrl } from '../utils/jobFiles'
+import { buildJobFiles, filterJobFiles, jobFileDownloadUrl, EXPORT_FORMATS } from '../utils/jobFiles'
 import { copyText } from '../utils/clipboard'
 import { useRafMarkdown } from '../composables/useMarkdownRender'
 import { createFailureNotifier } from '../utils/errorNotice'
@@ -121,6 +121,13 @@ function downloadJobFile(file) {
   const url = jobFileDownloadUrl(file, jobStore.currentJobId)
   if (!url) return
   window.open(url, '_blank')
+}
+
+/** 统一「下载」下拉的命令分发（素材 / 文档导出） */
+function handleDownloadCommand(cmd) {
+  if (!cmd || !cmd.type) return
+  if (cmd.type === 'file') { downloadJobFile(cmd.file); return }
+  if (cmd.type === 'export') { handleExport(cmd.format) }
 }
 
 // 任务完成时加载文件列表
@@ -348,25 +355,26 @@ defineExpose({ reset })
           <el-radio-button v-if="hasMindmap" value="mindmap">思维导图</el-radio-button>
         </el-radio-group>
         <div style="flex: 1;" />
-        <!-- 素材导出：AI总结 / 字幕 / 音频 / 视频 -->
-        <el-dropdown v-if="jobFiles.length" size="small" @command="downloadJobFile">
+        <!-- ★ 统一「下载」入口（2026-11-01 二版）：素材下拉 + Word/PDF/HTML/TXT
+             原先分两处，用户反馈"分开了不好找"。上半是任务真实产物，分隔线后是导出。 -->
+        <el-dropdown v-if="jobFiles.length || jobStore.resultText" size="small" @command="handleDownloadCommand">
           <el-button size="small">
-            下载素材<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+            下载<el-icon class="el-icon--right"><ArrowDown /></el-icon>
           </el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item v-for="f in jobFiles" :key="f.key" :command="f">
+              <el-dropdown-item v-for="f in jobFiles" :key="f.key" :command="{ type: 'file', file: f }">
                 {{ f.label }} ({{ f.ext }})
               </el-dropdown-item>
+              <el-dropdown-item
+                v-for="(fmt, i) in EXPORT_FORMATS"
+                :key="fmt.format"
+                :command="{ type: 'export', format: fmt.format }"
+                :divided="i === 0 && jobFiles.length > 0"
+              >{{ fmt.label }}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-button-group>
-          <el-button size="small" @click="handleExport('docx')">Word</el-button>
-          <el-button size="small" @click="handleExport('pdf')">PDF</el-button>
-          <el-button size="small" @click="handleExport('html')">HTML</el-button>
-          <el-button size="small" @click="handleExport('txt')">TXT</el-button>
-        </el-button-group>
         <el-button size="small" :icon="Pencil" @click="enterEditMode">编辑</el-button>
         <el-button size="small" :icon="Copy" @click="copyResult">复制</el-button>
       </div>

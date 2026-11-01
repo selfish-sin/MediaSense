@@ -12,7 +12,7 @@ import { renderInline } from '../utils/markdown'
 import { copyText } from '../utils/clipboard'
 import { createFailureNotifier, isDialogCancel } from '../utils/errorNotice'
 import { buildRerunRoute, buildRestoreRoute, getJobActionModel, buildSamePromptPayload } from '../utils/jobActions'
-import { buildJobFiles, jobFileDownloadUrl } from '../utils/jobFiles'
+import { buildJobFiles, jobFileDownloadUrl, EXPORT_FORMATS } from '../utils/jobFiles'
 import { isActiveJobStatus, jobStatusLabel, jobStatusTagType } from '../utils/jobStatus'
 import { resolveResultBackTarget } from '../utils/navMemory'
 import ResummarizeControl from '../components/ResummarizeControl.vue'
@@ -459,6 +459,14 @@ function downloadJobFile(file) {
   window.open(url, '_blank')
 }
 
+/** 统一「下载」下拉的命令分发（素材 / 文档导出 / 预览） */
+function handleDownloadCommand(cmd) {
+  if (!cmd || !cmd.type) return
+  if (cmd.type === 'file') { downloadJobFile(cmd.file); return }
+  if (cmd.type === 'export') { handleExport(cmd.format); return }
+  if (cmd.type === 'preview') { handlePreviewHtml() }
+}
+
 // ============ 一键复制 ============
 // ★ 切版本加载窗口内 displayResult 会回落成最新版（见上面 displayResult 的注释），
 //   而版本标签已经是「正在查看 vN」。正文区有 versionLoading 遮罩，但复制/预览是两条旁路，
@@ -895,18 +903,40 @@ async function copyTranscript() {
           <el-tag v-if="job" :type="jobStatusTagType(job.status)" size="small" effect="plain" round>
             {{ jobStatusLabel(job.status) }}
           </el-tag>
-          <!-- ★ 下载素材（2026-11-01）：此前详情页没有任何下载入口，字幕/转录/音频
-               只能靠导出 Word/PDF/TXT 拿总结正文。放在页头而不是结果工具栏——仅生成
-               字幕的任务没有总结正文，工具栏整块不渲染，产物就永远拿不到了。 -->
-          <el-dropdown v-if="jobFiles.length" size="small" @command="downloadJobFile">
+          <!-- ★ 统一「下载」入口（2026-11-01 二版）：此前「下载素材」下拉与
+               Word/PDF/HTML/TXT 导出是两处按钮，用户反馈"分开了不好找"。
+               现合并为一个下拉：上半是任务真实产物（含字幕/转录/音视频），
+               分隔线后是排版文档导出。放在页头而不是结果工具栏——仅生成字幕的
+               任务没有总结正文，工具栏整块不渲染，产物就永远拿不到。 -->
+          <el-dropdown
+            v-if="jobFiles.length || displayResult"
+            size="small"
+            @command="handleDownloadCommand"
+          >
             <el-button size="small">
-              下载素材<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              下载<el-icon class="el-icon--right"><ArrowDown /></el-icon>
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item v-for="f in jobFiles" :key="f.key" :command="f">
+                <el-dropdown-item
+                  v-for="f in jobFiles"
+                  :key="f.key"
+                  :command="{ type: 'file', file: f }"
+                >
                   {{ f.label }} ({{ f.ext }})
                 </el-dropdown-item>
+                <el-dropdown-item
+                  v-for="(fmt, i) in EXPORT_FORMATS"
+                  :key="fmt.format"
+                  :command="{ type: 'export', format: fmt.format }"
+                  :divided="i === 0 && jobFiles.length > 0"
+                  :disabled="!displayResult || versionLoading"
+                >{{ fmt.label }}</el-dropdown-item>
+                <el-dropdown-item
+                  :command="{ type: 'preview' }"
+                  :disabled="!displayResult || versionLoading"
+                  divided
+                >在浏览器预览</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -1103,13 +1133,6 @@ async function copyTranscript() {
         <el-button size="small" type="success" plain @click="handleCopyResult" :disabled="!displayResult || versionLoading">
           一键复制
         </el-button>
-        <el-button-group v-if="!isStreaming">
-          <el-button size="small" @click="handleExport('docx')">Word</el-button>
-          <el-button size="small" @click="handleExport('pdf')">PDF</el-button>
-          <el-button size="small" @click="handleExport('html')">HTML</el-button>
-          <el-button size="small" @click="handleExport('txt')">TXT</el-button>
-          <el-button size="small" type="primary" plain @click="handlePreviewHtml" :disabled="!displayResult || versionLoading">预览</el-button>
-        </el-button-group>
         <!-- 导出的是"当前查看的版本"，不是永远最新版：说清楚，免得导完发现不是眼前这份 -->
         <span v-if="activeVersion > 0" style="font-size: 11px; color: var(--app-text-secondary);">
           导出/导图将按 v{{ activeVersion }} 生成

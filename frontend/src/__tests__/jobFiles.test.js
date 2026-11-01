@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   FILE_LABELS,
+  EXPORT_FORMATS,
   buildJobFiles,
   filterJobFiles,
   jobFileDownloadUrl,
@@ -62,6 +63,14 @@ describe('filterJobFiles', () => {
     const withLegacy = [...rows, { key: 'legacy', path: 'x.bin', label: 'legacy', ext: 'BIN' }]
     const out = filterJobFiles(withLegacy, ['srt'])
     expect(out.map((r) => r.key)).toEqual(['srt', 'legacy'])
+  })
+})
+
+describe('EXPORT_FORMATS', () => {
+  it('覆盖后端支持的四种导出格式，且都带「导出」前缀', () => {
+    // 统一「下载」下拉里素材与导出混在一起，不带前缀会与「AI总结 (MD)」这类素材项混淆
+    expect(EXPORT_FORMATS.map((f) => f.format)).toEqual(['docx', 'pdf', 'html', 'txt'])
+    for (const f of EXPORT_FORMATS) expect(f.label.startsWith('导出')).toBe(true)
   })
 })
 
