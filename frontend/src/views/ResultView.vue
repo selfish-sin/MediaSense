@@ -33,6 +33,9 @@ const summaryHistoryNotifier = createFailureNotifier('总结版本历史加载�
 
 const job = ref(null)
 const loading = ref(false)
+// ★ 详情加载失败常驻（U6）：只弹一条会消失的 message 时，页面下方会继续显示
+//   「该任务没有结果文本」，用户分不清是任务为空还是接口挂了。
+const loadError = ref('')
 const searchText = ref('')
 // 结果区容器引用（★ 模板 ref="resultSectionRef" 必须有同名顶层声明）
 const resultSectionRef = ref(null)
@@ -94,6 +97,17 @@ const transcriptState = computed(() =>
 const transcriptViewLabel = computed(() =>
   TRANSCRIPT_VIEWS[transcriptView.value]?.label || '转录')
 const transcriptLoading = computed(() => transcriptState.value.status === 'loading')
+// ★ 当前视图的正文：只读这一个版本，**不做跨版本回退**
+const displayTranscript = computed(() => transcriptTexts.value[transcriptView.value] || '')
+// 转录正文用 v-html 渲染而不是文本插值：搜索要往 DOM 插 <mark>，
+// Vue 管理的文本节点会在下次 patch 时把高亮拆坏/覆盖（总结区此前就是 v-html 才没这问题）。
+const transcriptBodyRef = ref(null)
+function escapeHtmlText(text) {
+  return String(text || '').replace(/[&<>]/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]
+  ))
+}
+const transcriptHtml = computed(() => escapeHtmlText(displayTranscript.value))
 
 // 主 tab：summary / mindmap / transcript
 const resultTab = ref('summary')
@@ -190,6 +204,7 @@ async function loadJob() {
   if (!jobId) return
   const reqId = ++loadJobSeq
   loading.value = true
+  loadError.value = ''
   try {
     const jobData = await jobsApi.get(jobId)
     // 回包时已切到别的任务 → 丢弃，绝不覆盖用户正在看的任务
@@ -207,7 +222,7 @@ async function loadJob() {
     }
   } catch (err) {
     if (reqId !== loadJobSeq || route.params.jobId !== jobId) return
-    ElMessage.error(err.message)
+    loadError.value = `任务详情加载失败：${err?.message || err}`
   } finally {
     // 只有最后一次请求才有权复位 loading
     if (reqId === loadJobSeq) loading.value = false
@@ -571,10 +586,18 @@ function clearHits() {
   currentMatch.value = 0
 }
 
+/**
+ * 搜索作用域：总结正文 / 转录正文各搜各的（2026-11-02 U8，此前转录 tab 直接隐藏了搜索框）。
+ * 两个容器都是 v-html 渲染的，DOM 改动不会被 Vue 的文本 patch 覆盖。
+ */
+function activeSearchRoot() {
+  return resultTab.value === 'transcript' ? transcriptBodyRef.value : resultBodyRef.value
+}
+
 /** 在结果区高亮关键词，返回命中的 <mark> 元素数组（文档顺序） */
 function applyHits(q) {
   clearHits()
-  const root = resultBodyRef.value
+  const root = activeSearchRoot()
   const keyword = (q || '').trim()
   if (!root || !keyword) return []
 
@@ -658,12 +681,13 @@ function refreshHits(keepIndex = false) {
 }
 
 function doSearch() {
-  if (resultTab.value !== 'summary') {
-    ElMessage.info('搜索只在「AI 总结」内容里进行，请先切回该 tab')
-    return
-  }
-  if (!searchText.value.trim() || !displayResult.value) {
+  const isTranscript = resultTab.value === 'transcript'
+  const hasContent = isTranscript ? !!displayTranscript.value : !!displayResult.value
+  if (!searchText.value.trim() || !hasContent) {
     clearHits()
+    if (searchText.value.trim()) {
+      ElMessage.info(isTranscript ? '转录正文还没加载出来，稍等一下再搜' : '还没有可搜索的总结正文')
+    }
     return
   }
   // markdown 是 rAF 异步渲染的，正文可能还没进 DOM → 等一拍再高亮
@@ -688,16 +712,54 @@ function clearSearch() {
   clearHits()
 }
 
+// ============ 章节目录（U8）============
+// 长总结（3 千～2 万字）此前只能一路滚。目录从**已渲染的标题**里取，
+// 不解析 markdown 源码：标题文本就是用户看到的那一份，不会和正文对不上。
+const tocItems = ref([])
+const tocOpen = ref(true)
+
+function buildToc() {
+  if (resultTab.value !== 'summary' || isStreaming.value) {
+    tocItems.value = []
+    return
+  }
+  const root = resultBodyRef.value
+  if (!root) {
+    tocItems.value = []
+    return
+  }
+  const items = []
+  root.querySelectorAll('h2, h3').forEach((el, i) => {
+    const text = (el.textContent || '').trim()
+    if (!text) return
+    el.id = `result-heading-${i}`
+    items.push({ id: el.id, level: el.tagName === 'H3' ? 3 : 2, text })
+  })
+  tocItems.value = items
+}
+
+function jumpToHeading(id) {
+  const el = id ? document.getElementById(id) : null
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
 // 正文重新渲染（切版本、流式结束、切回总结 tab）后重新落高亮
 watch(renderedResult, () => {
   if (resultTab.value === 'summary' && searchText.value.trim()) refreshHits(true)
+  nextTick(buildToc)
 })
+// 切 tab：清掉上一份正文里的高亮，关键词还在就在新 tab 里重算（总结/转录各搜各的）
 watch(resultTab, () => {
-  if (resultTab.value === 'summary' && searchText.value.trim()) refreshHits(true)
-  else clearHits()
+  clearHits()
+  if (searchText.value.trim()) nextTick(() => refreshHits(false))
+  nextTick(buildToc)
 })
 watch(versionLoading, (loading) => {
   if (!loading && searchText.value.trim()) refreshHits(true)
+})
+// 转录正文就绪/换版本后补一次高亮（进入 tab 时文本可能还在加载）
+watch(transcriptHtml, () => {
+  if (resultTab.value === 'transcript' && searchText.value.trim()) nextTick(() => refreshHits(true))
 })
 function formatTime(time) {
   if (!time) return ''
@@ -940,9 +1002,6 @@ function switchToTranscriptTab() {
   if (transcriptState.value.status === 'idle') loadTranscript()
 }
 
-// ★ 当前视图的正文：只读这一个版本，**不做跨版本回退**
-const displayTranscript = computed(() => transcriptTexts.value[transcriptView.value] || '')
-
 // 切换版本时懒加载（回到转录 tab 才拉，避免为看总结白读三个文件）
 watch(transcriptView, (view) => {
   if (resultTab.value !== 'transcript') return
@@ -1006,6 +1065,15 @@ async function copyTranscript() {
         </div>
       </div>
     </el-card>
+
+    <!-- 详情加载失败常驻提示（U6）：下方会出现「该任务没有结果文本」，不解释就分不清是空任务还是接口挂了 -->
+    <el-alert v-if="loadError" type="error" :closable="false" show-icon class="app-card load-error-card">
+      <template #title>{{ loadError }}</template>
+      <div style="margin-top: 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+        <el-button size="small" plain :loading="loading" @click="loadJob()">重试</el-button>
+        <span style="font-size: 12px;">反复失败时请确认后端服务在运行（默认 7001 端口）。</span>
+      </div>
+    </el-alert>
 
     <!-- 任务信息 -->
     <el-card class="app-card" shadow="never">
@@ -1135,10 +1203,10 @@ async function copyTranscript() {
            ★ 因此 v-if 放宽到「有正文 / 正在流式 / 有素材」之外还要盖住转录 tab：
              仅生成字幕的任务没有总结正文，按旧条件整行不渲染，产物就永远拿不到。 -->
       <div v-if="displayResult || isStreaming || jobFiles.length || resultTab === 'transcript'" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
-        <template v-if="resultTab !== 'transcript'">
+        <template v-if="resultTab !== 'mindmap'">
           <el-input
             v-model="searchText"
-            placeholder="在结果中搜索...（Enter 搜索）"
+            :placeholder="resultTab === 'transcript' ? '在转录中搜索…（Enter）' : '在总结中搜索…（Enter）'"
             size="small"
             style="width: 220px;"
             clearable
@@ -1261,6 +1329,28 @@ async function copyTranscript() {
           <pre v-if="showThinking" class="streaming-thinking-text">{{ streamingThinking }}</pre>
         </div>
 
+        <!-- 章节目录（U8）：长总结快速跳段；标题不足 3 个时不占位。
+             放在 tab 内容链之外，避免打断下面的 v-if/v-else-if 链 -->
+        <div v-if="resultTab === 'summary' && !isStreaming && tocItems.length >= 3" class="toc-block">
+          <div class="toc-head">
+            <span class="toc-title">章节目录（{{ tocItems.length }}）</span>
+            <el-button size="small" text @click="tocOpen = !tocOpen">
+              {{ tocOpen ? '收起' : '展开' }}
+            </el-button>
+          </div>
+          <div v-show="tocOpen" class="toc-list">
+            <button
+              v-for="item in tocItems"
+              :key="item.id"
+              type="button"
+              class="toc-item"
+              :class="{ 'toc-item--h3': item.level === 3 }"
+              :title="item.text"
+              @click="jumpToHeading(item.id)"
+            >{{ item.text }}</button>
+          </div>
+        </div>
+
         <!-- ★ 转录文本 tab：原文/校正切换 + 校正统计 + 纯文本展示 -->
         <div v-if="resultTab === 'transcript'">
           <!-- 转录工具栏 -->
@@ -1337,7 +1427,13 @@ async function copyTranscript() {
             v-else-if="transcriptState.status === 'absent'"
             :description="`该任务没有「${transcriptViewLabel}」这个版本`"
           />
-          <pre v-else-if="displayTranscript" class="transcript-text">{{ displayTranscript }}</pre>
+          <!-- 用 v-html 渲染（内容已转义）：搜索需要在 DOM 里插 <mark>，文本插值会被 Vue 的 patch 拆掉 -->
+          <pre
+            v-else-if="displayTranscript"
+            ref="transcriptBodyRef"
+            class="transcript-text"
+            v-html="transcriptHtml"
+          ></pre>
           <el-empty v-else :description="`「${transcriptViewLabel}」内容为空`" />
         </div>
 
@@ -1555,5 +1651,75 @@ html[data-theme='dark'] .markdown-body .search-hit--current {
   width: 100% !important;
   height: auto !important;
   min-height: 400px;
+}
+
+/* ========== 章节目录（U8） ========== */
+.toc-block {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--app-hover-bg, transparent);
+}
+.toc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.toc-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--app-text-heading);
+  letter-spacing: 0.02em;
+}
+.toc-head .el-button {
+  margin-left: auto;
+}
+.toc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+/* 用原生 button：鼠标/键盘都能用（U10 的可访问性要求从新控件开始守） */
+.toc-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: inherit;
+}
+.toc-item:hover,
+.toc-item:focus-visible {
+  background: var(--app-chip-active-soft, rgba(64, 158, 255, 0.12));
+  color: var(--app-accent-1);
+  outline: none;
+}
+.toc-item--h3 {
+  padding-left: 22px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+/* 详情加载失败提示卡（U6） */
+.load-error-card {
+  margin-bottom: 12px;
+}
+
+/* 转录读取失败块（U3） */
+.transcript-error {
+  margin-bottom: 8px;
 }
 </style>
