@@ -1,9 +1,0 @@
-docs(context): 归档批量提速 + 主页面流式 + 去标签 + 详情页下载素材
-
-- CONTEXT.md：更新 downloader / jobs_batch / ai_processor / BatchResultPanel /
-  utils 五行索引，新增 2026-11-01 当前状态条目与三个并发 env 说明；
-  核对日期 → 2026-11-01
-- .trellis/spec/backend/transcription-chain.md：参数速查补 5 个 env；
-  新增坑点 7.7（字幕轨空 url 必须重取 + cookie 三处缺陷）与
-  7.8（批量并发前提 + 思考型模型没有正文 token + done 那次是全文）
-- config.example.py：补三个并发 env 的注释说明（真实值仍由各模块按 env 解析）
