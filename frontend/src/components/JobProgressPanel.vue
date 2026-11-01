@@ -8,13 +8,12 @@
  *   与 HomeView 原 socketUnsubs（onUnmounted 清理）语义一致；keep-alive 切页不卸载。
  */
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { useJobStore } from '../stores/jobStore'
 import { onProgress, onLog } from '../utils/socket'
 import { jobStatusLabel, jobStatusTagType } from '../utils/jobStatus'
-import { jobsApi } from '../utils/api'
-import { isDialogCancel } from '../utils/errorNotice'
 import { useJobQueue } from '../composables/useJobQueue'
+import { useJobCancel } from '../composables/useJobCancel'
 import JobProgressDetail from './JobProgressDetail.vue'
 import JobQueueList from './JobQueueList.vue'
 
@@ -23,25 +22,19 @@ const jobStore = useJobStore()
 // 处理队列（串行：running + pending），数据源 GET /api/jobs/queue
 const { queue, refreshQueue } = useJobQueue()
 
+// 取消统一实现（与工作台提交行/预览卡同一套语义，见 composables/useJobCancel）
+const { isCancelling, cancelJobWithConfirm } = useJobCancel({
+  onSettled: () => refreshQueue(),
+})
+
 /** 取消排队中的任务（pending 也支持取消：process_job 顶部会检查取消标记） */
 async function handleQueueCancel(jobId) {
-  try {
-    await ElMessageBox.confirm(
-      '取消该任务？正在排队中的任务会直接跳过，不占用后续顺序。',
-      '取消排队任务',
-      { type: 'warning', confirmButtonText: '确认取消', cancelButtonText: '继续等待' }
-    )
-  } catch (err) {
-    if (!isDialogCancel(err)) ElMessage.error(err?.message || err)
-    return
-  }
-  try {
-    await jobsApi.cancel(jobId)
-    ElMessage.success('已取消')
-    refreshQueue()
-  } catch (err) {
-    ElMessage.error(err?.message || err)
-  }
+  await cancelJobWithConfirm(jobId, {
+    title: '取消排队任务',
+    message: '取消该任务？正在排队中的任务会直接跳过，不占用后续顺序。',
+    confirmButtonText: '确认取消',
+    cancelButtonText: '继续等待',
+  })
 }
 
 /** 切换到队列中另一个任务的进度视图（用户点击队列项） */
@@ -57,7 +50,6 @@ async function handleQueueSelect(jobId) {
 
 // ── 任务进度日志（默认展开，当作进度条使用） ──
 const showJobProgress = ref(true)
-const cancelling = ref(false)
 
 const isProcessing = computed(() => jobStore.isProcessing)
 
@@ -116,31 +108,10 @@ const liveJobStatus = computed(() => {
   return jobStore.jobStatus
 })
 
-/** 取消当前任务：终止后端处理步骤，并把本地状态同步为已取消 */
+/** 取消当前任务：终止后端处理步骤，并把本地状态同步为已取消（统一走 useJobCancel） */
 async function handleCancel() {
   if (!jobStore.currentJobId) return
-  try {
-    await ElMessageBox.confirm(
-      '取消将终止后端所有处理步骤（下载/转录/AI 加工），任务状态变为「已取消」。确认？',
-      '取消任务',
-      { type: 'warning', confirmButtonText: '确认取消', cancelButtonText: '继续等待' }
-    )
-  } catch (err) {
-    if (!isDialogCancel(err)) ElMessage.error(err?.message || err)
-    return
-  }
-  cancelling.value = true
-  try {
-    await jobsApi.cancel(jobStore.currentJobId)
-    jobStore.jobStatus = 'cancelled'
-    jobStore.isProcessing = false
-    jobStore.progress.msg = '任务已取消'
-    ElMessage.success('任务已取消')
-  } catch (err) {
-    ElMessage.error(err?.message || err)
-  } finally {
-    cancelling.value = false
-  }
+  await cancelJobWithConfirm(jobStore.currentJobId)
 }
 
 let socketUnsubs = []
@@ -209,10 +180,10 @@ defineExpose({ reveal, refreshQueue })
             size="small"
             type="danger"
             plain
-            :loading="cancelling"
+            :loading="isCancelling(jobStore.currentJobId)"
             @click="handleCancel"
           >
-            取消任务
+            {{ isCancelling(jobStore.currentJobId) ? '正在取消…' : '取消任务' }}
           </el-button>
           <el-button size="small" text @click="showJobProgress = !showJobProgress">
             {{ showJobProgress ? '收起' : '展开' }}

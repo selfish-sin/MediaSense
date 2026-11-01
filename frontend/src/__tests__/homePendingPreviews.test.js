@@ -141,17 +141,32 @@ describe('HomeView 多个待确认预览任务（待复核项 1）', () => {
     expect(wrapper.vm.pendingPreviews.map(p => p.jobId)).toEqual(['job-B'])
   })
 
-  it('取消 A 也会把它移出待确认列表', async () => {
+  it('取消 A：走后端取消接口，成功后移出待确认列表', async () => {
+    apiMocks.cancel.mockResolvedValue({ success: true })
     const wrapper = await mountView()
     socketMocks.handlers.preview({ job_id: 'job-A', text: 'A 转录正文' })
     await flushPromises()
     socketMocks.handlers.preview({ job_id: 'job-B', text: 'B 转录正文' })
     await flushPromises()
 
-    wrapper.vm.cancelBatchPreview('job-A')
+    await wrapper.vm.cancelBatchPreview('job-A')
 
-    expect(socketMocks.cancelPreview).toHaveBeenCalledWith('job-A')
+    expect(apiMocks.cancel).toHaveBeenCalledWith('job-A')
     expect(wrapper.vm.otherPendingPreviews).toEqual([])
+  })
+
+  it('取消失败（后端未确认）时 A 仍留在待确认列表，并给出错误', async () => {
+    apiMocks.cancel.mockRejectedValue(new Error('只能取消正在处理或等待确认的任务'))
+    const wrapper = await mountView()
+    socketMocks.handlers.preview({ job_id: 'job-A', text: 'A 转录正文' })
+    await flushPromises()
+    socketMocks.handlers.preview({ job_id: 'job-B', text: 'B 转录正文' })
+    await flushPromises()
+
+    await wrapper.vm.cancelBatchPreview('job-A')
+
+    expect(wrapper.vm.otherPendingPreviews.map(p => p.jobId)).toEqual(['job-A'])
+    expect(messageMocks.error).toHaveBeenCalled()
   })
 
   it('任务 done 事件自动清掉已离开预览态的待确认项', async () => {

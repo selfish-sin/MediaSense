@@ -84,8 +84,42 @@ export function onSocketDisconnect(callback) {
 
 // ============ 事件发送辅助函数 ============
 
-export function continueSummary(jobId, editedText = '') {
-  socket.emit('continue_summary', { job_id: jobId, edited_text: editedText })
+/**
+ * 带 ack 的 emit（Socket.IO 原生 callback）。
+ *
+ * ★ 2026-11-02：原来所有「用户操作」类事件都是 fire-and-forget——前端 emit 完立刻自行
+ *   把界面改成成功态。连接断开、后端不认这次操作时，界面照样宣称「已确认/已取消」，
+ *   用户以为在跑其实任务原地不动。需要「说了算」的动作一律走这里，拿到服务端回执再改状态。
+ *   服务端 handler 返回 dict 即回包；返回 None 则永无回执，用超时兜底（不静默挂住）。
+ */
+function emitWithAck(event, payload, { timeout = 6000 } = {}) {
+  return new Promise((resolve, reject) => {
+    if (socket.connected === false) {
+      reject(new Error('与后端的实时连接已断开，请刷新页面后重试'))
+      return
+    }
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error(`后端 ${Math.round(timeout / 1000)} 秒内未确认，请重试`))
+    }, timeout)
+    socket.emit(event, payload, (res) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (res && res.ok === false) reject(new Error(res.error || '后端未接受这次操作'))
+      else resolve(res || { ok: true })
+    })
+  })
+}
+
+/**
+ * 确认继续 AI 总结（转录预览后）。
+ * 返回 Promise：resolve = 后端已确认放行；reject = 没送达/任务已不在预览态（原因可展示）。
+ */
+export function continueSummary(jobId, editedText = '', { timeout = 6000 } = {}) {
+  return emitWithAck('continue_summary', { job_id: jobId, edited_text: editedText }, { timeout })
 }
 
 export function cancelPreview(jobId) {

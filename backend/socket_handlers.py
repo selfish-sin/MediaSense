@@ -44,20 +44,33 @@ def register_socket_events(sio: socketio.AsyncServer):
 
     @sio.on('continue_summary')
     async def on_continue_summary(sid, data):
-        """用户确认继续总结（转录预览后）"""
+        """用户确认继续总结（转录预览后）
+
+        ★ 2026-11-02：改为**回 ack**（handler 返回 dict）。此前是 fire-and-forget，
+          前端 emit 完就自行把状态切成「总结中」——连接抖动、任务已超时离开预览态、
+          或 job_id 打错时，界面都会谎报已确认，用户以为在跑其实任务原地不动。
+        """
         job_id = data.get('job_id')
         edited_text = data.get('edited_text', '')
 
-        if job_id and job_id in _preview_events:
-            # 如果用户编辑了转录文本，更新到数据库
-            if edited_text:
-                from db.job_repo import update_job
-                update_job(job_id, edited_preview_text=edited_text)
-                logger.info(f"任务 {job_id}: 用户编辑了转录文本({len(edited_text)}字符)")
+        if not job_id:
+            return {'ok': False, 'error': '缺少任务 ID，未确认'}
+        if job_id not in _preview_events:
+            return {
+                'ok': False,
+                'error': '该任务已不在等待确认（可能已超时自动继续、已被取消或已开始总结）',
+            }
 
-            # 释放预览等待事件
-            _preview_events[job_id].set()
-            logger.info(f"任务 {job_id}: 用户确认继续总结")
+        # 如果用户编辑了转录文本，更新到数据库
+        if edited_text:
+            from db.job_repo import update_job
+            update_job(job_id, edited_preview_text=edited_text)
+            logger.info(f"任务 {job_id}: 用户编辑了转录文本({len(edited_text)}字符)")
+
+        # 释放预览等待事件
+        _preview_events[job_id].set()
+        logger.info(f"任务 {job_id}: 用户确认继续总结")
+        return {'ok': True}
 
     @sio.on('cancel_preview')
     async def on_cancel_preview(sid, data):

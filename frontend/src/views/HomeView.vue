@@ -8,11 +8,12 @@ import { useModelStore } from '../stores/modelStore'
 import { jobsApi } from '../utils/api'
 import socket, {
   onAiToken, onAiDone, onPreview, onAiThinking,
-  continueSummary, cancelPreview, cancelJob,
+  continueSummary,
 } from '../utils/socket'
 import { useBatchProgress } from '../composables/useBatchProgress'
 import { isTerminalStatus } from '../utils/batchProgress'
 import { useJobRestore } from '../composables/useJobRestore'
+import { useJobCancel } from '../composables/useJobCancel'
 import { createFailureNotifier } from '../utils/errorNotice'
 import { isSubmitShortcut } from '../utils/shortcut'
 import BackendLogPanel from '../components/BackendLogPanel.vue'
@@ -106,6 +107,14 @@ function viewBatchJob(jobId) {
 
 // 进度卡模板引用：滚动/展开由 JobProgressPanel.reveal() 负责
 const progressPanelRef = ref(null)
+
+// 取消任务唯一实现（REST + 回执 + 失败可见）：工作台提交行/预览卡/批量面板共用
+const { isCancelling, cancelJobRequest, cancelJobWithConfirm } = useJobCancel({
+  onSettled: () => {
+    progressPanelRef.value?.refreshQueue?.()
+    if (batchResult.value?.batch_id) refreshBatchStatus()
+  },
+})
 
 /** 提交后滚到任务进度（工作台第一眼）——等 DOM 更新（组件挂载）后再调用 */
 function scrollToJobProgress() {
@@ -526,32 +535,47 @@ const uploadedFileName = ref('')
 const inputPanelRef = ref(null)
 
 // ============ 转录预览确认/取消 ============
-function handleConfirmPreview() {
-  if (jobStore.currentJobId) {
-    continueSummary(jobStore.currentJobId, jobStore.previewText)
+// ★ 2026-11-02：确认改为**等后端回执**（socket ack）。此前 emit 完立刻把状态改成 summarizing，
+//   连接断开或任务已超时离开预览态时界面照旧宣称「已确认」，用户以为在跑其实任务没动。
+const confirmingPreview = ref(false)
+
+async function handleConfirmPreview() {
+  const jobId = jobStore.currentJobId
+  if (!jobId || confirmingPreview.value) return
+  confirmingPreview.value = true
+  try {
+    await continueSummary(jobId, jobStore.previewText)
     jobStore.jobStatus = 'summarizing'
     jobStore.addLog('用户确认继续AI总结...')
     // 批量任务确认后刷新进度
     if (batchResult.value?.batch_id) {
       setTimeout(() => refreshBatchStatus(), 1000)
     }
+  } catch (err) {
+    // 保持 preview 态：预览卡还在，用户可以重试（或看清原因后自己去历史页处理）
+    ElMessage.error(`确认失败：${err?.message || err}`)
+  } finally {
+    confirmingPreview.value = false
   }
 }
-function handleCancelPreview() {
-  if (jobStore.currentJobId) {
-    cancelPreview(jobStore.currentJobId)
-    jobStore.reset()
-    // 批量任务取消后刷新进度
-    if (batchResult.value?.batch_id) {
-      setTimeout(() => refreshBatchStatus(), 1000)
-    }
-  }
+
+async function handleCancelPreview() {
+  const jobId = jobStore.currentJobId
+  if (!jobId) return
+  const ok = await cancelJobWithConfirm(jobId, {
+    title: '取消转录预览',
+    message: '取消后这个任务不会继续 AI 总结（转录文本仍留在任务记录里）。确认？',
+    confirmButtonText: '取消这个任务',
+  })
+  if (ok) dropPendingPreview(jobId)
 }
 
 // ★ 按 jobId 确认某个任务的转录预览（批量子任务从批量面板来，
 //   其它待确认的单任务从预览卡的「另有任务…」行来——两者都按 jobId 取后端 preview_text，
 //   不依赖 currentJobId，因此不会确认到别的任务上）
 async function confirmBatchPreview(jobId) {
+  if (!jobId || confirmingPreview.value) return
+  confirmingPreview.value = true
   // 先加载该任务的 preview_text
   try {
     const job = await jobsApi.get(jobId)
@@ -566,7 +590,7 @@ async function confirmBatchPreview(jobId) {
     jobStore.isProcessing = true
     jobStore.previewText = job.preview_text || ''
     jobStore.jobTitle = job.title || job.input_url || ''
-    continueSummary(jobId, job.preview_text || '')
+    await continueSummary(jobId, job.preview_text || '')
     jobStore.jobStatus = 'summarizing'
     jobStore.addLog('用户确认继续AI总结...')
     jobStore.saveState()
@@ -574,31 +598,22 @@ async function confirmBatchPreview(jobId) {
     ElMessage.success('已确认，AI总结进行中...')
     setTimeout(() => refreshBatchStatus(), 1500)
   } catch (err) {
-    ElMessage.error('确认失败: ' + err.message)
+    ElMessage.error(`确认失败：${err?.message || err}`)
+  } finally {
+    confirmingPreview.value = false
   }
 }
-function cancelBatchPreview(jobId) {
-  cancelPreview(jobId)
-  ElMessage.info('已取消该任务')
-  dropPendingPreview(jobId)
-  // 如果当前跟踪的就是这个任务，重置
-  if (jobStore.currentJobId === jobId) {
-    jobStore.reset()
-  }
-  setTimeout(() => refreshBatchStatus(), 1000)
+
+/** 取消某个待确认的预览任务（批量面板行内入口）：走后端确认，失败不移出列表 */
+async function cancelBatchPreview(jobId) {
+  const ok = await cancelJobRequest(jobId)
+  if (ok) dropPendingPreview(jobId)
 }
 
 // ★ 批量子任务取消（2026-09-13 用户反馈：批量面板缺取消按钮）。
-//   走后端 POST /jobs/{id}/cancel：request_cancel 打断运行中任务 + 终态保护防覆盖；
-//   未启动的 pending 任务标记取消后，编排器跑到它时 process_job 顶部的取消检查直接跳过。
+//   走 useJobCancel 的统一实现（REST + 回执 + 失败可见），与其它取消入口同一套语义。
 async function cancelBatchJob(jobId) {
-  try {
-    await jobsApi.cancel(jobId)
-    ElMessage.info('已取消该任务')
-  } catch (err) {
-    ElMessage.error('取消失败: ' + (err?.message || err))
-  }
-  setTimeout(() => refreshBatchStatus(), 800)
+  await cancelJobRequest(jobId)
 }
 
 // 取消剩余：批量内全部未终态子任务（含排队中与运行中）一次性取消
@@ -626,12 +641,13 @@ async function cancelBatchRemaining() {
 }
 
 // ============ 取消任务 ============
-function handleCancelJob() {
-  if (jobStore.currentJobId) {
-    cancelJob(jobStore.currentJobId)
-    jobStore.reset()
-    ElMessage.info('任务已取消')
-  }
+// ★ 2026-11-02：此前 socket emit 后立即 reset + 提示「任务已取消」——后端没收到也一样。
+//   现改为等 REST 回执（useJobCancel 统一实现），并**保留任务卡**：
+//   取消是终态，不是「这个任务没存在过」；失败时任务与进度原地可见，可直接重试。
+async function handleCancelJob() {
+  const jobId = jobStore.currentJobId
+  if (!jobId) return
+  await cancelJobWithConfirm(jobId)
 }
 
 // ============ 计算属性 ============
@@ -721,7 +737,14 @@ const tokenPanelRef = ref(null)
         :loading="submitting"
         @click="handleSubmit"
       >{{ isProcessing ? '加入队列' : (settings.jobGoal === 'subtitle_only' ? '生成字幕' : '开始处理') }}</el-button>
-      <el-button v-if="isProcessing" type="danger" size="large" plain @click="handleCancelJob">取消</el-button>
+      <el-button
+        v-if="isProcessing"
+        type="danger"
+        size="large"
+        plain
+        :loading="isCancelling(jobStore.currentJobId)"
+        @click="handleCancelJob"
+      >{{ isCancelling(jobStore.currentJobId) ? '正在取消…' : '取消' }}</el-button>
     </div>
 
     <!-- 任务进度（已拆为 JobProgressPanel 组件）；批量时由 BatchResultPanel 承载，避免重复 -->
@@ -750,8 +773,8 @@ const tokenPanelRef = ref(null)
           <span style="font-size: 12px; color: var(--app-text-secondary);">
             另有任务「{{ p.title || p.jobId }}」也在等待确认转录文本
           </span>
-          <el-button size="small" type="primary" @click="confirmBatchPreview(p.jobId)">确认继续</el-button>
-          <el-button size="small" @click="cancelBatchPreview(p.jobId)">取消</el-button>
+          <el-button size="small" type="primary" :loading="confirmingPreview" @click="confirmBatchPreview(p.jobId)">确认继续</el-button>
+          <el-button size="small" :loading="isCancelling(p.jobId)" @click="cancelBatchPreview(p.jobId)">取消</el-button>
         </div>
       </div>
       <template v-if="isPreviewState">
@@ -763,10 +786,20 @@ const tokenPanelRef = ref(null)
           class="input-main"
         />
         <div class="submit-row" style="margin-bottom: 0;">
-          <el-button type="primary" class="submit-btn" style="min-width: 180px !important;" @click="handleConfirmPreview">
-            确认继续 AI 总结
+          <el-button
+            type="primary"
+            class="submit-btn"
+            style="min-width: 180px !important;"
+            :loading="confirmingPreview"
+            @click="handleConfirmPreview"
+          >
+            {{ confirmingPreview ? '正在确认…' : '确认继续 AI 总结' }}
           </el-button>
-          <el-button size="large" @click="handleCancelPreview">取消</el-button>
+          <el-button
+            size="large"
+            :loading="isCancelling(jobStore.currentJobId)"
+            @click="handleCancelPreview"
+          >{{ isCancelling(jobStore.currentJobId) ? '正在取消…' : '取消' }}</el-button>
         </div>
       </template>
     </el-card>
