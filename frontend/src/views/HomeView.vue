@@ -312,11 +312,25 @@ watch(() => jobStore.jobStatus, (newStatus) => {
 })
 
 // ============ 提交任务 ============
-// 提交请求进行中（仅用于按钮 loading；不再用 isProcessing 禁用按钮——
-// 任务进行中也要能继续提交，入队后逐个处理）
+// 提交请求进行中：**全函数单飞锁 + 按钮 loading**。
+// ★ 2026-11-02：此前 submitting 只在末尾的单任务分支置位，批量 URL（batch）与批量文件
+//   （batchFiles）在置位之前就 `await` 返回了 → 慢响应下重复点击 / 快捷键会重复提交整批，
+//   平白多出一批排队任务和模型调用费用。现在锁从函数第一行持到请求真正结束（成功/失败都释放），
+//   按钮 loading、回车提交、Ctrl+Enter 快捷键共用这一把锁。
+// ★ 不用 isProcessing 禁用按钮：任务进行中仍要能继续提交（入队后逐个处理）。
 const submitting = ref(false)
 
 async function handleSubmit() {
+  if (submitting.value) return
+  submitting.value = true
+  try {
+    await submitTask()
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function submitTask() {
   // 同步自定义选项值
   syncCustomToOptions()
 
@@ -471,7 +485,6 @@ async function handleSubmit() {
   // 重置结果区状态（仅空闲提交时；editMode/resultTab 由结果组件自持，经 expose reset 复位）
   if (!queueMode) resultPanelRef.value?.reset()
 
-  submitting.value = true
   try {
     await jobStore.submitJob(jobData, { queueMode })
     ElMessage.success(
@@ -484,8 +497,6 @@ async function handleSubmit() {
     if (!queueMode) scrollToJobProgress()
   } catch (err) {
     ElMessage.error(err.message)
-  } finally {
-    submitting.value = false
   }
 }
 
