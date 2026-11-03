@@ -31,14 +31,12 @@
 5. 效率层面：Groq 300x+ 只在超长素材上有感；本项目瓶颈在下载/上传，ASR 已非瓶颈
    （10min 素材 mimo 9.4s / XingChen 21.2s，任务墙钟是分钟级）。
 
-### 待实测（若要推进）
+### 结论：不推进（2026-11-03 判定，勿重复调研）
 
-- [ ] Groq whisper-large-v3-turbo 中文术语/标点质量（同素材 10min 对比 mimo/XingChen）
-- [x] ~~Qwen3-ASR-1.7B 本地部署横评（vs FireRedASR 的 RTF / 术语）~~ → **2026-09-15 已实测，结论：不采用**
-      （同素材 90s 中文，CPU int8：FireRed 18s/RTF 0.27/无幻觉；Fun-ASR-Nano 36~82s/RTF 0.5~1.0 +
-      成段重复循环幻觉 + 中英混出；Qwen3-ASR 只下到一半即放弃。两者模型与代码均已删除，
-      详见 `.trellis/spec/backend/transcription-chain.md` §5.1 与 task 09-15-local-asr-engine-registry）
-- [ ] XingChen Diarize 版说话人分离效果
+ASR 已经不是瓶颈（10min 素材 mimo 9.4s / XingChen 21.2s，任务墙钟都花在下载与 AI 总结上），
+换更便宜的 Groq 要付代理成本 + 中文术语质量风险，加 Diarize 也没有真实需求场景。
+两项待实测（Groq 中文质量、XingChen 说话人分离）已从 backlog 删除；真要推进需先有明确场景再立项。
+Qwen3-ASR-1.7B 已实测不采用（2026-09-15，详见 `.trellis/spec/backend/transcription-chain.md` §5.1）。
 
 ### 来源
 

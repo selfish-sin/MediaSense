@@ -139,10 +139,12 @@ python main.py
 > 逐轮变更流水（2026-10 至今，含坑点与实测数据）已下沉到 [`docs/context-changelog.md`](docs/context-changelog.md)；
 > 本区块只写「现在是什么状态」和「下一步」，开工读到这里就够。
 
-- **最近一轮（2026-11-03，S 级，结果页三修 + 搜索高亮）**：① 工具栏撤掉 2026-11-02 加的吸顶（`position: sticky` + 主题底色 + 下边框 + 负 margin），回到随正文滚动的原样式——用户反馈吸顶既突兀又跟手；② 工具栏加 `padding-left: 20px`，搜索框左沿从 244 移到 264，与卡片正文列（265）对齐，右侧按钮仍与卡片外框齐平（两侧各缩 20px 会在 1080 宽把「下载」挤到第二行）；③ 章节目录 `.toc-item` 补 `flex: 0 0 auto`——`.toc-list` 是 `max-height + overflow-y:auto` 的纵向 flex 容器，而 `.toc-item` 带 `overflow:hidden`，主轴 auto 最小尺寸退化为 0，39 条标题被压成每条 8px 高、只露顶部一条，看着「全是点儿」；④ 点目录跳转后用 `:deep()` 给落点标题加 1.6s 渐隐高亮（`v-html` 内容拿不到 scoped 属性）+ `scroll-margin-top`；⑤ `.search-hit` 四条规则由裸选择器改 `:deep()` 并覆盖 `.markdown-body` / `.transcript-text` 两个作用域——此前一条都没命中，高亮一直用的是浏览器默认亮黄底黑字，转录 tab 更是完全没覆盖。
+- **最近一轮（2026-11-03，S 级，结果页三修 + 搜索高亮）**：① 工具栏撤掉 2026-11-02 加的吸顶（`position: sticky` + 主题底色 + 下边框 + 负 margin），回到随正文滚动的原样式——用户反馈吸顶既突兀又跟手；② 工具栏加 `padding-left: 20px`，搜索框左沿从 244 移到 264，与卡片正文列（265）对齐，右侧按钮仍与卡片外框齐平（两侧各缩 20px 会在 1080 宽把「下载」挤到第二行）；③ 章节目录 `.toc-item` 补 `flex: 0 0 auto`——`.toc-list` 是 `max-height + overflow-y:auto` 的纵向 flex 容器，而 `.toc-item` 带 `overflow:hidden`，主轴 auto 最小尺寸退化为 0，39 条标题被压成每条 8px 高、只露顶部一条，看着「全是点儿」；④ 点目录跳转后用 `:deep()` 给落点标题加 1.6s 渐隐高亮（`v-html` 内容拿不到 scoped 属性）+ `scroll-margin-top`；**亮色主题实测发现 `--app-chip-active-soft` 只有 0.1 透明度、白底上几乎看不见**，改用 accent 主色 0.32（亮/暗各拍过图）；⑤ `.search-hit` 四条规则由裸选择器改 `:deep()` 并覆盖 `.markdown-body` / `.transcript-text` 两个作用域——此前一条都没命中，高亮一直用的是浏览器默认亮黄底黑字，转录 tab 更是完全没覆盖；⑥ 删掉「第二期 RAG 聊天」占位死代码（后端 `on_chat_message` 只打日志、前端 `sendChatMessage` 无调用方），全库真 TODO 清零；⑦ 上面 ③④⑤ 三条坑固化进 `.trellis/spec/frontend/index.md`「样式作用域与 flex 布局」。
 
 - **质量基线（2026-11-03 实测）**：pytest **1612 全绿**、vitest **530 全绿 / 53 文件**、eslint 干净、`vite build` 通过、`git status` 干净。
 
 - **上一轮（2026-11-02）**：取消四处统一到 `useJobCancel`（等 REST 回执才写终态，不 `reset` 任务）+ U9 偏好记忆（`mediasense_workbench_prefs`，任务目标卡上的「恢复默认配置」）+ U10 键盘可达（维度 chip / 结果 tab / 版本 chip 改原生 `button`，**坑：button 不继承字体，必须 `font-family: inherit`**）+ U8 技术信息折叠（成功收起、失败/取消自动展开）+ 窄屏 `.page-header-text` 加 `min-width: min(220px,100%)` 修「一个字一行」竖排；另有操作反馈可信度 8 项（提交单飞、预览走 socket ack、转录三版本各自 idle/loading/ready/error/absent）。均已 7001 真机验证。
 
-- **下一步候选**：追问 RAG 聊天第二期（`socket_handlers.py` 里唯一真 TODO）；docx/PDF 真实数学排版（需 OMML 转换链）；结果页阅读辅助的窄屏体验。
+- **待办**：空。最近一次待办盘点（2026-11-03）把 4 项判定为「不做」并清出 backlog，见下。
+
+- **明确不做（已判定，别重复调研）**：①**RAG 全库检索聊天**——原 `chat_message` 只是占位空壳，2026-11-03 已连同前端 `sendChatMessage` 删除；真聊天走 `routers/chat.py` HTTP + 流式事件，要做全库检索得先立项（检索范围/embedding/预算都得重设计）；②**docx/PDF 真实数学排版**——需引入 OMML 转换链，收益只覆盖公式密集的导出，目前纯文本降级（`\frac{a}{b}`→`(a)/(b)`）够用；③**本地自定义配方（`usr_*`）旧档位清理**——库内 `app_settings`/`templates` 共 0 条 `usr_*` 配方，影响面为零，等真出现再补；④**ASR 换引擎 / 加说话人分离**——`ideas.md` 已论证 ASR 不是瓶颈（10min 素材 mimo 9.4s、XingChen 21.2s，墙钟时间在下载/转录以外），无需为价格换 Groq。

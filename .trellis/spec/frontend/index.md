@@ -107,6 +107,20 @@
 - `el-tooltip` / `el-popover` 包裹**内部带 `v-if`** 的元素时，条件为假会触发
   `[ElOnlyChild] no valid child node found` 警告 → `v-if` 要提到 tooltip 外层。
 
+### 样式作用域与 flex 布局（2026-11-03 固化）
+
+- **scoped 样式碰不到 `v-html` 注入的节点**：`<style scoped>` 会给选择器最后一段加 `[data-v-xxx]`，
+  而 `v-html` 渲染出来的 DOM 没有该属性 ⇒ 规则**一条都不命中，且不报任何错**（静默失效）。
+  只要样式块是 scoped、目标是 v-html 内容，就必须穿透：`.markdown-body :deep(.result-heading-flash)`。
+  已踩过：`.search-hit` 四条高亮规则从上线起全部没生效，一直用浏览器默认亮黄底黑字；转录 tab
+  的作用域是 `.transcript-text`，连"写错但碰运气"的机会都没有。
+- **`max-height + overflow-y` 的纵向 flex 容器里，带 `overflow:hidden` 的子项会被压扁**：
+  子项主轴上的 `min-height: auto` 会退化为 0，`flex-shrink` 把 N 条压到只剩 padding 的高度
+  （章节目录 39 条标题被压成每条 8px，文字只露顶部一条，看上去"全是点儿"）。
+  容器该滚动、子项该保持高度时，子项必须 `flex: 0 0 auto`。
+- **卡片外的工具条要和卡片正文列对齐**：直接贴容器边会与卡片正文（内边距 20px）差 21px，看着"掉出去一截"；
+  但两侧同时缩 20px 会在 1080 宽把最后一个按钮挤到第二行 ⇒ **只缩左边，右边仍贴卡片外框**。
+
 ### 操作反馈可信度（2026-11-02 固化）
 
 用户点的每个「成功」都必须有后端凭据，否则界面在说谎：
