@@ -1664,23 +1664,30 @@ async function copyTranscript() {
 }
 
 /* 搜索命中高亮：<mark> 由脚本在渲染后的 DOM 上插入
-   （不是 v-html 里写死的——markdown 重排后源码字符位与 DOM 位置对不上） */
-.markdown-body .search-hit {
+   （不是 v-html 里写死的——markdown 重排后源码字符位与 DOM 位置对不上）
+   ★ 两个搜索作用域（总结 .markdown-body / 转录 .transcript-text）都是 v-html 注入的，
+   拿不到 scoped 的 data-v 属性 ⇒ 必须 :deep() 穿透，否则这四条规则一条都不生效，
+   高亮退回浏览器默认的亮黄底黑字（暗色主题下极刺眼）。实测过的坑，别改回裸选择器。 */
+.markdown-body :deep(.search-hit),
+.transcript-text :deep(.search-hit) {
   background: rgba(250, 204, 21, 0.38);
   color: inherit;
   border-radius: 2px;
   padding: 0 1px;
 }
-.markdown-body .search-hit--current {
+.markdown-body :deep(.search-hit--current),
+.transcript-text :deep(.search-hit--current) {
   background: var(--app-accent-1);
   color: #fff;
   box-shadow: 0 0 0 1px rgba(var(--app-accent-1-rgb, 56, 189, 248), 0.5);
 }
-html[data-theme='dark'] .markdown-body .search-hit {
+html[data-theme='dark'] .markdown-body :deep(.search-hit),
+html[data-theme='dark'] .transcript-text :deep(.search-hit) {
   background: rgba(250, 204, 21, 0.32);
   color: inherit;
 }
-html[data-theme='dark'] .markdown-body .search-hit--current {
+html[data-theme='dark'] .markdown-body :deep(.search-hit--current),
+html[data-theme='dark'] .transcript-text :deep(.search-hit--current) {
   background: var(--app-accent-1);
   color: #0b1120;
 }
