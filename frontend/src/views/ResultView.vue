@@ -1284,7 +1284,10 @@ async function copyTranscript() {
            ★ 用户反馈「下载放在标题栏末尾看着散、眼睛不好聚焦」→ 从页头挪回这里。
            ★ 因此 v-if 放宽到「有正文 / 正在流式 / 有素材」之外还要盖住转录 tab：
              仅生成字幕的任务没有总结正文，按旧条件整行不渲染，产物就永远拿不到。 -->
-      <div v-if="displayResult || isStreaming || jobFiles.length || resultTab === 'transcript'" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
+      <!-- ★ 左侧缩进 20px（=卡片内边距）：工具栏在卡片外，贴着容器边（x=244）时
+           比卡片正文列（x=265）整体左移 21px，搜索框看着像从卡片上掉出去一截。
+           只缩左边、右边仍与卡片外框齐平——两侧各让 20px 会在 1080 宽把「下载」挤到第二行 -->
+      <div v-if="displayResult || isStreaming || jobFiles.length || resultTab === 'transcript'" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; padding-left: 20px;">
         <template v-if="resultTab !== 'mindmap'">
           <el-input
             v-model="searchText"
