@@ -698,6 +698,28 @@ body::after {
   color: var(--app-accent-1) !important;
   box-shadow: inset 3px 0 0 var(--app-accent-1);
 }
+/* ★ 2026-11-03（三次）：折叠态两侧图标列对不齐。
+   Element Plus 的折叠菜单项是固定 48px 宽 + `padding: 0 20px`，图标又是绝对定位（left:0）
+   的 .el-menu-tooltip__trigger，落点 28~52（侧栏 64 时中轴是 32）；而底部按钮是整行居中、
+   落点 20~44——两列差 8px，64px 窄栏里一眼就能看出"歪"。
+   这里把折叠菜单项也改成"整行居中"：宽度跟随、内缩清零，绝对定位的 trigger 用 left:50%
+   + translateX(-50%) 收回中轴，两列（含 <760px 的 56px 栏）都落在同一条竖线上。 */
+/* EP 折叠态还把整个 menu 写死 64px，而窄屏（<760px）侧栏只有 56px——
+   菜单比侧栏宽，图标自然被顶到 32 而不是中轴 28。让折叠菜单跟随侧栏宽度 */
+.app-menu.el-menu--collapse {
+  width: 100% !important;
+}
+.app-menu.el-menu--collapse .el-menu-item {
+  width: 100% !important;
+  box-sizing: border-box;
+  padding: 0 !important;
+}
+.app-menu.el-menu--collapse .el-menu-tooltip__trigger {
+  width: 24px !important;
+  padding: 0 !important;
+  left: 50% !important;
+  transform: translateX(-50%);
+}
 .menu-label {
   flex: 1;
   display: inline-flex;
