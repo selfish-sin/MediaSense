@@ -886,9 +886,10 @@ const tokenPanelRef = ref(null)
 </template>
 
 <style scoped>
-/* 工作台刻意比列表页窄（表单两列更易读），但左右/上下内边距与 .page-container 对齐 */
+/* 内容列与 .page-container 完全一致（2026-11-03 起 max-width 统一 1200），
+   只保留工作台自身更松的下边距 */
 .home-workbench {
-  max-width: 1040px;
+  max-width: 1200px;
   margin: 0 auto;
   padding: 24px 24px 48px;
 }
