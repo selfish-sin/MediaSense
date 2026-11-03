@@ -1267,3 +1267,114 @@ class TestInFlightCancel:
         gc.collect()
         executor.shutdown()
         assert not [r for r in caplog.records if 'never retrieved' in r.getMessage()]
+
+
+# ============ 段级重试（2026-11-03） ============
+
+class TestChunkRoundRetry:
+    """provider 级瞬时故障先在同一 provider 上整段再来一轮，仍失败才交补录/回退。
+
+    对应「云端失败别直接转本地，重复一次还失败才降级」的诉求；覆盖：
+    重试区间判定、冷却后重试成功、探活失败即停、熔断撤下排队片、空文本不重试。
+    """
+
+    @staticmethod
+    def _quiet(monkeypatch):
+        """关掉真实冷却与补录，测试不碰网络/本地模型。"""
+        monkeypatch.setattr(cloud_asr, '_chunk_round_cooldown', lambda: 0.0)
+        monkeypatch.setattr(cloud_asr, '_effective_concurrency', lambda provider=None: 2)
+        TestTranscribeAudioCloud._disable_rescue(monkeypatch)
+        monkeypatch.setattr(cloud_asr, '_rescue_failed_chunks',
+                            lambda chunks, *a, **k: ('', []))
+
+    def test_should_retry_round_rules(self):
+        """重试区间：额度、失败面、失败类型三者都要满足。"""
+        # 全灭 + provider 级瞬时故障 → 值得重试
+        assert cloud_asr._should_retry_round(5, 5, ['network'] * 5, 1, 2)
+        # 重试额度用完 → 不再重试（这就是「必须转本地」的边界）
+        assert not cloud_asr._should_retry_round(5, 5, ['network'] * 5, 2, 2)
+        # 零星失败（低于一半）→ 交补录更快，不整段重试
+        assert not cloud_asr._should_retry_round(1, 5, ['network'], 1, 2)
+        # 混入内容类失败（空文本/坏音频）→ 换时间点重跑也是同样结果
+        assert not cloud_asr._should_retry_round(5, 5, ['network', 'empty'], 1, 2)
+        assert not cloud_asr._should_retry_round(5, 5, ['bad_audio'], 1, 2)
+        # 没有失败片 → 不重试
+        assert not cloud_asr._should_retry_round(0, 5, [], 1, 2)
+
+    def test_retry_same_provider_recovers_without_rescue(self, monkeypatch, tmp_path, fake_audio):
+        """第一轮全灭（网络错误）→ 冷却后整段重试成功：结果完整且不走补录。"""
+        chunk_paths, _calls = _setup_orchestration(monkeypatch, tmp_path)
+        self._quiet(monkeypatch)
+        total_chunks = len(chunk_paths)
+        calls = []
+        state = {'round1_done': False}
+
+        def flaky(path, **kwargs):
+            calls.append(path)
+            if not state['round1_done']:
+                if len(calls) >= total_chunks:
+                    state['round1_done'] = True
+                raise cloud_asr.CloudASRUnavailableError('网络错误', kind='network')
+            return '重试成功'
+
+        monkeypatch.setattr(cloud_asr, 'transcribe_file', flaky)
+        rescued = []
+        monkeypatch.setattr(
+            cloud_asr, '_rescue_failed_chunks',
+            lambda chunks, *a, **k: (rescued.append(len(chunks)) or ('', [])))
+
+        srt, _txt, seg_count = transcribe_audio_cloud(fake_audio, provider='mimo')
+        assert seg_count == total_chunks
+        assert '重试成功' in Path(srt).read_text(encoding='utf-8')
+        assert rescued == [], '同 provider 重试已救回，不该再走备用引擎补录'
+
+    def test_probe_failure_stops_second_round(self, monkeypatch, tmp_path, fake_audio):
+        """探活未通过 → 不铺开第二轮，直接交补录（省掉整轮陪跑）。"""
+        chunk_paths, _calls = _setup_orchestration(monkeypatch, tmp_path)
+        self._quiet(monkeypatch)
+        calls = []
+
+        def always_fail(path, **kwargs):
+            calls.append(path)
+            raise cloud_asr.CloudASRUnavailableError('HTTP 503', kind='server')
+
+        monkeypatch.setattr(cloud_asr, 'transcribe_file', always_fail)
+        with pytest.raises(cloud_asr.CloudASRUnavailableError, match='全部分片失败'):
+            transcribe_audio_cloud(fake_audio, provider='mimo')
+        # 第一轮全部 + 探活 1 次；探活失败后不再发起整轮
+        assert len(calls) <= len(chunk_paths) + 1
+
+    def test_consecutive_failures_abort_remaining_chunks(self, monkeypatch, tmp_path, fake_audio):
+        """熔断：连续失败达阈值就撤下剩余排队片，不让它们跑满重试陪跑。"""
+        chunk_paths, _calls = _setup_orchestration(monkeypatch, tmp_path)
+        self._quiet(monkeypatch)
+        monkeypatch.setattr(cloud_asr, '_ASR_ROUNDS', 0)      # 关段级重试，专测熔断
+        monkeypatch.setattr(cloud_asr, '_ASR_BREAK_STREAK_MIN', 2)
+        calls = []
+
+        def always_fail(path, **kwargs):
+            # 复刻真实 transcribe_file 的入口闸门：闸门已置位的片不发请求、立即退出
+            abort = kwargs.get('abort_event')
+            if abort is not None and abort.is_set():
+                raise cloud_asr.CloudASRUnavailableError('已中止', kind='aborted')
+            calls.append(path)
+            time.sleep(0.02)
+            raise cloud_asr.CloudASRUnavailableError('HTTP 503', kind='server')
+
+        monkeypatch.setattr(cloud_asr, 'transcribe_file', always_fail)
+        with pytest.raises(cloud_asr.CloudASRUnavailableError):
+            transcribe_audio_cloud(fake_audio, provider='mimo')
+        assert len(calls) < len(chunk_paths), '熔断后不应让剩余分片继续发起请求'
+
+    def test_empty_text_does_not_trigger_round_retry(self, monkeypatch, tmp_path, fake_audio):
+        """200 空文本属于内容/模型输出问题：只交补录，不整段重试。"""
+        chunk_paths, _calls = _setup_orchestration(monkeypatch, tmp_path, texts=[''] * 5)
+        self._quiet(monkeypatch)
+        calls = []
+        monkeypatch.setattr(
+            cloud_asr, 'transcribe_file',
+            lambda p, **kw: (calls.append(p), '')[1])
+
+        with pytest.raises(cloud_asr.CloudASRUnavailableError):
+            transcribe_audio_cloud(fake_audio, provider='mimo')
+        assert len(calls) == len(chunk_paths), '空文本不该触发第二轮'

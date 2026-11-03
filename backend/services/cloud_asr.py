@@ -74,6 +74,22 @@ def _env_float(name: str, default: float) -> float:
     return value
 
 
+def _env_int(name: str, default: int, low: int = 0) -> int:
+    """读整数 env（允许 0 = 关闭），非法/越界回落默认。"""
+    raw = os.getenv(name)
+    if raw in (None, ''):
+        return default
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        logger.warning(f'环境变量 {name}={raw!r} 不是合法整数，回落默认 {default}')
+        return default
+    if value < low:
+        logger.warning(f'环境变量 {name}={raw!r} 必须 ≥{low}，回落默认 {default}')
+        return default
+    return value
+
+
 # 分片参数：句级字幕粒度（env 可调，2026-10-21 起可管理）
 # ★ 下限从 3s 提到 8s：静音探测修好之后，3s 下限会把正常换气切成一堆 3~5s 碎片，
 #   请求数暴涨（长视频每次请求都要过限流阀），反而更容易 429；8s 让片均落在 8~30s。
@@ -105,6 +121,30 @@ _DEFAULT_COOLDOWN = 20.0
 # 一次在飞的云端请求最长 _call_timeout()（默认 180s），不能为收尾把「取消」卡成更久。
 _INFLIGHT_DRAIN_TIMEOUT = _env_float('ASR_CLOUD_DRAIN_SECONDS', 30.0)
 
+# ============ 段级重试（2026-11-03） ============
+# 原先只有「单片 3 次重试」：provider 级瞬时故障（网络瞬断 / 429 冷却窗盖住全部重试 /
+# 5xx 抖动）会让所有片在同一个故障窗口里全灭，然后整条转录直接降级本地 Whisper——
+# 并发上传的成果全部作废，本地还慢一个数量级。下面这组参数让它在换引擎前先在
+# **同一 provider 上整段再来一轮**（默认 1 次），仍失败才交给补录/回退。
+_ASR_ROUNDS = _env_int('ASR_CLOUD_ROUNDS', 1)                      # 初次之外的额外重试轮数（0=关）
+_ASR_ROUND_COOLDOWN = _env_float('ASR_CLOUD_ROUND_COOLDOWN', 8.0)  # 整段重试前的冷却（等故障窗口过去）
+_ASR_ROUND_MIN_FAIL_RATIO = _env_float('ASR_CLOUD_ROUND_MIN_FAIL_RATIO', 0.5)
+_ASR_BREAK_STREAK_MIN = _env_int('ASR_CLOUD_BREAK_STREAK', 4, low=1)
+# 值得整段重试的失败类型：provider 级瞬时故障。
+# bad_audio(400)/empty(200 空文本) 是内容或模型输出问题，换个时间点重试也是同样结果，
+# 白白多等一轮不如直接交补录（补录会换引擎，成功率更高）。
+_ROUND_RETRY_KINDS = ('network', 'rate_limit', 'server', 'aborted', 'unknown')
+
+
+def _chunk_retry_rounds() -> int:
+    """整段重试轮数（初次之外）。0 = 关闭，行为与改造前一致。"""
+    return max(0, _ASR_ROUNDS)
+
+
+def _chunk_round_cooldown() -> float:
+    """整段重试前的冷却秒数：给瞬时故障一个过去的时间窗。"""
+    return max(0.0, _ASR_ROUND_COOLDOWN)
+
 # 富文本标签（<|HAPPY|> / <|BGM|> / <|zh|> 等）防御性清洗（多 provider 通用）
 _RICH_TAG_RE = re.compile(r'<\|[A-Za-z_]+\|>')
 # silencedetect 输出解析
@@ -129,7 +169,17 @@ class CloudASRConfigError(Exception):
 
 
 class CloudASRUnavailableError(Exception):
-    """云端 ASR 暂不可用（429/5xx/网络），重试耗尽后抛出。"""
+    """云端 ASR 暂不可用（429/5xx/网络），重试耗尽后抛出。
+
+    kind（2026-11-03）是失败分类，供上层判定「值不值得整段再来一遍」：
+    - network / rate_limit / server：provider 级瞬时故障，重试一轮有机会自愈；
+    - bad_audio（400）/ empty（200 空文本）：内容或模型输出问题，换时间点重试同样结果；
+    - aborted：被本轮熔断主动撤下，从未发出请求。
+    """
+
+    def __init__(self, message: str, kind: str = 'unknown') -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 _DEFAULT_FREE_ENDPOINT = 'https://api.siliconflow.cn/v1/audio/transcriptions'
@@ -923,7 +973,8 @@ def extract_sample(audio_path: str, max_seconds: float = 90.0) -> str:
 def transcribe_file(path: str, timeout: Optional[float] = None,
                     max_retries: Optional[int] = None,
                     provider: Optional[str] = None,
-                    cancel_event: Optional[threading.Event] = None) -> str:
+                    cancel_event: Optional[threading.Event] = None,
+                    abort_event: Optional[threading.Event] = None) -> str:
     """单文件一次云端转写，返回清洗后的纯文本。
 
     provider 省略（None）→ 走 `preferred_provider()`（**只挑免费档**）；免费档不可用则抛
@@ -943,6 +994,10 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
     TranscriptionCancelledError 上抛。不置位的话，最多 8 个已经在跑的
     `transcribe_file`（180s 超时 × 3 次重试 ≈ 9 分钟）在任务已标 cancelled 后
     仍继续烧**付费**额度，且它们的异常无人接收。
+
+    abort_event（2026-11-03）：段级熔断闸门。与 cancel_event 语义不同——它不是用户取消，
+    而是本轮已被判定「provider 暂时不可用」，在飞分片在下一个重试边界收手并抛
+    `CloudASRUnavailableError(kind='aborted')`，避免整批分片陪着跑满重试。
     """
     if provider is None:
         provider = preferred_provider()
@@ -969,10 +1024,14 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
 
     label = provider_label(provider)
     last_reason = ''
+    last_kind = 'unknown'
     for attempt in range(max_retries):
         if cancel_event is not None and cancel_event.is_set():
             # 取消不回退：直接上抛，由调用方按取消语义收尾（不消耗本次额度）
             raise TranscriptionCancelledError('用户取消，转录中止')
+        if abort_event is not None and abort_event.is_set():
+            # 本轮已被判定 provider 不可用：别再发新请求，把失败类型如实带回去
+            raise CloudASRUnavailableError('本轮已中止（判定 provider 暂时不可用）', kind='aborted')
         # 全局冷却 + 令牌桶：所有分片（含重试）都必须先过这道闸
         throttle.acquire(cancel_event)
         resp = None
@@ -980,6 +1039,7 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
             resp = _do_request(cfg, path, timeout)
         except (httpx.TimeoutException, httpx.TransportError) as e:
             last_reason = f'{type(e).__name__}: {e}'
+            last_kind = 'network'
             logger.warning(f'云端 ASR 网络错误（第 {attempt + 1}/{max_retries} 次）: {last_reason}')
         finally:
             throttle.note_result(
@@ -993,6 +1053,7 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
                     text = _extract_asr_text(cfg.get('api', 'chat'), resp.json() or {})
                 except ValueError:
                     last_reason = f'响应非 JSON: {resp.text[:200]}'
+                    last_kind = 'server'
                     logger.warning(f'云端 ASR 响应异常: {last_reason}')
                 else:
                     cleaned = strip_rich_tags(text)
@@ -1001,6 +1062,7 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
                         #   分片循环按成功计数——该段成为无告警空洞且不触发备用引擎补录
                         #   （与"空总结被当成功落库 completed"同类，见 41ea670a）
                         last_reason = 'HTTP 200 但返回空文本'
+                        last_kind = 'empty'
                         logger.warning(f'云端 ASR 空响应（第 {attempt + 1}/{max_retries} 次）: {Path(path).name}')
                     else:
                         return cleaned
@@ -1019,6 +1081,14 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
                 raise CloudASRConfigError(f'云端 ASR {resp.status_code}: {hint} | 响应: {detail}')
             else:
                 last_reason = f'HTTP {resp.status_code}: {resp.text[:200]}'
+                if resp.status_code == 429:
+                    last_kind = 'rate_limit'
+                elif resp.status_code >= 500:
+                    last_kind = 'server'
+                elif resp.status_code == 400:
+                    last_kind = 'bad_audio'
+                else:
+                    last_kind = 'unknown'
                 logger.warning(f'云端 ASR 服务错误（第 {attempt + 1}/{max_retries} 次）: {last_reason}')
 
         if attempt < max_retries - 1:
@@ -1033,7 +1103,8 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
                     raise TranscriptionCancelledError('用户取消，转录中止')
             else:
                 time.sleep(delay)
-    raise CloudASRUnavailableError(f'云端 ASR 重试 {max_retries} 次后仍失败: {last_reason}')
+    raise CloudASRUnavailableError(
+        f'云端 ASR 重试 {max_retries} 次后仍失败: {last_reason}', kind=last_kind)
 
 
 def _drain_futures(futures, timeout: float = _INFLIGHT_DRAIN_TIMEOUT) -> int:
@@ -1062,6 +1133,35 @@ def _drain_futures(futures, timeout: float = _INFLIGHT_DRAIN_TIMEOUT) -> int:
         except Exception as e:  # 理论上不会：exception() 不重抛被存的异常
             logger.warning(f'分片线程收尾时读取异常失败: {type(e).__name__}: {e}')
     return still_running
+
+
+def _kind_summary(kinds: List[str]) -> str:
+    """失败类型聚合文案（日志/进度用）：network×3、server×1。"""
+    if not kinds:
+        return '无失败'
+    counts: dict = {}
+    for kind in kinds:
+        counts[kind] = counts.get(kind, 0) + 1
+    return '、'.join(
+        f'{kind}×{n}' for kind, n in sorted(counts.items(), key=lambda kv: -kv[1]))
+
+
+def _should_retry_round(failed_count: int, total: int, kinds: List[str],
+                        round_no: int, max_rounds: int) -> bool:
+    """是否值得在同一 provider 上整段再来一轮（纯函数，便于回归）。
+
+    三个条件全满足才重试——重试是为了扛「provider 级瞬时故障」，不是给内容问题续命：
+    1. 还有重试额度；
+    2. 失败面够大（≥ 总片数 × 阈值）：零星片失败交给补录更快（补录换引擎，成功率更高）；
+    3. 失败原因**全部**是 provider 级瞬时故障；只要混进一片 bad_audio/empty，
+       说明重跑大概率还是同样结果，不如直接补录。
+    """
+    if failed_count <= 0 or round_no >= max_rounds:
+        return False
+    threshold = max(1, math.ceil(total * _ASR_ROUND_MIN_FAIL_RATIO))
+    if failed_count < threshold:
+        return False
+    return all(kind in _ROUND_RETRY_KINDS for kind in kinds)
 
 
 def _rescue_failed_chunks(
@@ -1252,82 +1352,220 @@ def transcribe_audio_cloud(
     results: List[Tuple[float, float, str]] = []
     transcribe_start = time.time()
     total = len(chunk_paths)
-    completed_audio = 0.0  # 已完成分片覆盖的音频秒数（进度/速度用）
+    completed = 0            # 当前轮已完成分片数（进度用）
+    succeeded = 0            # 成功分片数（跨轮累计，每片最多一次）
+    failures = 0             # 当前轮失败分片数
+    completed_audio = 0.0    # 当前轮已完成覆盖的音频秒数（进度/速度用）
     chunk_latencies: List[float] = []  # 每片墙钟耗时（含重试），用于延迟画像
     submit_epoch = transcribe_start
 
-    executor = ThreadPoolExecutor(max_workers=concurrency,
-                                  thread_name_prefix='cloud-asr')
     # ★ B3：全部分片共享一个协作式取消闸门。取消/失败时置位，在飞的 transcribe_file
     #   在下一个重试边界退出，不再在任务已结束后继续烧付费额度。
     cancel_event = threading.Event()
-    futures: dict = {}
-    try:
-        futures = {
-            executor.submit(transcribe_file, cp, provider=provider,
-                            cancel_event=cancel_event): (i, seg_start, seg_end, cp)
-            for i, (cp, (seg_start, seg_end)) in enumerate(zip(chunk_paths, segments))
-        }
-        completed = 0
-        succeeded = 0
-        failures = 0
-        failed_ranges: List[str] = []
-        failed_chunks: List[Tuple[str, float, float]] = []  # (分片文件, seg_start, seg_end)
 
-        def _report() -> None:
-            elapsed = time.time() - transcribe_start
-            ratio = (completed_audio / duration) if duration > 0 else completed / total
-            pct = int(10 + min(ratio, 1.0) * 88)
-            speed_x = (completed_audio / elapsed) if elapsed > 0.5 and completed_audio > 0 else 0.0
-            msg = f'云端转录 {pct}% | 分片 {completed}/{total} 完成'
-            if failures:
-                msg += f' | {failures} 片失败'
-            msg += f' | 已用 {_format_duration(elapsed)}'
-            if speed_x > 0:
-                msg += f' | 速度 {speed_x:.1f}x'
-            if progress_callback:
-                progress_callback(pct, msg)
+    def _report() -> None:
+        elapsed = time.time() - transcribe_start
+        ratio = (completed_audio / duration) if duration > 0 else completed / max(total, 1)
+        # 上限 88：余量留给「整段重试 / 补录」阶段，避免进度条先在 99% 干等
+        pct = int(10 + min(ratio, 1.0) * 78)
+        speed_x = (completed_audio / elapsed) if elapsed > 0.5 and completed_audio > 0 else 0.0
+        msg = f'云端转录 {pct}% | 分片 {completed}/{total} 完成'
+        if failures:
+            msg += f' | {failures} 片失败'
+        msg += f' | 已用 {_format_duration(elapsed)}'
+        if speed_x > 0:
+            msg += f' | 速度 {speed_x:.1f}x'
+        if progress_callback:
+            progress_callback(pct, msg)
 
-        for future in as_completed(futures):
-            if cancel_check and cancel_check():
-                raise TranscriptionCancelledError('用户取消，转录中止')
-            _i, seg_start, seg_end, _cp = futures[future]
-            chunk_latencies.append(time.time() - submit_epoch)
-            try:
-                text = future.result()
-            except TranscriptionCancelledError:
-                raise
-            except CloudASRConfigError:
-                raise  # 401/403/404：配置必错，立即整体回退本地并展示修复指引
-            except Exception as e:
-                # 单片 Unavailable（429/5xx/网络重试耗尽）：记录待补录，其余分片照常
-                # 转录——长视频几百片里单片抖动不应把整条转录拖回本地 Whisper
-                failures += 1
-                failed_ranges.append(f'{_format_mmss(seg_start)}-{_format_mmss(seg_end)}')
-                failed_chunks.append((_cp, seg_start, seg_end))
-                logger.error(
-                    f'云端分片转录失败已跳过（{Path(_cp).name}: {type(e).__name__}: {e}）'
-                )
+    def _run_round(items: List[Tuple[int, str, float, float]]):
+        """跑一轮并发分片转录。
+
+        返回 (ok, failed, kinds, aborted)：
+        - ok：[(seg_start, seg_end, text)] 本轮成功片
+        - failed：[(idx, cp, seg_start, seg_end)] 待重试/补录的片
+        - kinds：与 failed 一一对应的失败分类
+        - aborted：本轮因连续失败熔断（剩余排队片被撤下）
+        """
+        nonlocal completed, succeeded, failures, completed_audio
+        ok: List[Tuple[float, float, str]] = []
+        failed: List[Tuple[int, str, float, float]] = []
+        kinds: List[str] = []
+        aborted = False
+        round_success = 0
+        streak = 0
+        round_executor = ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix='cloud-asr')
+        abort_event = threading.Event()
+        round_futures: dict = {}
+        try:
+            round_futures = {
+                round_executor.submit(
+                    transcribe_file, cp, provider=provider,
+                    cancel_event=cancel_event, abort_event=abort_event,
+                ): (idx, cp, seg_start, seg_end)
+                for idx, cp, seg_start, seg_end in items
+            }
+            for future in as_completed(round_futures):
+                if cancel_check and cancel_check():
+                    raise TranscriptionCancelledError('用户取消，转录中止')
+                idx, cp, seg_start, seg_end = round_futures[future]
+                chunk_latencies.append(time.time() - submit_epoch)
+                try:
+                    text = future.result()
+                except TranscriptionCancelledError:
+                    raise
+                except CloudASRConfigError:
+                    raise  # 401/402/403/404：配置必错，立即整体回退并展示修复指引
+                except CancelledError:
+                    # 熔断/取消撤下、从未发出的片：不算失败，留给下一轮或补录
+                    failed.append((idx, cp, seg_start, seg_end))
+                    kinds.append('aborted')
+                    continue
+                except Exception as e:
+                    # 单片 Unavailable（429/5xx/网络重试耗尽）：记录待重试/补录，其余分片照常
+                    # 转录——长视频几百片里单片抖动不应把整条转录拖回本地 Whisper
+                    kind = getattr(e, 'kind', 'unknown')
+                    failures += 1
+                    streak += 1
+                    completed += 1
+                    completed_audio += seg_end - seg_start
+                    failed.append((idx, cp, seg_start, seg_end))
+                    kinds.append(kind)
+                    logger.error(
+                        f'云端分片转录失败已跳过（{Path(cp).name}: {type(e).__name__}: {e}）'
+                    )
+                    if (not aborted and round_success == 0 and streak >= break_streak
+                            and len(round_futures) > len(ok) + len(failed)):
+                        # ★ 熔断（2026-11-03）：连续 N 片失败且一片未成功 → provider 级故障。
+                        #   继续让剩下的片排队跑满重试只是陪跑（超时场景：185 片 × 3 次 × 180s
+                        #   能白等几小时），先把闸门置位——排队片被 worker 取出后会在
+                        #   transcribe_file 入口立即以 kind='aborted' 退出，不发任何网络请求。
+                        #   ★ 这里**不能**调 executor.shutdown(cancel_futures=True)：在
+                        #   as_completed 迭代中取消队列里的 future 会让主线程永远等下去
+                        #   （2026-11-03 实测挂死），置位闸门是零等待的等价手段。
+                        aborted = True
+                        abort_event.set()
+                        warn = (f'⚠ 云端连续 {streak} 片失败（{_kind_summary(kinds)}），'
+                                f'判定 {provider_label(provider)} 暂时不可用，跳过剩余排队分片')
+                        logger.warning(warn)
+                        if progress_callback:
+                            progress_callback(86, warn)
+                    _report()
+                    continue
                 completed += 1
                 completed_audio += seg_end - seg_start
+                streak = 0
+                if not (text or '').strip():
+                    # ★ 双保险（2026-10-06）：transcribe_file 已把空文本按失败抛出，
+                    #   这里兜住未来"成功却返回空白"的回归——绝不把空片段当成功计数
+                    failures += 1
+                    failed.append((idx, cp, seg_start, seg_end))
+                    kinds.append('empty')
+                    logger.error(f'云端分片返回空文本，按失败待补录（{Path(cp).name}）')
+                else:
+                    succeeded += 1
+                    round_success += 1
+                    ok.append((seg_start, seg_end, text))
                 _report()
-                continue
-            completed += 1
-            completed_audio += seg_end - seg_start
-            if not (text or '').strip():
-                # ★ 双保险（2026-10-06）：transcribe_file 已把空文本按失败抛出，
-                #   这里兜住未来"成功却返回空白"的回归——绝不把空片段当成功计数
-                failures += 1
-                failed_ranges.append(f'{_format_mmss(seg_start)}-{_format_mmss(seg_end)}')
-                failed_chunks.append((_cp, seg_start, seg_end))
-                logger.error(f'云端分片返回空文本，按失败待补录（{Path(_cp).name}）')
-            else:
-                succeeded += 1
-                results.append((seg_start, seg_end, text))
-            _report()
+        except BaseException:
+            # 取消/配置错误等提前退出：先置位闸门，让在飞分片在重试边界收手，
+            # 否则它们各自跑满重试（付费档就是白烧额度）
+            cancel_event.set()
+            raise
+        finally:
+            round_executor.shutdown(wait=False, cancel_futures=True)
+            still_running = _drain_futures(round_futures) if round_futures else 0
+            if still_running:
+                logger.warning(
+                    f'{still_running} 个云端分片请求在 {_INFLIGHT_DRAIN_TIMEOUT:.0f}s 内仍未结束'
+                    f'（单次请求最长 {_call_timeout():.0f}s），继续后续流程'
+                )
+        return ok, failed, kinds, aborted
 
-        # ── 分片级递归补救：云端失败的片当场换备用引擎补录（必须发生在
+    def _sleep_with_cancel(seconds: float) -> None:
+        """可被用户取消打断的等待。"""
+        end = time.monotonic() + max(0.0, seconds)
+        while True:
+            if cancel_check and cancel_check():
+                raise TranscriptionCancelledError('用户取消，转录中止')
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(0.2, left))
+
+    def _probe_one(items: List[Tuple[int, str, float, float]]):
+        """整段重试前的探活：用最短的一片试一次（不重试）。
+
+        成功 → 收下这片并从待重试里剔除；失败 → 放弃后续轮次直接交补录。
+        目的是 provider 真挂时不要赔上「整轮重跑再全灭」的等待（长音频差几分钟）。
+        """
+        probe = min(items, key=lambda it: it[3] - it[2])
+        idx, cp, seg_start, seg_end = probe
+        try:
+            text = transcribe_file(cp, provider=provider, max_retries=1,
+                                   cancel_event=cancel_event)
+        except TranscriptionCancelledError:
+            raise
+        except Exception as e:
+            logger.warning(
+                f'云端整段重试前探活失败（{Path(cp).name}: {type(e).__name__}: {e}），不再重试')
+            return None, items
+        if not (text or '').strip():
+            logger.warning('云端整段重试前探活返回空文本，不再重试')
+            return None, items
+        return (seg_start, seg_end, text), [it for it in items if it[0] != idx]
+
+    pending: List[Tuple[int, str, float, float]] = [
+        (i, cp, seg_start, seg_end)
+        for i, (cp, (seg_start, seg_end)) in enumerate(zip(chunk_paths, segments))
+    ]
+    total_chunks = len(pending)
+    max_rounds = 1 + _chunk_retry_rounds()
+    round_no = 0
+    break_streak = max(_ASR_BREAK_STREAK_MIN, concurrency)
+    all_kinds: List[str] = []
+
+    try:
+        while pending:
+            round_ok, round_failed, round_kinds, _aborted = _run_round(pending)
+            results.extend(round_ok)
+            all_kinds.extend(round_kinds)
+            pending = round_failed
+            if not pending:
+                break
+            round_no += 1
+            if not _should_retry_round(len(round_failed), total_chunks, round_kinds,
+                                       round_no, max_rounds):
+                break
+            # 整段重试：先冷却（等瞬时故障窗口过去），再用最短的一片探活，通过才铺开重跑
+            cooldown = _chunk_round_cooldown()
+            msg = (f'云端 {len(round_failed)}/{total_chunks} 片失败'
+                   f'（{_kind_summary(round_kinds)}），{cooldown:.0f}s 后整段重试第 {round_no} 轮')
+            logger.warning(msg)
+            if progress_callback:
+                progress_callback(86, f'⚠ {msg}')
+            _sleep_with_cancel(cooldown)
+            probe, rest = _probe_one(pending)
+            if probe is None:
+                logger.warning('云端整段重试未启动：探活未通过，交备用引擎补录')
+                break
+            results.append(probe)
+            pending = rest
+            # 失败片要重跑：进度基准回退到「已成功片」量，避免百分比虚高
+            completed = succeeded
+            completed_audio = sum(e - s for s, e, _t in results)
+            if progress_callback:
+                progress_callback(87, f'云端整段重试第 {round_no} 轮：{len(pending)} 片')
+
+        # ── 分片级递归补救：云端重试用尽仍失败的片换备用引擎补录（必须发生在
         # finally 清理分片文件之前），失败的片不再是空洞 ──
+        failed_chunks: List[Tuple[str, float, float]] = [
+            (cp, seg_start, seg_end) for _idx, cp, seg_start, seg_end in pending
+        ]
+        failed_ranges: List[str] = [
+            f'{_format_mmss(seg_start)}-{_format_mmss(seg_end)}'
+            for _idx, _cp, seg_start, seg_end in pending
+        ]
         rescued = 0
         rescue_engine = ''
         if failed_chunks:
@@ -1336,19 +1574,9 @@ def transcribe_audio_cloud(
             results.extend(rescued_texts)
             rescued = len(rescued_texts)
     finally:
-        # 取消/失败也要停掉排队任务并清理临时分片，不留垃圾占下载目录。
-        # 顺序要紧：先 cancel_futures 把**未开始**的 future 取消掉（否则 _drain_futures
-        # 会排队等它们跑完 = 白烧额度），再置位闸门让在飞的分片在重试边界退出并收尾。
-        executor.shutdown(wait=False, cancel_futures=True)
+        # 每轮的 executor 已在 _run_round 内 shutdown + drain（含撤下排队片与在飞片收尾），
+        # 这里只做最后一道闸门与分片清理，不留垃圾占下载目录。
         cancel_event.set()
-        still_running = _drain_futures(futures) if futures else 0
-        if still_running:
-            # 可见可行动：分片仍可能被读，下面删文件有风险，如实记录而不是静默吞掉
-            logger.warning(
-                f'{still_running} 个云端分片请求在 {_INFLIGHT_DRAIN_TIMEOUT:.0f}s 内仍未结束'
-                f'（单次请求最长 {_call_timeout():.0f}s），已跳过等待并继续清理分片；'
-                f'这些请求可能仍会产生云端计费'
-            )
         for cp in chunk_paths:
             try:
                 Path(cp).unlink(missing_ok=True)
@@ -1369,12 +1597,13 @@ def transcribe_audio_cloud(
         )
 
     # 全部成功但文本全空（纯音乐/静音）时 seg_count=0 但不算失败；
-    # 只有「分片全失败且补录也无收获」才整体回退本地（succeeded 统计请求成功的分片）。
+    # 只有「所有轮次都失败且补录也无收获」才整体回退本地（succeeded 统计成功分片）。
     if succeeded == 0 and rescued == 0:
         raise CloudASRUnavailableError(
-            '云端转录全部分片失败（网络/429/5xx 重试耗尽），回退本地 Whisper')
-    if failures:
-        still_failed = failures - rescued
+            f'云端转录全部分片失败（{_kind_summary(all_kinds)}，'
+            f'已做 {round_no + 1} 轮整段尝试），回退本地 Whisper')
+    if failed_chunks:
+        still_failed = len(failed_chunks) - rescued
         # 只列真正没补回来的段——failed_ranges 是全部失败段（含已补录的），照抄会误导
         rescued_starts = {r[0] for r in rescued_texts}
         still_ranges = [rng for rng, (_cp, s, _e) in zip(failed_ranges, failed_chunks)
@@ -1387,7 +1616,8 @@ def transcribe_audio_cloud(
                 f'输出为部分结果'
             )
         else:
-            logger.info(f'云端 {failures}/{total} 分片失败，已全部由备用引擎（{rescue_engine}）补录')
+            logger.info(
+                f'云端 {len(failed_chunks)}/{total} 分片失败，已全部由备用引擎（{rescue_engine}）补录')
 
     srt_path = str(src.with_suffix('.srt'))
     txt_path = str(src.with_suffix('.txt'))
@@ -1416,7 +1646,7 @@ def transcribe_audio_cloud(
         if rescued:
             # 补录引擎可能是免费云端（XingChen）也可能本地，文案不再写死"本地"
             done_msg += f' | {rescued} 片由备用引擎（{rescue_engine}）补录'
-        still_failed = failures - rescued
+        still_failed = len(failed_chunks) - rescued
         if still_failed:
             done_msg += f' | {still_failed} 段失败未恢复'
         if speed_x > 0:

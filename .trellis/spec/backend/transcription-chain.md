@@ -183,6 +183,10 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
 | firered | FireRedASR → Whisper |
 | local | Whisper（无回退） |
 
+- **云端内部先重试再降级（2026-11-03）**：`cloud`/`cloud_free` 这一级失败**不等于**立刻降级，
+  它内部还有「段级重试」——同一 provider 冷却后整段再来一轮（默认 1 次），仍失败才进补录/回退。
+  详见 §3.1 的「段级重试」。这条是为了修「云端一次抖动就整条转本地 Whisper」的旧行为。
+
 - **成本不变量**：付费档失败只往更便宜的方向降（MiMo→免费 XingChen→本地）；反向不成立——
   用户选免费档失败绝不转付费引擎（`test_cloud_free_never_falls_back_to_paid` 锁定）。
 
@@ -211,7 +215,28 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
   **重试同样要取令牌**；退避带 ±25% 抖动并优先读 `Retry-After`。
   这是为了压住"16 片同一秒一起重试"的同步风暴（实测 568/715 次请求全撞 429）。
   ★ 只限单任务线程池没用：两个云端任务各 4 路 = 8 路在飞，所以闸门必须在 provider 单例上。
-- 失败语义：单片失败 → **分片级本地补录**（§4）；全部失败且补录无收获 → 抛 Unavailable 走回退链。
+- **段级重试（2026-11-03，`transcribe_audio_cloud` 的轮次循环）**：单片 3 次重试之外，
+  还有一层「同一 provider 整段再来一轮」，这是「云端失败别直接转本地」的落点。
+  - **重试区间判定 `_should_retry_round`（纯函数）**：必须同时满足①还有重试额度
+    （`ASR_CLOUD_ROUNDS` 默认 1，即初次之外再试 1 轮）；②失败片数 ≥ 总片数 ×
+    `ASR_CLOUD_ROUND_MIN_FAIL_RATIO`（默认 0.5，零星失败交补录更快）；
+    ③失败类型**全部**属于 provider 级瞬时故障（network / rate_limit / server / aborted）。
+    **混入 `empty`（200 空文本）或 `bad_audio`（400）就不重试**——那是内容/模型输出问题，
+    换个时间点重跑还是同样结果。
+  - **冷却 + 探活**：重跑前先等 `ASR_CLOUD_ROUND_COOLDOWN`（默认 8s）让瞬时故障窗口过去，
+    再用**最短的一片**单次试探（`_probe_one`，`max_retries=1`）。探活失败 → 不铺开第二轮，
+    直接交补录；成功 → 收下这片并只重跑其余失败片（已成功的片不重跑）。
+  - **熔断 `abort_event`（提速关键）**：同一轮里连续 `max(ASR_CLOUD_BREAK_STREAK, 并发数)`
+    片失败且**一片未成功** → 判定 provider 级故障，置位本轮闸门；排队片被 worker 取出后
+    在 `transcribe_file` 入口立即以 `kind='aborted'` 退出，**不发任何网络请求**。
+    ⚠ 熔断时**不能**调 `executor.shutdown(cancel_futures=True)`：在 `as_completed` 迭代中
+    取消队列里的 future 会让主线程永远等下去（2026-11-03 实测挂死），置位闸门是零等待的
+    等价手段。超时型故障（每片 180s × 3 次）下这一步能从数小时压到几十秒。
+  - **必须转本地（不重试）的条件**：①`CloudASRConfigError`（401/402/403/404，配置/计费类，
+    重试永不可能成功）立即上抛；②用户取消立即上抛；③段级重试额度用尽仍全灭；
+    ④部分失败永远不转本地（只补录）。
+- 失败语义：单片失败 → **先段级重试**（见上）→ 仍失败再 **分片级本地补录**（§4）；
+  所有轮次都失败且补录无收获 → 抛 `CloudASRUnavailableError`（带 `kind`）走回退链。
 - 结束打**延迟画像日志**（带 provider 标签，min/中位/p90/max）——诊断"云端变慢"先看这行。
   429/冷却状态可经 `/api/asr/overview` 的 `effective` + `throttle` 字段实时查看。
 
@@ -351,6 +376,10 @@ Whisper **base 是链路里最弱一环**（`asr_whisper_model` 未设置时即�
 | `asr_providers.rate_limit_qps`（DB） | NULL | 令牌桶 QPS（所有分片共享）；NULL/0 = 不限速，只受并发数约束 |
 | `asr_providers.cooldown_seconds`（DB） | NULL | 收到 429 后全局暂停秒数；NULL = 20s |
 | `asr_providers.max_retries`（DB） | NULL | 单片重试次数；NULL = 3 |
+| `ASR_CLOUD_ROUNDS`（env） | 1 | 段级重试轮数（初次之外）；0 = 关闭，行为回到 2026-11-03 前（全灭直接转本地） |
+| `ASR_CLOUD_ROUND_COOLDOWN`（env） | 8s | 段级重试前的冷却窗（等瞬时故障过去） |
+| `ASR_CLOUD_ROUND_MIN_FAIL_RATIO`（env） | 0.5 | 失败片占比达该值才值得整段重试，零星失败直接交补录 |
+| `ASR_CLOUD_BREAK_STREAK`（env） | 4（实际取 max(该值, 并发数)） | 同轮连续失败多少片即熔断，撤下剩余排队片 |
 | `ASR_CLOUD_CONCURRENCY`（env） | 无 | 显式运维覆盖，优先于槽位默认；config.py 里的全局值只对无槽位调用生效 |
 | `ASR_CLOUD_TIMEOUT`（env） | 180s | 兜底超时 |
 | `FIRERED_NUM_THREADS` / `FIRERED_DECODE_WORKERS` | 3 / 6 | 本地识别线程/并行度（扫参甜点勿动） |
