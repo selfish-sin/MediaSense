@@ -15,6 +15,8 @@ import { isTerminalStatus } from '../utils/batchProgress'
 import { useJobRestore } from '../composables/useJobRestore'
 import { useJobCancel } from '../composables/useJobCancel'
 import { createFailureNotifier } from '../utils/errorNotice'
+// 提交成功的轻响：有后端凭据（接口已接受）才响，失败不响（失败另有提示音）
+import { playSound } from '../utils/sound'
 import { isSubmitShortcut } from '../utils/shortcut'
 import BackendLogPanel from '../components/BackendLogPanel.vue'
 import HomeAdvancedOptions from '../components/HomeAdvancedOptions.vue'
@@ -479,6 +481,7 @@ async function submitTask() {
         // 已提交的文件从列表里摘掉（没传成功的留在列表里可重试）
         inputPanelRef.value?.removeSubmitted?.(ready.map(f => f.filePath))
         ElMessage.success(`已提交 ${res.count} 个文件任务，进入处理队列（其余排队等待）`)
+        playSound('submit')
         refreshBatchStatus()
         syncWithSocket(socket.connected)
         scrollToBatchProgress()
@@ -520,6 +523,7 @@ async function submitTask() {
         })
       }
       ElMessage.success(`已提交 ${res.count} 个批量任务，将按顺序逐个执行`)
+      playSound('submit')
       // 立即拉一次进度；后续由 batch_progress 推送实时更新（断线时自动降级轮询）
       refreshBatchStatus()
       syncWithSocket(socket.connected)
@@ -544,6 +548,7 @@ async function submitTask() {
         ? '已加入队列，将按顺序依次处理'
         : (rerunSourceJobId.value ? '已创建新的重新处理任务' : '任务已提交')
     )
+    playSound('submit')
     rerunSourceJobId.value = null
     progressPanelRef.value?.refreshQueue()
     if (!queueMode) scrollToJobProgress()
@@ -639,6 +644,7 @@ async function confirmBatchPreview(jobId) {
     jobStore.saveState()
     dropPendingPreview(jobId)
     ElMessage.success('已确认，AI总结进行中...')
+    playSound('submit')
     setTimeout(() => refreshBatchStatus(), 1500)
   } catch (err) {
     ElMessage.error(`确认失败：${err?.message || err}`)

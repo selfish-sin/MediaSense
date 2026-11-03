@@ -14,6 +14,8 @@ import 'katex/dist/katex.min.css'
 import App from './App.vue'
 // Markdown 代码块「复制」按钮的全局事件委托（所有 v-html 渲染处自动生效）
 import { installMarkdownCodeCopy } from './utils/codeCopy'
+// 任务完成/失败/待确认音效：全局只挂一次（各视图分别挂会在 keep-alive 下播两遍）
+import { installJobSounds } from './utils/sound'
 
 // ★ 主题模式由 themeStore 管理（data-theme 属性 + dark class）
 // 不再硬编码 dark class，支持日间/夜间切换
@@ -48,5 +50,6 @@ app.use(pinia)
 // el-config-provider 全局注入，无需 app.use(ElementPlus)
 
 installMarkdownCodeCopy()
+installJobSounds()
 
 app.mount('#app')

@@ -11,12 +11,22 @@ import BackgroundPanel from './components/BackgroundPanel.vue'
 import {
   Home, FileText, Cpu, ChevronsLeft, ChevronsRight, LayoutTemplate,
   Database, Globe, Sun, Moon, ArrowUp, ArrowDown, Palette,
+  Volume2, VolumeX,
 } from 'lucide-vue-next'
+import { isSoundEnabled, toggleSound, playSound } from './utils/sound'
 
 const router = useRouter()
 const route = useRoute()
 const jobStore = useJobStore()
 const theme = useThemeStore()
+
+// 音效开关：与 themeStore 的模式开关并列放在侧栏底部（持久化在 utils/sound.js 里）
+const soundOn = ref(isSoundEnabled())
+function handleToggleSound() {
+  soundOn.value = toggleSound()
+  // 打开时立刻给一声，让用户当场知道音量是否合适；关闭时自然没声音
+  if (soundOn.value) playSound('toggle')
+}
 
 // ============ 全站 keep-alive：切走再回来时页面保持原样 ============
 // 需求：在页面 A（滚到某处、填了表单、选了 tab）切去别的菜单再回来，A 要还是 A。
@@ -183,6 +193,19 @@ useScrollMemory({ route, getScroller: scroller })
         >
           <el-icon style="font-size: 16px;"><Palette /></el-icon>
           <span v-if="!menuCollapsed" class="sidebar-action-label">背景</span>
+        </button>
+        <button
+          class="sidebar-action-btn"
+          :class="{ 'is-muted': !soundOn }"
+          @click="handleToggleSound"
+          :aria-pressed="soundOn"
+          :title="soundOn ? '音效已开启，点击静音' : '音效已静音，点击开启'"
+        >
+          <el-icon style="font-size: 16px;">
+            <Volume2 v-if="soundOn" />
+            <VolumeX v-else />
+          </el-icon>
+          <span v-if="!menuCollapsed" class="sidebar-action-label">{{ soundOn ? '音效' : '静音' }}</span>
         </button>
         <BilibiliCard :collapsed="menuCollapsed" />
         <button
@@ -754,6 +777,10 @@ body::after {
 .sidebar-action-btn:hover {
   background: var(--app-hover-bg, #2a2a2a);
   color: var(--app-text, #e0e0e0);
+}
+/* 静音态：icon 与文字都压暗，一眼能看出"当前关着"（比只换图标更明确） */
+.sidebar-action-btn.is-muted {
+  color: var(--app-text-placeholder, #6b7688);
 }
 .sidebar-action-label {
   white-space: nowrap;
