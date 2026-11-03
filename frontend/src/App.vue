@@ -171,8 +171,8 @@ useScrollMemory({ route, getScroller: scroller })
       </el-menu>
       <!-- 弹性空间，把底部项推到底部 -->
       <div style="flex: 1;" />
-      <!-- 底部：主题切换 / 背景 / B站 / 折叠 -->
-      <div class="sidebar-bottom">
+      <!-- 底部：主题切换 / 背景 / 音效 / B站 / 折叠 -->
+      <div class="sidebar-bottom" :class="{ 'is-collapsed': menuCollapsed }">
         <button
           class="sidebar-action-btn"
           @click="theme.toggle()"
@@ -759,11 +759,14 @@ body::after {
 .sidebar-action-btn {
   display: flex;
   align-items: center;
+  /* ★ 2026-11-03（二次）：整行「图标 + 文字」居中。之前左对齐虽然和上方菜单图标同列，
+     但文字挤在左边、右半边空一大片，整块看着还是偏左。 */
   justify-content: center;
+  /* 6px：图标与文字之间的呼吸，够紧凑又不贴字 */
   gap: 6px;
   width: 100%;
   height: 36px;
-  padding: 0 12px;
+  padding: 0 10px;
   box-sizing: border-box;
   border: none;
   background: transparent;
@@ -782,7 +785,24 @@ body::after {
 .sidebar-action-btn.is-muted {
   color: var(--app-text-placeholder, #6b7688);
 }
+/* 图标固定 24px 槽位：底部这排的图标来源不同（el-icon 与 B站内联 svg），
+   各自按内容宽度排会相差 1~2px，统一槽位后各行图标严格同列 */
+.sidebar-action-btn > .el-icon {
+  width: 24px;
+  flex: 0 0 24px;
+  justify-content: center;
+}
+/* 折叠/窄屏没有文字：图标居中即可 */
+.sidebar-bottom.is-collapsed .sidebar-action-btn {
+  justify-content: center;
+  padding: 0;
+}
+/* 文字块统一 28px 并居中：标签全是 2 个汉字（13px×2=26px），
+   这样每一行的「图标列 / 文字列」边界完全重合，不会一大一小、一左一右 */
 .sidebar-action-label {
+  min-width: 28px;
+  font-size: 13px;
+  text-align: center;
   white-space: nowrap;
   overflow: hidden;
 }
