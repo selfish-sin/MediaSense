@@ -1846,14 +1846,16 @@ html[data-theme='dark'] .transcript-text :deep(.search-hit--current) {
 .markdown-body :deep(h3) {
   scroll-margin-top: 12px;
 }
+/* ★ 颜色别用 --app-chip-active-soft：亮色主题下它只有 0.1 透明度，白底上几乎看不见。
+   直接压 accent 主色，两个主题都能看出"闪了一下"（实测亮/暗各拍过一张）。 */
 @keyframes result-heading-flash {
   0% {
-    background: var(--app-chip-active-soft, rgba(64, 158, 255, 0.28));
-    box-shadow: 0 0 0 6px var(--app-chip-active-soft, rgba(64, 158, 255, 0.28));
+    background: rgba(var(--app-accent-1-rgb, 56, 189, 248), 0.32);
+    box-shadow: 0 0 0 6px rgba(var(--app-accent-1-rgb, 56, 189, 248), 0.32);
   }
   70% {
-    background: var(--app-chip-active-soft, rgba(64, 158, 255, 0.18));
-    box-shadow: 0 0 0 6px var(--app-chip-active-soft, rgba(64, 158, 255, 0.18));
+    background: rgba(var(--app-accent-1-rgb, 56, 189, 248), 0.2);
+    box-shadow: 0 0 0 6px rgba(var(--app-accent-1-rgb, 56, 189, 248), 0.2);
   }
   100% {
     background: transparent;
