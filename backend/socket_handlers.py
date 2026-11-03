@@ -100,13 +100,10 @@ def register_socket_events(sio: socketio.AsyncServer):
             update_job(job_id, edited_preview_text=text)
             logger.info(f"任务 {job_id}: 转录文本已编辑({len(text)}字符)")
 
-    @sio.on('chat_message')
-    async def on_chat_message(sid, data):
-        """聊天消息（第二期功能）"""
-        message = data.get('message', '')
-        job_id = data.get('job_id')
-        logger.info(f"聊天消息: job={job_id}, msg={message[:50]}...")
-        # TODO: 第二期实现 RAG 聊天
+    # ★ 2026-11-03：`chat_message` 空壳监听与前端 `sendChatMessage` 一并删除。
+    #   它是「第二期 RAG 聊天」的占位：只打一行日志、什么都不做，前端也没人调用。
+    #   真聊天走 `routers/chat.py` 的 HTTP 端点 + 本文件的 ai_token/ai_thinking 流式事件，
+    #   留着这个监听只会让人误以为 socket 聊天通道已经存在（看似有、实则静默丢弃消息）。
 
 
 async def emit_progress(sio, job_id: str, step: str, pct: int, msg: str):

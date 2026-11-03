@@ -133,9 +133,8 @@ export function editTranscript(jobId, text) {
   socket.emit('edit_transcript', { job_id: jobId, text })
 }
 
-export function sendChatMessage(message, jobId = null) {
-  socket.emit('chat_message', { message, job_id: jobId })
-}
+// ★ 2026-11-03：`sendChatMessage`（emit 'chat_message'）已删除。后端那个监听是只打日志的
+//   空壳，前端也没有任何调用方；真聊天走 HTTP（`utils/api.js`）+ ai_token/ai_thinking 流式事件。
 
 // ============ 移除监听 ============
 // ⚠ 已废弃：会清掉该事件的所有 handler（包括其他组件的），跨组件会误清。
