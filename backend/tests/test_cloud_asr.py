@@ -1160,6 +1160,7 @@ class TestExportChunksCleanupOnFailure:
 
     def test_ffmpeg_timeout_mid_export_removes_written_chunks(self, monkeypatch, tmp_path):
         src = self._src(tmp_path)
+        monkeypatch.setattr(cloud_asr, '_EXPORT_WORKERS', 1)  # 串行口径：第 2 片才超时
         calls = {'n': 0}
 
         def fake_run(cmd, **kw):
@@ -1177,6 +1178,7 @@ class TestExportChunksCleanupOnFailure:
 
     def test_ffmpeg_error_mid_export_removes_written_chunks(self, monkeypatch, tmp_path):
         src = self._src(tmp_path)
+        monkeypatch.setattr(cloud_asr, '_EXPORT_WORKERS', 1)
         calls = {'n': 0}
 
         def fake_run(cmd, **kw):
@@ -1190,6 +1192,24 @@ class TestExportChunksCleanupOnFailure:
         with pytest.raises(cloud_asr.CloudASRUnavailableError):
             cloud_asr.export_chunks(str(src), [1.0, 2.0])
         assert list(tmp_path.glob('*_cloud_*.mp3')) == [], '导出失败后残留分片未清理'
+
+    def test_concurrent_export_failure_removes_all_chunks(self, monkeypatch, tmp_path):
+        """并发导出（2026-11-03 提速）下任一片失败，也必须清干净已落盘的片。"""
+        src = self._src(tmp_path)
+        monkeypatch.setattr(cloud_asr, '_EXPORT_WORKERS', 3)
+
+        def fake_run(cmd, **kw):
+            out = Path(cmd[-1])
+            if out.name.endswith('_001.mp3'):
+                time.sleep(0.05)  # 让其余片先落盘：失败后必须一起清掉
+                return subprocess.CompletedProcess(cmd, 1, '', 'boom')
+            out.write_bytes(b'\x00' * 64)
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        monkeypatch.setattr(cloud_asr.subprocess, 'run', fake_run)
+        with pytest.raises(cloud_asr.CloudASRUnavailableError):
+            cloud_asr.export_chunks(str(src), [1.0, 2.0, 3.0, 4.0])
+        assert list(tmp_path.glob('*_cloud_*.mp3')) == [], '并发导出失败后残留分片未清理'
 
 
 # ============ B3：取消/失败后在飞的分片线程必须收尾（2026-10-13） ============

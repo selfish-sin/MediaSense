@@ -130,6 +130,10 @@ _ASR_ROUNDS = _env_int('ASR_CLOUD_ROUNDS', 1)                      # 初次之�
 _ASR_ROUND_COOLDOWN = _env_float('ASR_CLOUD_ROUND_COOLDOWN', 8.0)  # 整段重试前的冷却（等故障窗口过去）
 _ASR_ROUND_MIN_FAIL_RATIO = _env_float('ASR_CLOUD_ROUND_MIN_FAIL_RATIO', 0.5)
 _ASR_BREAK_STREAK_MIN = _env_int('ASR_CLOUD_BREAK_STREAK', 4, low=1)
+# 分片导出与时长探测的并发（2026-11-03）：长音频 185 片逐片串行 = 2~3 分钟纯等待，
+# 而每片是独立的 16k 单声道 mp3（导出）或一次 ffprobe（探测），彼此无依赖。
+# 1 = 精确回退旧的串行行为（低配机器或因导出失败排查时用）。
+_EXPORT_WORKERS = _env_int('ASR_CHUNK_EXPORT_WORKERS', 4, low=1)
 # 值得整段重试的失败类型：provider 级瞬时故障。
 # bad_audio(400)/empty(200 空文本) 是内容或模型输出问题，换个时间点重试也是同样结果，
 # 白白多等一轮不如直接交补录（补录会换引擎，成功率更高）。
@@ -841,25 +845,48 @@ def export_chunks(
     #   调用 → 导出中途失败会把 20MB 左右的 xxx_cloud_NNN.mp3 留在 job_dir（该目录可经
     #   /api/download/file 对外服务）。
     planned_paths = [out_dir / f'{prefix}_cloud_{i:03d}.mp3' for i in range(total)]
+
+    def _export_one(i: int) -> None:
+        """导出第 i 片（失败抛 CloudASRUnavailableError，由调用方统一清理）。"""
+        out_path = planned_paths[i]
+        cmd = [_ffmpeg_bin(), '-y', '-v', 'error', '-ss', f'{starts[i]:.3f}']
+        if i < total - 1:
+            cmd += ['-t', f'{starts[i + 1] - starts[i]:.3f}']
+        cmd += ['-i', audio_path, '-ac', '1', '-ar', '16000',
+                '-c:a', 'libmp3lame', '-b:a', '48k', str(out_path)]
+        # ffmpeg 输出为 UTF-8；显式编码，否则中文路径下 stderr 解码崩、错误信息全丢
+        result = subprocess.run(cmd, capture_output=True, text=True,
+                                encoding='utf-8', errors='replace', timeout=300)
+        if result.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+            raise CloudASRUnavailableError(
+                f'ffmpeg 分片导出失败（第 {i + 1}/{total} 片，音频: {src.name}，'
+                f'ffmpeg: {(result.stderr or "").strip()[-200:]}），无法继续云端转录'
+            )
+
+    # 逐片串行导出在长音频上是纯固定开销：185 片 × 每片 <1s ≈ 2~3 分钟，全卡在
+    # 「导出分片」这一步（2026-11-03）。每片是独立的 16k 单声道 mp3，彼此无依赖，
+    # 并发导出即可（默认 4 路，ASR_CHUNK_EXPORT_WORKERS=1 精确回退旧行为）。
+    export_workers = max(1, min(_EXPORT_WORKERS, total))
+    pool = (ThreadPoolExecutor(max_workers=export_workers, thread_name_prefix='asr-export')
+            if export_workers > 1 else None)
     try:
-        for i in range(total):
-            out_path = planned_paths[i]
-            cmd = [_ffmpeg_bin(), '-y', '-v', 'error', '-ss', f'{starts[i]:.3f}']
-            if i < total - 1:
-                cmd += ['-t', f'{starts[i + 1] - starts[i]:.3f}']
-            cmd += ['-i', audio_path, '-ac', '1', '-ar', '16000',
-                    '-c:a', 'libmp3lame', '-b:a', '48k', str(out_path)]
-            # ffmpeg 输出为 UTF-8；显式编码，否则中文路径下 stderr 解码崩、错误信息全丢
-            result = subprocess.run(cmd, capture_output=True, text=True,
-                                    encoding='utf-8', errors='replace', timeout=300)
-            if result.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
-                raise CloudASRUnavailableError(
-                    f'ffmpeg 分片导出失败（第 {i + 1}/{total} 片，音频: {src.name}，'
-                    f'ffmpeg: {(result.stderr or "").strip()[-200:]}），无法继续云端转录'
-                )
-            if progress_callback:
-                progress_callback(4 + int((i + 1) / total * 4), f'导出分片 {i + 1}/{total}...')
+        if pool is None:
+            for i in range(total):
+                _export_one(i)
+                if progress_callback:
+                    progress_callback(4 + int((i + 1) / total * 4), f'导出分片 {i + 1}/{total}...')
+        else:
+            done = 0
+            futures = {pool.submit(_export_one, i): i for i in range(total)}
+            for future in as_completed(futures):
+                future.result()   # 任一片失败立即抛出，交给下面统一清理残片
+                done += 1
+                if progress_callback:
+                    progress_callback(4 + int(done / total * 4), f'导出分片 {done}/{total}...')
     except BaseException:
+        # 先撤掉未开始的导出任务再清残片，否则在飞的 ffmpeg 会在清理后继续写文件
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
         leftover = 0
         for p in planned_paths:
             try:
@@ -871,6 +898,9 @@ def export_chunks(
         if leftover:
             logger.warning(f'分片导出中断，已清理 {leftover} 个残留分片（{prefix}_cloud_*.mp3）')
         raise
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False)
 
     # 导出循环已逐片校验过 returncode/存在/非空，这里只按登记路径复核一遍落地情况
     chunks = [p for p in planned_paths if p.exists()]
@@ -881,9 +911,17 @@ def export_chunks(
         )
     if total == 1:
         return [str(chunks[0])], None
+    # 时长探测也逐片串行（每片一次 ffprobe ≈100ms，185 片 ≈18s），一并并发；
+    # 语义不变：任一片探测失败 → 整体退化为计划切点区间
+    if export_workers > 1:
+        with ThreadPoolExecutor(max_workers=export_workers,
+                                thread_name_prefix='asr-probe') as probe_pool:
+            probed = list(probe_pool.map(
+                lambda c: _get_audio_duration_seconds(str(c)), chunks))
+    else:
+        probed = [_get_audio_duration_seconds(str(c)) for c in chunks]
     durations: List[float] = []
-    for c in chunks:
-        d = _get_audio_duration_seconds(str(c))
+    for c, d in zip(chunks, probed):
         if not d:
             logger.warning(f'分片时长探测失败（{c.name}），按计划切点区间处理')
             durations = []

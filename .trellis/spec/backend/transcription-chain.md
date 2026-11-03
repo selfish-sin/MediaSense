@@ -380,6 +380,7 @@ Whisper **base 是链路里最弱一环**（`asr_whisper_model` 未设置时即�
 | `ASR_CLOUD_ROUND_COOLDOWN`（env） | 8s | 段级重试前的冷却窗（等瞬时故障过去） |
 | `ASR_CLOUD_ROUND_MIN_FAIL_RATIO`（env） | 0.5 | 失败片占比达该值才值得整段重试，零星失败直接交补录 |
 | `ASR_CLOUD_BREAK_STREAK`（env） | 4（实际取 max(该值, 并发数)） | 同轮连续失败多少片即熔断，撤下剩余排队片 |
+| `ASR_CHUNK_EXPORT_WORKERS`（env） | 4 | **分片导出 + 时长探测的并发**（2026-11-03）；1 = 旧的逐片串行。实测 25min/80 片：串行 9.0s → 4 路 2.8s（3.2×），导出后仍返回逐片实测时长 |
 | `ASR_CLOUD_CONCURRENCY`（env） | 无 | 显式运维覆盖，优先于槽位默认；config.py 里的全局值只对无槽位调用生效 |
 | `ASR_CLOUD_TIMEOUT`（env） | 180s | 兜底超时 |
 | `FIRERED_NUM_THREADS` / `FIRERED_DECODE_WORKERS` | 3 / 6 | 本地识别线程/并行度（扫参甜点勿动） |
