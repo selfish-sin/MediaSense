@@ -138,6 +138,48 @@ describe('ResultView 章节目录（U8）', () => {
 
     expect(scrollSpy).toHaveBeenCalled()
   })
+
+  it('点目录项高亮落点标题，1.6s 后自动撤掉', async () => {
+    const wrapper = await mountView()
+    await waitFrames()
+
+    const target = wrapper.vm.tocItems[1]
+    const el = document.getElementById(target.id)
+
+    vi.useFakeTimers()
+    try {
+      wrapper.vm.jumpToHeading(target.id)
+      expect(el.classList.contains('result-heading-flash')).toBe(true)
+
+      vi.advanceTimersByTime(1700)
+      expect(el.classList.contains('result-heading-flash')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('连点目录不同条目：只保留最新一个高亮', async () => {
+    const wrapper = await mountView()
+    await waitFrames()
+
+    const [first, second] = wrapper.vm.tocItems
+    const el1 = document.getElementById(first.id)
+    const el2 = document.getElementById(second.id)
+
+    vi.useFakeTimers()
+    try {
+      wrapper.vm.jumpToHeading(first.id)
+      wrapper.vm.jumpToHeading(second.id)
+
+      expect(el1.classList.contains('result-heading-flash')).toBe(true)
+      expect(el2.classList.contains('result-heading-flash')).toBe(true)
+
+      vi.advanceTimersByTime(1700)
+      expect(document.querySelectorAll('.result-heading-flash')).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('ResultView 转录搜索（U8）', () => {

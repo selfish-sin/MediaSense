@@ -476,6 +476,9 @@ onBeforeUnmount(() => {
   // ★ 只移除本组件注册的 socket 监听（不用全局 removeAllListeners，避免误清 keep-alive 的 HomeView 监听）
   socketUnsubs.forEach(off => off())
   socketUnsubs = []
+  // 目录跳转的落点高亮定时器：不清理会在已卸载的 DOM 上查找节点
+  clearTimeout(tocFlashTimer)
+  tocFlashTimer = null
 })
 
 // 追问聊天逻辑已迁移至 ChatPanel 组件
@@ -754,9 +757,23 @@ function buildToc() {
   tocItems.value = items
 }
 
+// 跳段后给落点标题闪一下高亮：长文里只滚动不指认"落到了哪一段"，读者还得自己重新定位。
+// 高亮 1.6s 自动消失，不常驻干扰阅读（标题是 v-html 内容，class 只能手加，见样式里的 :deep）
+let tocFlashTimer = null
+const TOC_FLASH_CLASS = 'result-heading-flash'
 function jumpToHeading(id) {
   const el = id ? document.getElementById(id) : null
-  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (!el) return
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  // 先摘再加并强制回流：同一条目连点也能重播动画，而不是"第二次没反应"
+  el.classList.remove(TOC_FLASH_CLASS)
+  void el.offsetWidth
+  el.classList.add(TOC_FLASH_CLASS)
+  clearTimeout(tocFlashTimer)
+  tocFlashTimer = setTimeout(() => {
+    document.querySelectorAll(`.${TOC_FLASH_CLASS}`).forEach((node) => node.classList.remove(TOC_FLASH_CLASS))
+    tocFlashTimer = null
+  }, 1600)
 }
 
 // 正文重新渲染（切版本、流式结束、切回总结 tab）后重新落高亮
@@ -1267,8 +1284,7 @@ async function copyTranscript() {
            ★ 用户反馈「下载放在标题栏末尾看着散、眼睛不好聚焦」→ 从页头挪回这里。
            ★ 因此 v-if 放宽到「有正文 / 正在流式 / 有素材」之外还要盖住转录 tab：
              仅生成字幕的任务没有总结正文，按旧条件整行不渲染，产物就永远拿不到。 -->
-      <!-- ★ sticky（2026-11-02 U8 收尾）：长文滚到中段时复制/下载/搜索仍可一键触达 -->
-      <div v-if="displayResult || isStreaming || jobFiles.length || resultTab === 'transcript'" class="result-toolbar" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
+      <div v-if="displayResult || isStreaming || jobFiles.length || resultTab === 'transcript'" style="display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;">
         <template v-if="resultTab !== 'mindmap'">
           <el-input
             v-model="searchText"
@@ -1580,24 +1596,6 @@ async function copyTranscript() {
   background: rgba(var(--app-dim-color, 11, 17, 32), 0.5);
   color: var(--app-text);
 }
-/* 工具栏吸顶：滚动容器是 .app-main，所以 sticky 落在正文区顶部即可 */
-.result-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  padding: 8px 0;
-  margin-top: -8px;
-  /* 用主题底色而不是透明：正文从下面滑过时必须能挡住 */
-  background: var(--app-bg);
-  border-bottom: 1px solid var(--app-border);
-}
-/* 窄屏工具栏会折成 3 行，吸顶等于吃掉半屏正文 → 干脆不吸顶（760px 实测） */
-@media (max-width: 900px) {
-  .result-toolbar {
-    position: static;
-    margin-top: 0;
-  }
-}
 .tech-info-bar {
   display: flex;
   align-items: center;
@@ -1802,6 +1800,11 @@ html[data-theme='dark'] .markdown-body .search-hit--current {
 .toc-item {
   display: block;
   width: 100%;
+  /* ★ 绝不能省：.toc-list 是「max-height + overflow-y:auto」的纵向 flex 容器，
+     而本项带 overflow:hidden ⇒ 主轴上的 auto 最小尺寸退化成 0，flex-shrink 会把
+     39 个标题压成每个只剩 padding 的 8px 高，文字只剩顶部一条（看起来全是点儿）。
+     目录该滚动而不是被压缩，所以显式禁止收缩。 */
+  flex: 0 0 auto;
   text-align: left;
   padding: 4px 8px;
   border: none;
@@ -1821,6 +1824,31 @@ html[data-theme='dark'] .markdown-body .search-hit--current {
   background: var(--app-chip-active-soft, rgba(64, 158, 255, 0.12));
   color: var(--app-accent-1);
   outline: none;
+}
+/* ★ 跳段落点高亮：标题和正文都来自 v-html，拿不到 scoped 的 data-v 属性，
+   必须用 :deep() 穿透，否则规则一条都命中不了（同 scoped 块里 .search-hit 就是这个坑）。 */
+.markdown-body :deep(.result-heading-flash) {
+  border-radius: 4px;
+  animation: result-heading-flash 1.6s ease-out;
+}
+/* 跳转后标题别贴着滚动容器顶边，留一口气 */
+.markdown-body :deep(h2),
+.markdown-body :deep(h3) {
+  scroll-margin-top: 12px;
+}
+@keyframes result-heading-flash {
+  0% {
+    background: var(--app-chip-active-soft, rgba(64, 158, 255, 0.28));
+    box-shadow: 0 0 0 6px var(--app-chip-active-soft, rgba(64, 158, 255, 0.28));
+  }
+  70% {
+    background: var(--app-chip-active-soft, rgba(64, 158, 255, 0.18));
+    box-shadow: 0 0 0 6px var(--app-chip-active-soft, rgba(64, 158, 255, 0.18));
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 6px transparent;
+  }
 }
 .toc-item--h3 {
   padding-left: 22px;
