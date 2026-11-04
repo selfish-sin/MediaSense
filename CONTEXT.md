@@ -135,10 +135,10 @@ python main.py
 
 ## 当前状态
 
-## 当前状态
-
 > 逐轮变更流水（2026-10 至今，含坑点与实测数据）已下沉到 [`docs/context-changelog.md`](docs/context-changelog.md)；
 > 本区块只写「现在是什么状态」和「下一步」，开工读到这里就够。
+
+- **最近一轮（2026-11-04，M1，个人自用导向的工作台瘦身 + 文档校正）**：用户明确「个人项目、不必那么复杂」，据此只做每次使用都受益的低复杂度改动。① `README.md` 校正页面清单（补 `/search`、`/storage`）、启动方式（项目自带 `.python/` + `backend/venv`；`backend/start.bat` / 根目录 `restart.bat`）、Key 配置口径（DB 优先，移除过时的 `ZHIPU_API_KEY`）、标签改为手动生成；② `HomeInputPanel.vue` 头部快捷键提示由纯文字改为可点击按钮，复用既有 `emit('submit')`，鼠标用户零滚动提交（键盘仍走回车 / `Ctrl+Enter`，`shortcutHint()` 文案未改、单测不动）；③ `HomeView.vue` 加 `hasWork` computed，无任务时 `v-show` 收起「结果 / 系统日志」空卡——**不用 `v-if`**，保住 `HomeResultPanel.reset()` 的 expose 与 ref，失败/取消态因 `currentJobId` 仍在而照常显示；Token 卡是历史累计信息、与当前任务无关，保留。工作台内容高 1485→1129px。真机 7001 复验：1440×827 空卡 `display:none`、点快捷按钮弹「请输入视频URL」证明接线到 `handleSubmit` 且未误建任务、工作台→历史（20 行）→工作台滚动位置 300 保持、760×900 无水平溢出、console 无错误；vitest 540/540、eslint 干净、`vite build` 通过。**明确不做**：固定/吸顶提交栏（2026-11-03 用户已否「吸顶突兀跟手」）、侧栏主次重排（近期已反复微调）、强改 CTA 位置（已有回车 + 快捷键两条零滚动路径）、CORS 收紧（核对 `main.py:215` 的 regex 本就是 `localhost|127.0.0.1`、且全库无 `TrustedHostMiddleware`，与规范一致；上轮建议基于过时片段，已撤销）、E2E 门禁 / 结果页拆分 / eval 定期化（团队化投入）。
 
 - **最近一轮（2026-11-03，M1，云端转录段级重试 + 提速）**：用户问「云端失败能不能再试一次、什么条件下必须转本地」。原设计只有**单片**重试（3 次）+ 分片级补录 + 整体回退，**没有段级重试**——provider 级瞬时故障（网络瞬断 / 429 冷却窗盖住全部重试 / 5xx 抖动）会让所有片在同一窗口全灭，直接整条转本地 Whisper。现改为：段级重试 1 轮（冷却 8s + 最短片探活）→ 仍失败才补录/回退；连续失败熔断撤下排队片（超时型故障从数小时压到几十秒）；分片导出与时长探测并发（25min/80 片实测 9.0s→2.8s）。**必须转本地的只有**：配置/计费类错误（401/402/403/404）、用户取消、段级重试额度用尽仍全灭；部分失败永远不转本地。回归锁 `TestChunkRoundRetry`（5 例）。
 - **上一轮（2026-11-03，S 级，结果页三修 + 搜索高亮）**：① 工具栏撤掉 2026-11-02 加的吸顶（`position: sticky` + 主题底色 + 下边框 + 负 margin），回到随正文滚动的原样式——用户反馈吸顶既突兀又跟手；② 工具栏加 `padding-left: 20px`，搜索框左沿从 244 移到 264，与卡片正文列（265）对齐，右侧按钮仍与卡片外框齐平（两侧各缩 20px 会在 1080 宽把「下载」挤到第二行）；③ 章节目录 `.toc-item` 补 `flex: 0 0 auto`——`.toc-list` 是 `max-height + overflow-y:auto` 的纵向 flex 容器，而 `.toc-item` 带 `overflow:hidden`，主轴 auto 最小尺寸退化为 0，39 条标题被压成每条 8px 高、只露顶部一条，看着「全是点儿」；④ 点目录跳转后用 `:deep()` 给落点标题加 1.6s 渐隐高亮（`v-html` 内容拿不到 scoped 属性）+ `scroll-margin-top`；**亮色主题实测发现 `--app-chip-active-soft` 只有 0.1 透明度、白底上几乎看不见**，改用 accent 主色 0.32（亮/暗各拍过图）；⑤ `.search-hit` 四条规则由裸选择器改 `:deep()` 并覆盖 `.markdown-body` / `.transcript-text` 两个作用域——此前一条都没命中，高亮一直用的是浏览器默认亮黄底黑字，转录 tab 更是完全没覆盖；⑥ 删掉「第二期 RAG 聊天」占位死代码（后端 `on_chat_message` 只打日志、前端 `sendChatMessage` 无调用方），全库真 TODO 清零；⑦ 上面 ③④⑤ 三条坑固化进 `.trellis/spec/frontend/index.md`「样式作用域与 flex 布局」。
