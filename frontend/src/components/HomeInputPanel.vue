@@ -100,9 +100,14 @@ function handleUrlEnter(e) {
     <template #header>
       <div class="card-head-row">
         <span class="wb-card-title">输入</span>
-        <!-- 快捷键提示放在输入区：粘完链接即可发现，无需滚到底部提交按钮 -->
+        <!-- 快捷键提示放在输入区：粘完链接即可发现，无需滚到底部提交按钮。
+             同时做成可点击的快捷提交入口——鼠标用户不必滚动，键盘用户仍走回车 / 快捷键。 -->
         <span class="card-head-actions">
-          <span class="card-head-hint shortcut-hint">{{ shortcutText }}</span>
+          <el-tooltip content="按当前配置直接开始，等同底部提交按钮" placement="bottom">
+            <el-button size="small" plain class="shortcut-submit" @click="emit('submit')">
+              {{ shortcutText }}
+            </el-button>
+          </el-tooltip>
         </span>
       </div>
     </template>
@@ -195,14 +200,12 @@ function handleUrlEnter(e) {
 
 <style scoped>
 /* 输入区（自 HomeView 迁入，2026-09-12 slice-A；.input-main 已提升 App.vue 全局） */
-/* 快捷键提示做成轻量键帽：与普通 card-head-hint 文案区分，可扫读 */
-.shortcut-hint {
+/* 头部快捷提交：保留键帽的等宽感，但明确是按钮（可点、可 Tab 到） */
+.shortcut-submit {
   font-family: ui-monospace, Consolas, monospace;
-  padding: 2px 8px;
-  border: 1px solid var(--app-border);
-  border-radius: 6px;
-  background: var(--app-progress-meter-bg, transparent);
   white-space: nowrap;
+  height: 26px;
+  padding: 0 10px;
 }
 .input-type-tabs {
   margin-bottom: 14px;
