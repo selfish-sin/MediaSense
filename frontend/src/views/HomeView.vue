@@ -702,6 +702,11 @@ async function handleCancelJob() {
 // ============ 计算属性 ============
 const isPreviewState = computed(() => jobStore.jobStatus === 'preview')
 const isProcessing = computed(() => jobStore.isProcessing)
+// 无任务时「结果 / 系统日志」是两张空卡，却占掉下方近半屏。收起后提交与产出回到同一视野；
+// 失败/取消态仍显示（currentJobId 还在），用户看得见结果、能重试。
+const hasWork = computed(() =>
+  !!jobStore.currentJobId || !!jobStore.resultText || jobStore.isProcessing
+)
 
 // 输出素材选择已收进 settingsStore.outputOptions（v4：真实过滤结果页下载素材 + video→download_video）
 
@@ -820,11 +825,12 @@ const tokenPanelRef = ref(null)
     <!-- 任务进度（已拆为 JobProgressPanel 组件）；批量时由 BatchResultPanel 承载，避免重复 -->
     <JobProgressPanel v-if="showSingleProgress" ref="progressPanelRef" />
 
-    <!-- 固定结果栏（已拆为 HomeResultPanel 组件，2026-09-12 slice-B） -->
-    <HomeResultPanel ref="resultPanelRef" />
+    <!-- 固定结果栏（已拆为 HomeResultPanel 组件，2026-09-12 slice-B）；
+         用 v-show 而非 v-if：组件实例与 expose 的 reset()/ref 始终可用，切任务不重建 -->
+    <HomeResultPanel v-show="hasWork" ref="resultPanelRef" />
 
-    <!-- 系统日志（已拆为 BackendLogPanel 组件） -->
-    <BackendLogPanel />
+    <!-- 系统日志（已拆为 BackendLogPanel 组件）；无任务时同样不占空卡 -->
+    <BackendLogPanel v-show="hasWork" />
 
     <!-- 转录预览：卡本身只跟踪 currentJobId 一个任务；其它仍待确认的任务在卡内逐个列出，
          否则它们被后来的 preview 事件顶掉后就只剩「等后端 1 小时超时自动继续」 -->
