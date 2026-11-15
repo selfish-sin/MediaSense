@@ -141,13 +141,28 @@ class TestProviderForEngine:
 
 
 class TestSeedBuiltin:
-    def test_seeds_two_builtins_when_empty(self):
+    def test_seeds_all_builtins_when_empty(self):
         _clear_providers()
-        assert asr_repo.seed_builtin_providers() == 2
+        assert asr_repo.seed_builtin_providers() == len(asr_repo.BUILTIN_PROVIDERS)
         rows = {p['key']: p for p in asr_repo.list_providers()}
-        assert set(rows) == {'mimo', 'xingchen'}
+        assert set(rows) == {item['key'] for item in asr_repo.BUILTIN_PROVIDERS}
         assert rows['mimo']['engine'] == 'cloud' and rows['mimo']['is_builtin'] == 1
         assert rows['xingchen']['engine'] == 'cloud_free' and rows['xingchen']['api'] == 'multipart'
+        # 2026-11-15 新增的三家免费服务商：都在免费槽位，且**不许插队**到现网默认（xingchen）之前
+        for key in ('groq', 'gitee', 'cloudflare'):
+            assert rows[key]['engine'] == 'cloud_free'
+            assert rows[key]['is_builtin'] == 1
+            assert rows[key]['sort_order'] > rows['xingchen']['sort_order']
+        assert rows['cloudflare']['api'] == 'cloudflare'
+
+    def test_free_providers_carry_rate_limit_presets(self):
+        """免费档配额窄（Groq 20 RPM / Cloudflare 每天 1 万 neurons）：播种就带上限流初值。"""
+        _clear_providers()
+        asr_repo.seed_builtin_providers()
+        groq = asr_repo.get_provider('groq')
+        assert groq['rate_limit_qps'] and groq['rate_limit_qps'] <= 0.5
+        assert groq['concurrency'] and groq['concurrency'] <= 2
+        assert asr_repo.get_provider('cloudflare')['concurrency'] == 4
 
     def test_does_not_reseed_when_not_empty(self):
         _clear_providers()
@@ -163,6 +178,29 @@ class TestSeedBuiltin:
         row = asr_repo.get_provider('mimo')
         assert row['api_key'] == 'sk-from-config'
         assert row['endpoint'] == 'https://mimo.example.com/v1/chat/completions'
+
+
+class TestEnsureBuiltinProviders:
+    """升级路径：老库里补齐后新增的内置 provider，且绝不覆盖用户已改过的行。"""
+
+    def test_adds_missing_without_touching_existing(self):
+        _clear_providers()
+        asr_repo.add_provider(key='xingchen', name='用户改过的名字', engine='cloud_free',
+                              api='multipart', endpoint='https://sf.example/v1',
+                              api_key='sk-keep', model='user-model', sort_order=1)
+        added = asr_repo.ensure_builtin_providers()
+        assert added == len(asr_repo.BUILTIN_PROVIDERS) - 1
+        kept = asr_repo.get_provider('xingchen')
+        assert kept['name'] == '用户改过的名字'
+        assert kept['api_key'] == 'sk-keep'
+        assert kept['endpoint'] == 'https://sf.example/v1'
+        assert kept['sort_order'] == 1
+        assert asr_repo.get_provider('groq') is not None
+
+    def test_idempotent(self):
+        _clear_providers()
+        asr_repo.ensure_builtin_providers()
+        assert asr_repo.ensure_builtin_providers() == 0
 
 
 class TestSettings:
@@ -259,6 +297,184 @@ class TestExtractAsrTextPosture:
         assert _extract_asr_text('chat', {'choices': [{'message': {'content': 'A'}}]}) == 'A'
         assert _extract_asr_text('multipart', {'text': 'B'}) == 'B'
         assert _extract_asr_text('multipart', {'choices': [{'message': {'content': 'A'}}]}) == ''
+
+    def test_cloudflare_result_text(self):
+        """Workers AI 响应是 {result: {text}, success}，不能按 multipart 取顶层 text。"""
+        from services.cloud_asr import _extract_asr_text
+        assert _extract_asr_text('cloudflare', {'result': {'text': 'C'}, 'success': True}) == 'C'
+        assert _extract_asr_text('cloudflare', {'result': None, 'success': True}) == ''
+        assert _extract_asr_text('cloudflare', {'text': '顶层不算'}) == ''
+
+
+class TestCloudflarePosture:
+    """Cloudflare Workers AI 的请求体是 JSON + base64（不是 multipart 表单）。"""
+
+    def test_request_body_is_base64_json(self, monkeypatch, tmp_path):
+        import base64
+        from services import cloud_asr
+
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'hello')
+        seen = {}
+
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return {'result': {'text': 'hi'}, 'success': True}
+
+        class _Client:
+            def __init__(self, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url, headers=None, json=None):
+                seen.update(url=url, headers=headers, json=json)
+                return _Resp()
+
+        monkeypatch.setattr(cloud_asr.httpx, 'Client', _Client)
+        cfg = {
+            'endpoint': ('https://api.cloudflare.com/client/v4/accounts/abc'
+                         '/ai/run/@cf/openai/whisper-large-v3-turbo'),
+            'api_key': 'sk-cf', 'api': 'cloudflare',
+            'model': '@cf/openai/whisper-large-v3-turbo',
+        }
+        resp = cloud_asr._do_request(cfg, str(audio), 5.0)
+        assert seen['json'] == {'audio': base64.b64encode(b'hello').decode()}
+        assert seen['headers']['Authorization'] == 'Bearer sk-cf'
+        assert seen['url'] == cfg['endpoint']
+        assert cloud_asr._extract_asr_text('cloudflare', resp.json()) == 'hi'
+
+    def test_placeholder_account_id_raises_actionable(self, tmp_path):
+        """端点里的 <account_id> 没替换时给可行动文案，而不是晦涩的 URL 错误。"""
+        from services import cloud_asr
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'x')
+        cfg = {'endpoint': ('https://api.cloudflare.com/client/v4/accounts/<account_id>'
+                            '/ai/run/@cf/openai/whisper-large-v3-turbo'),
+               'api_key': 'k', 'api': 'cloudflare', 'model': 'm'}
+        with pytest.raises(Exception) as exc:
+            cloud_asr._do_request(cfg, str(audio), 5.0)
+        assert 'account_id' in str(exc.value)
+
+
+class TestLanguagePassthrough:
+    """2026-11-15：云端分片只有 8~30s，必须能把语种提示带进请求体（短片段最易误判语种）。"""
+
+    class _Resp:
+        status_code = 200
+        text = '{}'
+
+        def json(self):
+            return {'text': 'ok'}
+
+    def _capture(self, monkeypatch, seen):
+        from services import cloud_asr
+
+        class _Client:
+            def __init__(self, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url, headers=None, files=None, data=None, json=None):
+                seen.update(url=url, files=files, data=data, json=json)
+                return self._resp
+
+        client_cls = _Client
+        client_cls._resp = self._Resp()
+        monkeypatch.setattr(cloud_asr.httpx, 'Client', client_cls)
+
+    def test_multipart_sends_language_when_given(self, monkeypatch, tmp_path):
+        from services import cloud_asr
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'x')
+        seen = {}
+        self._capture(monkeypatch, seen)
+        cfg = {'endpoint': 'https://x/v1/audio/transcriptions', 'api_key': 'k',
+               'api': 'multipart', 'model': 'm', 'language': 'zh'}
+        cloud_asr._do_request(cfg, str(audio), 5.0)
+        assert seen['data'] == {'model': 'm', 'language': 'zh'}
+
+    def test_multipart_omits_language_when_absent(self, monkeypatch, tmp_path):
+        """不传语言 = 保持旧行为（自动检测），不能凭空塞一个默认值。"""
+        from services import cloud_asr
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'x')
+        seen = {}
+        self._capture(monkeypatch, seen)
+        cfg = {'endpoint': 'https://x/v1/audio/transcriptions', 'api_key': 'k',
+               'api': 'multipart', 'model': 'm'}
+        cloud_asr._do_request(cfg, str(audio), 5.0)
+        assert seen['data'] == {'model': 'm'}
+
+    def test_cloudflare_sends_language_when_given(self, monkeypatch, tmp_path):
+        from services import cloud_asr
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'x')
+        seen = {}
+        self._capture(monkeypatch, seen)
+        cfg = {'endpoint': 'https://cf.example/accounts/abc/ai/run/@cf/openai/whisper-large-v3-turbo',
+               'api_key': 'k', 'api': 'cloudflare', 'model': 'm', 'language': 'zh'}
+        cloud_asr._do_request(cfg, str(audio), 5.0)
+        assert seen['json']['language'] == 'zh'
+        assert seen['json']['audio']            # base64 音频仍在
+
+    def test_transcribe_file_forwards_language_into_request_cfg(self, monkeypatch):
+        from services import cloud_asr
+        _clear_providers()
+        asr_repo.add_provider(key='xingchen', name='免费', engine='cloud_free', api='multipart',
+                              endpoint='https://sf.example/v1/audio/transcriptions',
+                              api_key='sk-free', model='X')
+        captured = {}
+
+        def fake_do_request(cfg, path, timeout):
+            captured.update(cfg)
+            return self._Resp()
+
+        monkeypatch.setattr(cloud_asr, '_do_request', fake_do_request)
+        assert cloud_asr.transcribe_file('a.mp3', provider='xingchen', language='zh') == 'ok'
+        assert captured.get('language') == 'zh'
+        # 不传 language 时不得凭空塞值（mimo 的 chat 网关对额外字段敏感）
+        captured.clear()
+        assert cloud_asr.transcribe_file('a.mp3', provider='xingchen') == 'ok'
+        assert 'language' not in captured
+
+
+class TestFreeProviderDefaults:
+    """DB 缺行时的 config 兜底：三家新免费服务商的端点/模型/姿势必须自洽。"""
+
+    def test_groq_falls_back_to_config_defaults(self):
+        from services import cloud_asr
+        _clear_providers()
+        cfg = cloud_asr._provider_cfg('groq')
+        assert cfg['api'] == 'multipart'
+        assert cfg['engine'] == 'cloud_free'
+        assert 'groq.com' in cfg['endpoint']
+
+    def test_gitee_falls_back_to_config_defaults(self):
+        from services import cloud_asr
+        _clear_providers()
+        cfg = cloud_asr._provider_cfg('gitee')
+        assert cfg['api'] == 'multipart'
+        assert 'gitee.com' in cfg['endpoint']
+
+    def test_cloudflare_falls_back_to_cloudflare_posture(self):
+        from services import cloud_asr
+        _clear_providers()
+        cfg = cloud_asr._provider_cfg('cloudflare')
+        assert cfg['api'] == 'cloudflare'
+        assert cfg['engine'] == 'cloud_free'
+        assert 'ai/run/@cf/openai' in cfg['endpoint']
 
 
 # ============ 3. 路由层 ============

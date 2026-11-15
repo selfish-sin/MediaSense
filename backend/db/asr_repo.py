@@ -2,7 +2,8 @@
 YouTube Tool V2 - ASR（转录）配置数据层
 
 两块配置：
-1. `asr_providers` 表：云端 ASR provider（MiMo 付费档 / XingChen 免费档 / 用户自定义）。
+1. `asr_providers` 表：云端 ASR provider（MiMo 付费档 / 免费档：XingChen、Groq、Gitee AI、
+   Cloudflare / 用户自定义）。
    - `engine` 是它在引擎回退链里的**槽位**（cloud / cloud_free），一个槽位可挂多个 provider，
      运行时取「该槽位 enabled 且 sort_order 最小」的那一个（get_provider_for_engine）。
    - `api` 是请求姿势（chat = chat/completions 音频多模态；multipart = /audio/transcriptions）。
@@ -26,7 +27,8 @@ logger = logging.getLogger(__name__)
 # 回退链槽位（与 transcriber._FALLBACK_CHAINS 的云端两档一一对应）
 VALID_ENGINES = ('cloud', 'cloud_free')
 # 请求姿势：chat（chat/completions + base64 音频）/ multipart（OpenAI /audio/transcriptions）
-VALID_APIS = ('chat', 'multipart')
+# cloudflare = Workers AI 的 POST /accounts/{id}/ai/run/{model}（JSON + base64 音频）
+VALID_APIS = ('chat', 'multipart', 'cloudflare')
 
 # app_settings 键
 SETTING_DEFAULT_ENGINE = 'asr_default_engine'
@@ -37,12 +39,35 @@ VALID_TRANSCRIBE_ENGINES = ('cloud', 'cloud_free', 'firered', 'local')
 VALID_WHISPER_SIZES = ('tiny', 'base', 'small', 'medium')
 VALID_WHISPER_DEVICES = ('auto', 'cuda', 'cpu')
 
-# 内置 provider（首次播种）——key 与 cloud_asr 的 provider 名保持一致，勿改
+# 内置 provider（首次播种 + 后续补齐）——key 与 cloud_asr 的 provider 名保持一致，勿改
+#
+# 2026-11-15 新增三家**免费在线**服务商（都在 cloud_free 槽位）。注意槽位语义：
+# 同一槽位只跑 `enabled=1` 且 `sort_order` 最小的那一个，其余是"改优先级/停用前者"才生效的备选；
+# 所以新 provider 一律排在 xingchen（现网默认，sort_order=20）之后，不许插队——
+# 未填密钥的新 provider 若排第一，会让 `recommended_engine()` 判免费档不可用而整体降级本地。
+#
+# `limits` 是首次播种写入的限流/重试初值（NULL 时才有意义，用户可在管理页改）：
+# 各家免费档的公开配额不同，按配额预置，避免默认 8 路并发直接把免费额度打爆。
 BUILTIN_PROVIDERS = (
     {'key': 'mimo', 'name': '小米 MiMo-ASR（付费）', 'engine': 'cloud', 'sort_order': 10,
      'remark': 'MiMo-v2.5-ASR，¥0.5/小时，术语最准（https://platform.xiaomimimo.com/）'},
     {'key': 'xingchen', 'name': '硅基流动 XingChen（免费）', 'engine': 'cloud_free', 'sort_order': 20,
      'remark': 'XingChenASR-V3.2-Ultra 限时免费，简单视频够用（https://cloud.siliconflow.cn/account/ak）'},
+    {'key': 'groq', 'name': 'Groq Whisper（免费）', 'engine': 'cloud_free', 'sort_order': 30,
+     'remark': ('whisper-large-v3-turbo（可改 whisper-large-v3 换更高准确率）：'
+                '免费 2000 次/天、2 小时音频/小时、8 小时/天，单文件 ≤25MB'
+                '（https://console.groq.com/keys）'),
+     # 免费档公开限流：20 RPM / 7200 音频秒每小时 → 令牌桶压到 0.3 QPS（≈18 次/分钟）
+     'limits': {'concurrency': 2, 'rate_limit_qps': 0.3,
+                'cooldown_seconds': 20, 'max_retries': 3}},
+    {'key': 'gitee', 'name': '模力方舟 Gitee AI（免费额度）', 'engine': 'cloud_free', 'sort_order': 40,
+     'remark': ('whisper-large-v3，国内直连快：免费体验令牌 100 次/天'
+                '（https://ai.gitee.com），长视频会超额，适合短音频与字幕抽查'),
+     'limits': {'concurrency': 2, 'cooldown_seconds': 30, 'max_retries': 2}},
+    {'key': 'cloudflare', 'name': 'Cloudflare Workers AI（免费）', 'engine': 'cloud_free', 'sort_order': 50,
+     'remark': ('whisper-large-v3-turbo，每天 1 万 neurons ≈ 3.5 小时音频；'
+                '端点需填 account_id（https://dash.cloudflare.com → Workers AI）'),
+     'limits': {'concurrency': 4, 'cooldown_seconds': 20, 'max_retries': 3}},
 )
 
 # update_provider 允许写的列（白名单，防动态 SQL 注入到列名）
@@ -186,6 +211,26 @@ def delete_provider(key: str) -> bool:
         conn.close()
 
 
+def _insert_builtin(item: Dict[str, Any]) -> bool:
+    """按 BUILTIN_PROVIDERS 的一条声明落库（初值来自 config.py，含 limits 预置）"""
+    # 惰性导入避免 db → services 的模块级循环依赖
+    from services.cloud_asr import _config_provider_cfg
+
+    cfg = _config_provider_cfg(item['key'])
+    limits = item.get('limits') or {}
+    return add_provider(
+        key=item['key'], name=item['name'], engine=item['engine'], api=cfg['api'],
+        endpoint=cfg['endpoint'], api_key=cfg['api_key'], model=cfg['model'],
+        enabled=bool(cfg['enabled']), is_builtin=True,
+        sort_order=item['sort_order'], remark=item['remark'],
+        concurrency=limits.get('concurrency'),
+        timeout=limits.get('timeout'),
+        rate_limit_qps=limits.get('rate_limit_qps'),
+        cooldown_seconds=limits.get('cooldown_seconds'),
+        max_retries=limits.get('max_retries'),
+    )
+
+
 def seed_builtin_providers() -> int:
     """首次播种内置 provider（表为空时才会写入）；已有配置则原样保留。
 
@@ -201,22 +246,31 @@ def seed_builtin_providers() -> int:
     if count:
         return 0
 
-    # 惰性导入避免 db → services 的模块级循环依赖
-    from services.cloud_asr import _config_provider_cfg
-
     seeded = 0
     for item in BUILTIN_PROVIDERS:
-        cfg = _config_provider_cfg(item['key'])
-        ok = add_provider(
-            key=item['key'], name=item['name'], engine=item['engine'], api=cfg['api'],
-            endpoint=cfg['endpoint'], api_key=cfg['api_key'], model=cfg['model'],
-            enabled=bool(cfg['enabled']), is_builtin=True,
-            sort_order=item['sort_order'], remark=item['remark'],
-        )
-        seeded += 1 if ok else 0
+        seeded += 1 if _insert_builtin(item) else 0
     if seeded:
         logger.info(f"已播种 {seeded} 个内置 ASR provider（从 config.py 迁移初始值）")
     return seeded
+
+
+def ensure_builtin_providers() -> int:
+    """补齐**缺失**的内置 provider（幂等，升级路径）。
+
+    为什么需要它：`seed_builtin_providers()` 只在表为空时播种，已有用户库里
+    永远看不到后新增的内置 provider（2026-11-15 新增 Groq / Gitee AI / Cloudflare 时踩到）。
+    这里按 key 逐条「不存在才插入」——**不覆盖任何已有行**（用户改过的端点/密钥/排序全部保留），
+    且内置行本就不可删除，所以不会把用户删掉的配置复活成"新配置"。
+    返回补齐条数。
+    """
+    added = 0
+    for item in BUILTIN_PROVIDERS:
+        if get_provider(item['key']):
+            continue
+        added += 1 if _insert_builtin(item) else 0
+    if added:
+        logger.info(f"已补齐 {added} 个内置 ASR provider（升级新增，未触碰已有配置）")
+    return added
 
 
 # ============ 应用级设置（app_settings KV） ============

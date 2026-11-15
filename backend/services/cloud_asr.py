@@ -192,7 +192,50 @@ _DEFAULT_PAID_ENDPOINT = 'https://api.xiaomimimo.com/v1/chat/completions'
 _DEFAULT_PAID_MODEL = 'mimo-v2.5-asr'
 
 # 内置 provider 的简短运行时标签（日志/进度条用；自定义 provider 取 DB 里的名称）
-_PROVIDER_LABELS = {'mimo': 'MiMo-ASR', 'xingchen': 'XingChen-ASR'}
+_PROVIDER_LABELS = {
+    'mimo': 'MiMo-ASR',
+    'xingchen': 'XingChen-ASR',
+    'groq': 'Groq-Whisper',
+    'gitee': 'GiteeAI-Whisper',
+    'cloudflare': 'Cloudflare-Whisper',
+}
+
+# 免费槽位内置 provider → config.py 属性名与默认端点/模型（2026-11-15 扩到四家）。
+# 这是「DB 缺行时的读取兜底 + 首次播种初值」的唯一映射表：加一家免费服务商只改这里。
+# 选型依据（2026-11-15 实测端点可达 + 官方配额）：都在免费档，且 Groq/Gitee 走 OpenAI
+# multipart 姿势（零代码接入），Cloudflare 走自家 JSON+base64 姿势（见 _request_cloudflare）。
+_FREE_PROVIDER_SPECS = {
+    'xingchen': {
+        'enabled': 'ASR_FREE_ENABLED', 'endpoint': 'ASR_FREE_ENDPOINT',
+        'api_key': 'ASR_FREE_API_KEY', 'model': 'ASR_FREE_MODEL',
+        'default_endpoint': _DEFAULT_FREE_ENDPOINT,
+        'default_model': _DEFAULT_FREE_MODEL,
+        'api': 'multipart',
+    },
+    'groq': {
+        'enabled': 'ASR_GROQ_ENABLED', 'endpoint': 'ASR_GROQ_ENDPOINT',
+        'api_key': 'ASR_GROQ_API_KEY', 'model': 'ASR_GROQ_MODEL',
+        'default_endpoint': 'https://api.groq.com/openai/v1/audio/transcriptions',
+        'default_model': 'whisper-large-v3-turbo',
+        'api': 'multipart',
+    },
+    'gitee': {
+        'enabled': 'ASR_GITEE_ENABLED', 'endpoint': 'ASR_GITEE_ENDPOINT',
+        'api_key': 'ASR_GITEE_API_KEY', 'model': 'ASR_GITEE_MODEL',
+        'default_endpoint': 'https://ai.gitee.com/v1/audio/transcriptions',
+        'default_model': 'whisper-large-v3',
+        'api': 'multipart',
+    },
+    'cloudflare': {
+        'enabled': 'ASR_CF_ENABLED', 'endpoint': 'ASR_CF_ENDPOINT',
+        'api_key': 'ASR_CF_API_KEY', 'model': 'ASR_CF_MODEL',
+        # account_id 与模型名都拼在 URL 上（Cloudflare 没有独立的 model 表单字段）
+        'default_endpoint': ('https://api.cloudflare.com/client/v4/accounts/'
+                             '<account_id>/ai/run/@cf/openai/whisper-large-v3-turbo'),
+        'default_model': '@cf/openai/whisper-large-v3-turbo',
+        'api': 'cloudflare',
+    },
+}
 
 
 def _config_provider_cfg(provider: str = 'mimo') -> dict:
@@ -202,13 +245,14 @@ def _config_provider_cfg(provider: str = 'mimo') -> dict:
     不查库是为了避免 db → services 的循环导入。getattr 容错便于测试 monkeypatch。
     """
     import config as _config
-    if provider == 'xingchen':
+    spec = _FREE_PROVIDER_SPECS.get(provider)
+    if spec:
         return {
-            'enabled': bool(getattr(_config, 'ASR_FREE_ENABLED', True)),
-            'endpoint': getattr(_config, 'ASR_FREE_ENDPOINT', _DEFAULT_FREE_ENDPOINT),
-            'api_key': getattr(_config, 'ASR_FREE_API_KEY', ''),
-            'model': getattr(_config, 'ASR_FREE_MODEL', _DEFAULT_FREE_MODEL),
-            'api': 'multipart',
+            'enabled': bool(getattr(_config, spec['enabled'], True)),
+            'endpoint': getattr(_config, spec['endpoint'], spec['default_endpoint']),
+            'api_key': getattr(_config, spec['api_key'], ''),
+            'model': getattr(_config, spec['model'], spec['default_model']),
+            'api': spec['api'],
         }
     return {
         'enabled': bool(getattr(_config, 'ASR_CLOUD_ENABLED', False)),
@@ -239,7 +283,8 @@ def _provider_cfg(provider: str = 'mimo') -> dict:
             'api_key': data.get('api_key') or '',
             'model': data.get('model') or '',
             # 请求姿势决定请求体构造与响应解析分支（见 _do_request / _extract_asr_text）
-            'api': 'multipart' if data.get('api') == 'multipart' else 'chat',
+            # 未知值一律落 chat（与改造前一致），避免脏数据把请求构造打进死分支
+            'api': data.get('api') if data.get('api') in ('multipart', 'cloudflare') else 'chat',
             'name': data.get('name') or provider,
             'engine': data.get('engine') or 'cloud',
             'concurrency': data.get('concurrency'),
@@ -250,7 +295,7 @@ def _provider_cfg(provider: str = 'mimo') -> dict:
         }
     cfg = _config_provider_cfg(provider)
     cfg['name'] = _PROVIDER_LABELS.get(provider, provider)
-    cfg['engine'] = 'cloud_free' if provider == 'xingchen' else 'cloud'
+    cfg['engine'] = 'cloud_free' if provider in _FREE_PROVIDER_SPECS else 'cloud'
     cfg.update({'concurrency': None, 'timeout': None, 'rate_limit_qps': None,
                 'cooldown_seconds': None, 'max_retries': None})
     return cfg
@@ -933,9 +978,40 @@ def export_chunks(
 
 def _do_request(cfg: dict, path: str, timeout: float) -> httpx.Response:
     """单次云端 ASR 调用（独立函数便于测试 monkeypatch），按 provider 分派请求姿势。"""
-    if cfg.get('api') == 'multipart':
+    api = cfg.get('api')
+    if api == 'multipart':
         return _request_multipart(cfg, path, timeout)
+    if api == 'cloudflare':
+        return _request_cloudflare(cfg, path, timeout)
     return _request_chat(cfg, path, timeout)
+
+
+def _request_cloudflare(cfg: dict, path: str, timeout: float) -> httpx.Response:
+    """Cloudflare Workers AI：JSON + base64 音频（不是 multipart，也不是 chat 姿势）。
+
+    端点形如
+    `https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/run/@cf/openai/whisper-large-v3-turbo`
+    音频字段 `audio` 为 base64 字符串；响应 `{"result": {"text": ...}, "success": true}`。
+    模型名拼在路径里，所以不存在表单 `model` 字段——这也是它必须单独一种姿势的原因。
+    """
+    endpoint = cfg['endpoint'] or ''
+    if '<account_id>' in endpoint:
+        # 拼占位符直接发请求只会得到一个莫名奇妙的 URL 错误，这里给可行动的文案
+        raise Exception(
+            'Cloudflare ASR 端点里的 <account_id> 还没替换成真实账号 ID——'
+            '请在「模型管理 → ASR 模型」编辑该 provider，把 accounts/<account_id> 换成 '
+            'https://dash.cloudflare.com 里显示的数字账号 ID'
+        )
+    audio_b64 = base64.b64encode(Path(path).read_bytes()).decode()
+    body = {'audio': audio_b64}
+    if cfg.get('language'):
+        body['language'] = cfg['language']   # 同 multipart：短分片必须锁语种
+    with httpx.Client(timeout=timeout) as client:
+        return client.post(
+            endpoint,
+            headers={'Authorization': f"Bearer {cfg['api_key']}"},
+            json=body,
+        )
 
 
 def _request_chat(cfg: dict, path: str, timeout: float) -> httpx.Response:
@@ -957,14 +1033,22 @@ def _request_chat(cfg: dict, path: str, timeout: float) -> httpx.Response:
 
 
 def _request_multipart(cfg: dict, path: str, timeout: float) -> httpx.Response:
-    """XingChen/SiliconFlow：OpenAI multipart /audio/transcriptions 姿势（旧 SenseVoice 同款）。"""
+    """XingChen/SiliconFlow：OpenAI multipart /audio/transcriptions 姿势（旧 SenseVoice 同款）。
+
+    `language`（ISO-639-1，如 zh）由调用方经 cfg 副本传入：**云端分片只有 8~30s**，
+    不给语言时 Whisper 系会在短片段上误判语种（中文被听成粤语/日语，或繁简混出）；
+    Groq 官方文档也明确「提供语言可提升准确率与延迟」。不传 = 自动检测（保持旧行为）。
+    """
+    data = {'model': cfg['model']}
+    if cfg.get('language'):
+        data['language'] = cfg['language']
     with open(path, 'rb') as f:
         with httpx.Client(timeout=timeout) as client:
             return client.post(
                 cfg['endpoint'],
                 headers={'Authorization': f"Bearer {cfg['api_key']}"},
                 files={'file': (Path(path).name, f, 'audio/mpeg')},
-                data={'model': cfg['model']},
+                data=data,
             )
 
 
@@ -972,11 +1056,17 @@ def _extract_asr_text(api: str, payload: dict) -> str:
     """按**请求姿势**从响应取转写文本（勿改回按 provider 名分支——自定义 provider 会错分支）。
 
     multipart（OpenAI /audio/transcriptions）→ ``{'text': ...}``；
+    cloudflare（Workers AI）→ ``result.text``（外层还有 success/errors，取内层防越界）；
     chat（chat/completions 音频多模态）→ ``choices[0].message.content``
     （choices 可能为空数组/null，取值必须防越界）。
     """
     if api == 'multipart':
         return (payload or {}).get('text', '') or ''
+    if api == 'cloudflare':
+        result = (payload or {}).get('result')
+        if not isinstance(result, dict):
+            return ''
+        return result.get('text', '') or ''
     choices = (payload or {}).get('choices') or []
     if not choices:
         return ''
@@ -1012,7 +1102,8 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
                     max_retries: Optional[int] = None,
                     provider: Optional[str] = None,
                     cancel_event: Optional[threading.Event] = None,
-                    abort_event: Optional[threading.Event] = None) -> str:
+                    abort_event: Optional[threading.Event] = None,
+                    language: Optional[str] = None) -> str:
     """单文件一次云端转写，返回清洗后的纯文本。
 
     provider 省略（None）→ 走 `preferred_provider()`（**只挑免费档**）；免费档不可用则抛
@@ -1036,6 +1127,10 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
     abort_event（2026-11-03）：段级熔断闸门。与 cancel_event 语义不同——它不是用户取消，
     而是本轮已被判定「provider 暂时不可用」，在飞分片在下一个重试边界收手并抛
     `CloudASRUnavailableError(kind='aborted')`，避免整批分片陪着跑满重试。
+
+    language（2026-11-15）：ISO-639-1 语种提示。云端分片只有 8~30s，不带语言时
+    Whisper 系（Groq / Gitee / Cloudflare）容易在短片段上误判语种；传了就写进请求体。
+    **只对 multipart / cloudflare 姿势有意义**（chat 姿势的 mimo 网关禁带额外字段）。
     """
     if provider is None:
         provider = preferred_provider()
@@ -1050,6 +1145,10 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
             f'云端 ASR「{cfg.get("name", provider)}」未配置（endpoint/api_key 缺失或已停用）'
             f'——请在「模型管理 → ASR 模型 → 云端 ASR」中补全'
         )
+    # 请求级参数（language）随 cfg 副本下传，不写回 provider 配置：
+    # 这样 _do_request(cfg, path, timeout) 的签名保持三参，既有桩/测试零改动。
+    if language:
+        cfg = {**cfg, 'language': language}
     if max_retries is None:
         max_retries = _provider_max_retries(provider)
     if timeout is None:
@@ -1242,7 +1341,7 @@ def _rescue_failed_chunks(
             raise TranscriptionCancelledError('用户取消，转录中止')
         if free_ok:
             try:
-                text = transcribe_file(cp, provider=free_provider)
+                text = transcribe_file(cp, provider=free_provider, language=language)
                 if text:
                     return text, free_label
             except TranscriptionCancelledError:
@@ -1440,6 +1539,7 @@ def transcribe_audio_cloud(
                 round_executor.submit(
                     transcribe_file, cp, provider=provider,
                     cancel_event=cancel_event, abort_event=abort_event,
+                    language=language,
                 ): (idx, cp, seg_start, seg_end)
                 for idx, cp, seg_start, seg_end in items
             }
@@ -1541,7 +1641,7 @@ def transcribe_audio_cloud(
         idx, cp, seg_start, seg_end = probe
         try:
             text = transcribe_file(cp, provider=provider, max_retries=1,
-                                   cancel_event=cancel_event)
+                                   cancel_event=cancel_event, language=language)
         except TranscriptionCancelledError:
             raise
         except Exception as e:

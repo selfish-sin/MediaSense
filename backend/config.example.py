@@ -79,6 +79,35 @@ ASR_FREE_ENDPOINT = "https://api.siliconflow.cn/v1/audio/transcriptions"
 ASR_FREE_API_KEY = ""  # 填你的 SiliconFlow API Key（https://cloud.siliconflow.cn/account/ak）
 ASR_FREE_MODEL = "XingChenAGI/XingChenASR-V3.2-Ultra"
 
+# ---- 其它免费在线 ASR（2026-11-15 新增，均为 cloud_free 槽位的备选；填 Key 即用） ----
+# 槽位机制：同一槽位只有 sort_order 最小的一个在跑，想切换就在「模型管理 → ASR 模型」改优先级/停用。
+# 这里的值只在 DB 缺该 provider 行时兜底（管理页保存后会以 DB 为准）。
+
+# Groq：whisper-large-v3-turbo（免费档 2000 次/天、8 小时音频/天、单文件 ≤25MB）
+# 密钥：https://console.groq.com/keys
+ASR_GROQ_ENABLED = True
+ASR_GROQ_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
+ASR_GROQ_API_KEY = ""
+ASR_GROQ_MODEL = "whisper-large-v3-turbo"   # 想要更高准确率可改 whisper-large-v3（同额度）
+
+# 模力方舟 Gitee AI：whisper-large-v3，国内直连；免费体验令牌 100 次/天，适合短音频与字幕抽查
+# 密钥：https://ai.gitee.com（访问令牌页）
+ASR_GITEE_ENABLED = True
+ASR_GITEE_ENDPOINT = "https://ai.gitee.com/v1/audio/transcriptions"
+ASR_GITEE_API_KEY = ""
+ASR_GITEE_MODEL = "whisper-large-v3"
+
+# Cloudflare Workers AI：whisper-large-v3-turbo，每天 1 万 neurons（约 3.5 小时音频）
+# 端点必须把 <account_id> 换成你自己的账号 ID，模型名拼在路径里（不是表单字段）
+# 密钥：https://dash.cloudflare.com（Workers AI → API Token）
+ASR_CF_ENABLED = True
+ASR_CF_ENDPOINT = (
+    "https://api.cloudflare.com/client/v4/accounts/<account_id>"
+    "/ai/run/@cf/openai/whisper-large-v3-turbo"
+)
+ASR_CF_API_KEY = ""
+ASR_CF_MODEL = "@cf/openai/whisper-large-v3-turbo"
+
 # ============ 服务端口 ============
 SERVER_PORT = 7001
 SERVER_HOST = "0.0.0.0"

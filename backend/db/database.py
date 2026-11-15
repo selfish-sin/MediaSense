@@ -408,9 +408,13 @@ def _seed_builtin_asr_providers():
 
     把用户 config.py 里已填的 endpoint/model/api_key 一次性迁入 DB，
     之后运行时一律以 DB 为准（config.py 只作读取兜底），改配置不再需要重启。
+
+    随后 `ensure_builtin_providers()` 按 key 补齐**升级新增**的内置 provider
+    （不覆盖已有行）——否则老库里永远看不到新加的免费档服务商。
     """
-    from db.asr_repo import seed_builtin_providers
+    from db.asr_repo import ensure_builtin_providers, seed_builtin_providers
     seed_builtin_providers()
+    ensure_builtin_providers()
 
 
 def _seed_summary_types():

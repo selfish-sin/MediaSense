@@ -47,6 +47,7 @@ const ENGINE_SLOTS = [
 const API_POSTURES = [
   { label: 'chat（chat/completions 音频多模态）', value: 'chat' },
   { label: 'multipart（/audio/transcriptions）', value: 'multipart' },
+  { label: 'cloudflare（Workers AI：JSON + base64）', value: 'cloudflare' },
 ]
 
 // 快捷模板：只放"用现有两种请求姿势真的能跑通"的服务商，避免给用户假配置
@@ -66,6 +67,25 @@ const PROVIDER_PRESETS = [
     label: 'OpenAI Whisper', name: 'OpenAI Whisper', engine: 'cloud', api: 'multipart',
     endpoint: 'https://api.openai.com/v1/audio/transcriptions', model: 'whisper-1',
     remark: '$0.006/分钟；密钥：https://platform.openai.com/api-keys',
+  },
+  {
+    label: 'Groq Whisper（免费）', name: 'Groq Whisper（免费）', engine: 'cloud_free', api: 'multipart',
+    endpoint: 'https://api.groq.com/openai/v1/audio/transcriptions',
+    model: 'whisper-large-v3-turbo',
+    remark: '免费 2000 次/天、8 小时音频/天，单文件 ≤25MB；密钥：https://console.groq.com/keys',
+  },
+  {
+    label: '模力方舟 Gitee AI（免费额度）', name: '模力方舟 Gitee AI（免费额度）',
+    engine: 'cloud_free', api: 'multipart',
+    endpoint: 'https://ai.gitee.com/v1/audio/transcriptions', model: 'whisper-large-v3',
+    remark: '国内直连，免费体验令牌 100 次/天；密钥：https://ai.gitee.com',
+  },
+  {
+    label: 'Cloudflare Workers AI（免费）', name: 'Cloudflare Workers AI（免费）',
+    engine: 'cloud_free', api: 'cloudflare',
+    endpoint: 'https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/run/@cf/openai/whisper-large-v3-turbo',
+    model: '@cf/openai/whisper-large-v3-turbo',
+    remark: '每天 1 万 neurons ≈ 3.5 小时音频；<account_id> 换成自己的账号 ID',
   },
 ]
 
@@ -455,7 +475,8 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
             <el-option v-for="o in API_POSTURES" :key="o.value" :label="o.label" :value="o.value" />
           </el-select>
           <p class="adv-field-hint">
-            音频模型走 chat/completions 选 chat；OpenAI 兼容转写接口选 multipart。
+            音频模型走 chat/completions 选 chat；OpenAI 兼容转写接口（Groq / Gitee / 硅基等）选 multipart；
+            Cloudflare Workers AI 选 cloudflare（模型名拼在端点路径里）。
             厂商原生协议（如百炼 DashScope 原生格式）暂不支持，需其 OpenAI 兼容端点。
           </p>
         </el-form-item>
