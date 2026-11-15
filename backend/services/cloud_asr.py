@@ -303,16 +303,46 @@ def _provider_cfg(provider: str = 'mimo') -> dict:
     return cfg
 
 
-def provider_for_engine(engine: str) -> Optional[str]:
+# 语种 → 该语种优先的免费档 provider（2026-11-15 用户要求）。
+#
+# 背景：中文口语/专业词上 Whisper 系明显弱于电信星辰（实测「核磁」→「贺赐/核词」、
+# 「彩超」→「菜炒/采钞」，还会出现整句重复循环），但英文/多语种恰好反过来。
+# 所以：**只有用户显式选英文时才切到 Groq**，其余一律按槽位顺序（中文主力 XingChen）。
+# 想加语种偏好只改这张表；被点名的 provider 必须「启用 + 已配置」，否则回退槽位顺序
+# ——绝不因为没填 Key 就让整条链没有 provider。
+_LANG_PREFERRED_PROVIDERS = {'en': ('groq',)}
+
+
+def _lang_preferred_provider(engine: str, language: Optional[str]) -> Optional[str]:
+    """按显式语种挑免费档 provider（仅 cloud_free 槽位有意义，回退返回 None）。"""
+    if engine != 'cloud_free' or not language:
+        return None
+    from db import asr_repo
+    lang = str(language).strip().lower()[:2]
+    for candidate in _LANG_PREFERRED_PROVIDERS.get(lang, ()):
+        row = asr_repo.get_provider(candidate)
+        if not row or not row.get('enabled') or row.get('engine') != 'cloud_free':
+            continue
+        if not cloud_asr_configured(candidate):
+            continue
+        return candidate
+    return None
+
+
+def provider_for_engine(engine: str, language: Optional[str] = None) -> Optional[str]:
     """引擎槽位（cloud / cloud_free）→ 运行时首选 provider key；槽位无可用 provider 返回 None。
 
     单点：transcriber 的引擎路由与分片补录链都经此取 provider，不要在别处硬编码 provider 名。
+    `language`（显式语种）只影响 cloud_free 槽位的取舍：英文优先 Groq，其余按 sort_order。
     """
     from db import asr_repo
+    preferred = _lang_preferred_provider(engine, language)
+    if preferred:
+        return preferred
     return asr_repo.get_provider_for_engine(engine)
 
 
-def preferred_provider() -> Optional[str]:
+def preferred_provider(language: Optional[str] = None) -> Optional[str]:
     """**自动路径**（B站字幕抽查、未显式指定 provider 的调用）的云端 provider 单点。
 
     ★ 策略（2026-09-15 收紧，勿放宽回「免费档不可用就用付费档」）：
@@ -324,7 +354,7 @@ def preferred_provider() -> Optional[str]:
     付费档**只能由用户显式选择引擎 `cloud`** 触发，不在本函数职责内
     （要停用免费档就在「模型管理 → ASR 模型」停用它）。
     """
-    key = provider_for_engine('cloud_free')
+    key = provider_for_engine('cloud_free', language=language)
     if key and cloud_asr_configured(key):
         return key
     return None
@@ -1149,7 +1179,7 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
     **只对 multipart / cloudflare 姿势有意义**（chat 姿势的 mimo 网关禁带额外字段）。
     """
     if provider is None:
-        provider = preferred_provider()
+        provider = preferred_provider(language)
     if not provider:
         raise CloudASRConfigError(
             '未指定云端 ASR provider，且免费档不可用（未配置/已停用）——'
@@ -1446,7 +1476,7 @@ def transcribe_audio_cloud(
     两者均按音频内容直接转写（language 参数仅记录）；不支持说话人分离。
     """
     if provider is None:
-        provider = preferred_provider()
+        provider = preferred_provider(language)
     if not provider:
         raise CloudASRConfigError(
             '未指定云端 ASR provider，且免费档不可用（未配置/已停用）——'

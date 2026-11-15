@@ -421,6 +421,41 @@ class TestPreferredProvider:
         assert preferred_provider() is None
 
 
+class TestLanguageAwareProvider:
+    """显式英文 → 免费槽位切 Groq（Whisper 系英文/多语种强）；其余一律按槽位顺序。"""
+
+    def test_english_prefers_groq(self, monkeypatch):
+        # 本模块 autouse 把 DB 层屏蔽了（config-only 语义），语种规则依赖 DB 行，这里显式给一行
+        monkeypatch.setattr('db.asr_repo.get_provider',
+                            lambda k: {'key': k, 'enabled': 1, 'engine': 'cloud_free'})
+        monkeypatch.setattr(cloud_asr, 'cloud_asr_configured', lambda key: True)
+        assert cloud_asr.provider_for_engine('cloud_free', language='en') == 'groq'
+        assert preferred_provider('en') == 'groq'
+
+    def test_chinese_keeps_slot_order(self, monkeypatch):
+        monkeypatch.setattr(cloud_asr, 'cloud_asr_configured', lambda key: True)
+        assert cloud_asr.provider_for_engine('cloud_free', language='zh') == 'xingchen'
+        assert cloud_asr.provider_for_engine('cloud_free') == 'xingchen'
+
+    def test_english_falls_back_when_groq_unconfigured(self, monkeypatch):
+        """没填 Key 的 Groq 不能被语种规则选中（否则整条免费链变成不可用）。"""
+        monkeypatch.setattr(cloud_asr, 'cloud_asr_configured', lambda key: key != 'groq')
+        assert cloud_asr.provider_for_engine('cloud_free', language='en') == 'xingchen'
+
+    def test_english_falls_back_when_groq_disabled(self, monkeypatch):
+        monkeypatch.setattr('db.asr_repo.get_provider',
+                            lambda k: {'key': k, 'enabled': 0, 'engine': 'cloud_free'})
+        monkeypatch.setattr('db.asr_repo.get_provider_for_engine', lambda engine: 'xingchen')
+        monkeypatch.setattr(cloud_asr, 'cloud_asr_configured', lambda key: True)
+        assert cloud_asr.provider_for_engine('cloud_free', language='en') == 'xingchen'
+
+    def test_english_never_diverts_paid_slot(self, monkeypatch):
+        """语种规则只作用于免费槽位：付费槽位仍按 sort_order，绝不被改道。"""
+        monkeypatch.setattr('db.asr_repo.get_provider_for_engine', lambda engine: 'mimo')
+        monkeypatch.setattr(cloud_asr, 'cloud_asr_configured', lambda key: True)
+        assert cloud_asr.provider_for_engine('cloud', language='en') == 'mimo'
+
+
 # ============ transcribe_file（mock _do_request，MiMo chat 响应形态） ============
 
 def _resp(status, text='', json_body=None):
@@ -452,7 +487,7 @@ class TestNoPaidDefault:
                     'model': 'm', 'api': 'multipart', 'name': provider}
 
         monkeypatch.setattr(cloud_asr, '_provider_cfg', fake_cfg)
-        monkeypatch.setattr(cloud_asr, 'preferred_provider', lambda: 'free-x')
+        monkeypatch.setattr(cloud_asr, 'preferred_provider', lambda language=None: 'free-x')
         monkeypatch.setattr(cloud_asr, '_do_request',
                             lambda cfg, p, t: (seen.append(cfg['api']),
                                                _resp(200, json_body={'text': '免费结果'}))[1])
@@ -462,14 +497,14 @@ class TestNoPaidDefault:
     def test_without_provider_and_no_free_raises_not_paid(self, monkeypatch):
         """免费档不可用 → 立即抛可行动 ConfigError，**一次付费调用都不许发**。"""
         calls = []
-        monkeypatch.setattr(cloud_asr, 'preferred_provider', lambda: None)
+        monkeypatch.setattr(cloud_asr, 'preferred_provider', lambda language=None: None)
         monkeypatch.setattr(cloud_asr, '_do_request', lambda cfg, p, t: calls.append(p))
         with pytest.raises(CloudASRConfigError, match='免费档不可用'):
             transcribe_file('a.mp3')
         assert calls == []
 
     def test_audio_cloud_without_provider_and_no_free_raises(self, monkeypatch):
-        monkeypatch.setattr(cloud_asr, 'preferred_provider', lambda: None)
+        monkeypatch.setattr(cloud_asr, 'preferred_provider', lambda language=None: None)
         with pytest.raises(CloudASRConfigError, match='免费档不可用'):
             transcribe_audio_cloud('a.mp3')
 

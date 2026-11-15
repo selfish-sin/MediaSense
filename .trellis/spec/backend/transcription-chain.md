@@ -265,6 +265,15 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
   下传到请求体（multipart 的 `language` 表单字段 / cloudflare 的 JSON 字段）。云端分片只有
   8~30s，不带语言时 Whisper 系会在短片段上误判语种（中文听成粤语/日语、繁简混出）。
   只对 multipart / cloudflare 生效——chat 姿势的 mimo 网关对额外字段敏感，不传。
+- **显式英文自动切 Groq（2026-11-15，用户要求）**：`_LANG_PREFERRED_PROVIDERS = {'en': ('groq',)}`，
+  `provider_for_engine(engine, language)` / `preferred_provider(language)` 只在 `cloud_free` 槽位按
+  语种改道，且被点名的 provider 必须**启用 + 已配置**，否则回退 sort_order（缺 Key 不能让整链没 provider）。
+  依据：中文口语/专业词 Whisper 系显著更差（核磁→贺赐/核词、彩超→菜炒/采钞，还出现整句重复循环），
+  英文/多语种反过来。实测 `language=None|zh → xingchen`、`en|en-US → groq`。
+- **XingChenGSR-V1.0 不接（2026-11-15 实测）**：GSR 是「生成式」识别，会改写并**编造内容**——
+  同一段 60s 录音：ASR-V3.2-Ultra 逐字 277 字（保留口误重复），GSR 只有 215 字且凭空多出
+  「因为我带了核磁共振设备来」（原文根本没这句），并把「核磁」统一改写为「核磁共振」。
+  结论：逐字转写只用 **XingChenASR-V3.2-Ultra**；GSR 仅适合"要可读稿、能接受改写"的场景。
 - 400 归重试不判配置错：可能是单片内容问题，重试耗尽 → 跳过 → 本地补录，不能拖垮整体。
   **例外（2026-11-15）**：400 且响应体命中额度/计费关键词（代金券/余额/欠费/quota/credit…）
   → 立即抛 ConfigError 不重试。真实案例：模力方舟无免费额度时返回

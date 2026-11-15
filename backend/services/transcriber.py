@@ -891,7 +891,7 @@ def _transcribe_by_engine(
     # cloud / cloud_free：槽位 → 运行时首选 provider（模型管理页可增删/启停）；
     # 无可用 provider 或未配置密钥即视为该引擎失败，交给回退链（勿硬编码 provider 名）
     from services import cloud_asr
-    provider = cloud_asr.provider_for_engine(engine)
+    provider = cloud_asr.provider_for_engine(engine, language=language)
     if not provider or not cloud_asr.cloud_asr_configured(provider):
         raise Exception(
             f'{engine_label(engine)} 无可用 provider（未配置或已停用）——'

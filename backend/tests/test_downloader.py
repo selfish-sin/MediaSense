@@ -549,7 +549,8 @@ class TestSubtitleContentCheck:
         sample = tmp_path / "s.mp3"
         sample.write_bytes(b"x")
         used = []
-        monkeypatch.setattr("services.cloud_asr.preferred_provider", lambda: "xingchen")
+        monkeypatch.setattr("services.cloud_asr.preferred_provider",
+                            lambda language=None: "xingchen")
         monkeypatch.setattr("services.cloud_asr.extract_sample",
                             lambda p, m: str(sample))
         monkeypatch.setattr(
@@ -575,7 +576,8 @@ class TestSubtitleContentCheck:
         """云端抽查失败 → 回退本地 Whisper base"""
         txt = tmp_path / "sub.txt"
         txt.write_text("[00:00 - 00:05] 芯片简史第一集，我们开讲\n", encoding="utf-8")
-        monkeypatch.setattr("services.cloud_asr.preferred_provider", lambda: "xingchen")
+        monkeypatch.setattr("services.cloud_asr.preferred_provider",
+                            lambda language=None: "xingchen")
         monkeypatch.setattr(
             "services.cloud_asr.extract_sample",
             lambda p, m: (_ for _ in ()).throw(RuntimeError("ffmpeg gone")))
@@ -592,7 +594,7 @@ class TestSubtitleContentCheck:
         """云端无可用 provider → 本地抽查，日志说明走本地"""
         txt = tmp_path / "sub.txt"
         txt.write_text("[00:00 - 00:05] 芯片简史第一集，我们开讲\n", encoding="utf-8")
-        monkeypatch.setattr("services.cloud_asr.preferred_provider", lambda: None)
+        monkeypatch.setattr("services.cloud_asr.preferred_provider", lambda language=None: None)
         monkeypatch.setattr(
             "services.transcriber.transcribe_audio_sample",
             lambda path, max_seconds, language, prompt: "芯片简史第一集，我们开讲")
@@ -613,7 +615,7 @@ class TestSubtitleContentCheck:
         async def fake_emit_log(_sio, _job_id, message):
             logs.append(message)
 
-        monkeypatch.setattr("services.cloud_asr.preferred_provider", lambda: "mimo")
+        monkeypatch.setattr("services.cloud_asr.preferred_provider", lambda language=None: "mimo")
         monkeypatch.setattr(
             "services.cloud_asr.extract_sample",
             lambda p, m: (_ for _ in ()).throw(

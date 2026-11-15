@@ -1194,7 +1194,7 @@ async def verify_subtitle_against_audio(txt_path, audio_path, sio=None, job_id: 
         #   provider（mimo 付费档）导致每个任务静默消耗付费额度（2026-09-15 泄漏）。
         try:
             from services import cloud_asr
-            provider = cloud_asr.preferred_provider()
+            provider = cloud_asr.preferred_provider(language)
             if provider:
                 sample_mp3 = await asyncio.to_thread(
                     cloud_asr.extract_sample, str(audio_path), max_seconds)
