@@ -42,6 +42,7 @@
 import importlib.util
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -118,13 +119,27 @@ _URL_VAD = (
 # env FIRERED_NUM_THREADS / FIRERED_DECODE_WORKERS 可调）
 _NUM_THREADS = int(os.getenv('FIRERED_NUM_THREADS', '3'))
 _DECODE_WORKERS = int(os.getenv('FIRERED_DECODE_WORKERS', '6'))
-# VAD 参数：threshold/min_silence/min_speech 为实测可用组合；
-# max_speech_duration=20 保证单段 ≤20s（超长语音 VAD 内部强制切分）
+# VAD 参数：threshold/min_silence/min_speech 为实测可用组合
 _VAD_THRESHOLD = 0.5
 _VAD_MIN_SILENCE = 0.5
 _VAD_MIN_SPEECH = 0.25
+# ⚠️ 2026-11-15 实测纠正：sherpa-onnx 的 **silero VAD 不认 max_speech_duration**
+# （设 5s 仍切出 21.4s 段、设 20s 切出 32.4s 段）。连续语音（念稿/讲课无停顿）会切出
+# 几十秒级长段，既撑爆 VAD 环形缓冲（`circular-buffer Overflow ... capacity 480000`
+# 每 30s 一次，靠 C++ 自动扩容+整段拷贝），也让单次 decode 变长。
+# 所以 ①缓冲放到 120s（下面 _VAD_BUFFER_SECONDS）②段长上限由本模块 `_split_long_ranges` 自己切。
 _VAD_MAX_SPEECH = 20.0
+_VAD_BUFFER_SECONDS = 120
 _VAD_WINDOW = 512
+# 长段切分：在目标切点 ±0.4s 内找 20ms 窗口能量最低处下刀（避免从字中间断句）
+_VAD_SPLIT_SEARCH = 0.4
+_VAD_SPLIT_HOP = 0.02
+
+# FireRed AED 输出会夹带特殊 token：实测段首出现 `< sil >。`（tokens.txt 里是 `<sil>`，
+# BPE 解码后被拆成 `<` `sil` `>`，所以正则必须容忍内部空白）。清掉后再送标点模型。
+_SPECIAL_TOKEN_RE = re.compile(
+    r'<\s*(?:sil|unk|blank|s|/s|pad|noise|hesitation|spk)\s*>', re.IGNORECASE)
+_TEXT_SIGNAL_RE = re.compile(r'[0-9A-Za-z\u4e00-\u9fff]')
 # VAD 段首尾 padding（秒）：段间静音被判为非语音直接丢弃会吞字
 # （实测丢过「国家/这是/两」），首尾各扩 0.15s 从全量样本里补回
 _VAD_PAD_SECONDS = 0.15
@@ -681,9 +696,65 @@ def _create_vad(sherpa):
     cfg.sample_rate = 16000
     cfg.num_threads = 1
     cfg.provider = 'cpu'
-    # 高层封装 VoiceActivityDetector（front 是属性不是方法）；缓冲取 30s 足够
-    # max_speech_duration=20 的段排队
-    return sherpa.VoiceActivityDetector(cfg, buffer_size_in_seconds=30)
+    # 高层封装 VoiceActivityDetector（front 是属性不是方法）。
+    # 缓冲 120s：silero 不认 max_speech_duration，连续语音段可能几十秒，
+    # 30s 缓冲会被撑爆并触发 C++ 自动扩容拷贝（实测日志每 30s 一条 Overflow）。
+    return sherpa.VoiceActivityDetector(cfg, buffer_size_in_seconds=_VAD_BUFFER_SECONDS)
+
+
+def _clean_asr_text(text: str) -> str:
+    """清掉 FireRed 特殊 token 与多余空白；只剩标点/空白一律视为空。
+
+    背景（2026-11-15）：真实微信录音上段首输出 `< sil >。`，`<sil>` 被标点模型
+    当正文处理，最后写成一条只有「。」的字幕。所以清理必须发生在**标点之前**，
+    且清理后无实义字符时返回空串，让调用方跳过该段。
+    """
+    if not text:
+        return ''
+    cleaned = _SPECIAL_TOKEN_RE.sub(' ', text)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    if not _TEXT_SIGNAL_RE.search(cleaned):
+        return ''
+    return cleaned
+
+
+def _split_long_ranges(ranges: List[Tuple[float, float]], samples: np.ndarray,
+                       sample_rate: int) -> List[Tuple[float, float]]:
+    """把超过 `_VAD_MAX_SPEECH` 的语音段切开（silero 自己不切，见 `_VAD_MAX_SPEECH` 注释）。
+
+    切点不是死板的 20s：在目标点 ±`_VAD_SPLIT_SEARCH` 内按 20ms 帧算 RMS，
+    选能量最低的一帧下刀——静音谷断开比从字中间断开几乎不丢字。无重叠：重叠会让
+    段首尾重复同一两个字（FireRed 不提供跨段对齐），宁可少半个字。
+    """
+    if not ranges:
+        return []
+    out: List[Tuple[float, float]] = []
+    for start, end in ranges:
+        cur = start
+        while end - cur > _VAD_MAX_SPEECH:
+            target = cur + _VAD_MAX_SPEECH
+            lo = max(target - _VAD_SPLIT_SEARCH, cur + 1.0)
+            hi = min(target + _VAD_SPLIT_SEARCH, end - 0.2)
+            cut = target
+            if hi > lo:
+                # 先比能量、再比离目标的距离：全程响度均匀（无谷）时退回目标点，
+                # 不能因为浮点并列就一律贴到搜索窗口左边界
+                best_key = None
+                t = lo
+                while t <= hi:
+                    a, b = int(t * sample_rate), int((t + _VAD_SPLIT_HOP) * sample_rate)
+                    frame = samples[a:b]
+                    if frame.size:
+                        rms = float(np.sqrt(np.mean(np.square(frame, dtype=np.float64))))
+                        key = (rms, abs(t - target))
+                        if best_key is None or key < best_key:
+                            best_key, cut = key, t
+                    t += _VAD_SPLIT_HOP
+            out.append((cur, cut))
+            cur = cut
+        if end > cur:
+            out.append((cur, end))
+    return out
 
 
 def _create_punct(sherpa):
@@ -799,14 +870,15 @@ def transcribe_chunk_text(audio_path: str, language: Optional[str] = None) -> st
             if len(samples) == 0:
                 return ''
             raw = _detect_speech_segments(vad, samples, sr)
-            speech_ranges = _pad_vad_boundaries(raw, len(samples), sr)
+            speech_ranges = _split_long_ranges(
+                _pad_vad_boundaries(raw, len(samples), sr), samples, sr)
             parts: List[str] = []
             for seg_start, seg_end in speech_ranges:
                 seg_samples = samples[int(seg_start * sr):int(seg_end * sr)]
                 stream = recognizer.create_stream()
                 stream.accept_waveform(sr, seg_samples)
                 recognizer.decode_stream(stream)
-                text = (stream.result.text or '').strip()
+                text = _clean_asr_text(stream.result.text or '')
                 if text:
                     parts.append(punct.add_punctuation(text))
             return ''.join(parts)
@@ -859,7 +931,8 @@ def transcribe_audio_firered(
             _report(9, 'VAD 语音分段中...')
             vad_start = time.time()
             raw = _detect_speech_segments(vad, samples, sr)
-            speech_ranges = _pad_vad_boundaries(raw, len(samples), sr)
+            speech_ranges = _split_long_ranges(
+                _pad_vad_boundaries(raw, len(samples), sr), samples, sr)
             logger.info(f'VAD 分段: {len(speech_ranges)} 段语音 / 全长 {duration:.1f}s '
                         f'（耗时 {time.time() - vad_start:.1f}s）')
 
@@ -871,7 +944,9 @@ def transcribe_audio_firered(
                 stream = recognizer.create_stream()
                 stream.accept_waveform(sr, seg_samples)
                 recognizer.decode_stream(stream)
-                return (stream.result.text or '').strip()
+                # 特殊 token（`<sil>` 等）必须在这里清掉：下游 split_sentences
+                # 会把 `< sil >。` 当成一条只有句号的字幕
+                return _clean_asr_text(stream.result.text or '')
 
             # 段间并行解码（ORT Run 释放 GIL，实测近线性）；标点在主线程串行补
             # （0.01s/段可忽略，且不确认 OfflinePunctuation 的并发安全性）

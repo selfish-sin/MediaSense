@@ -173,6 +173,63 @@ def test_pad_vad_boundaries_drops_empty_range():
     assert out == []
 
 
+# ============ 长段切分（silero 不认 max_speech_duration，2026-11-15） ============
+# 真实录音实测：段长可达 32.4s（设 max=20）与 21.4s（设 max=5），30s 环形缓冲被撑爆，
+# 日志每 30s 一条 `circular-buffer Overflow ... capacity 480000`。
+
+def test_vad_buffer_is_big_enough_for_long_segments():
+    assert local_asr._VAD_BUFFER_SECONDS >= 60
+
+
+def test_split_long_ranges_cuts_at_silence_valley():
+    import numpy as np
+    sr = 16000
+    samples = np.full(int(25 * sr), 0.5, dtype=np.float32)
+    samples[int(20.1 * sr):int(20.3 * sr)] = 0.0        # 20s 附近的静音谷
+    out = local_asr._split_long_ranges([(0.0, 25.0)], samples, sr)
+    assert len(out) == 2, '25s 段必须被切开'
+    assert out[0][0] == 0.0
+    assert abs(out[0][1] - 20.1) < 0.35, '切点应吸附到静音谷'
+    assert out[1][0] == out[0][1], '首尾必须严格衔接（无重叠、无空洞）'
+    assert out[1][1] == 25.0
+
+
+def test_split_long_ranges_mostly_continuous_speech_still_cuts():
+    """整段全是响的（讲课/念稿无停顿）：没有谷也要在 20s 处硬切，不能放任成 5 分钟一段。"""
+    import numpy as np
+    sr = 16000
+    samples = np.full(int(45 * sr), 0.5, dtype=np.float32)
+    out = local_asr._split_long_ranges([(0.0, 45.0)], samples, sr)
+    assert [round(e - s, 1) for s, e in out] == [20.0, 20.0, 5.0]
+
+
+def test_split_long_ranges_keeps_short_segments():
+    import numpy as np
+    out = local_asr._split_long_ranges([(1.0, 5.0), (6.0, 9.0)],
+                                       np.zeros(16000 * 30, dtype=np.float32), 16000)
+    assert out == [(1.0, 5.0), (6.0, 9.0)]
+
+
+def test_split_long_ranges_empty():
+    import numpy as np
+    assert local_asr._split_long_ranges([], np.zeros(16, dtype=np.float32), 16000) == []
+
+
+# ============ FireRed 特殊 token 清理（段首 `< sil >`） ============
+
+def test_clean_asr_text_strips_spaced_special_tokens():
+    assert local_asr._clean_asr_text('< sil >。实际内容') == '。实际内容'
+    assert local_asr._clean_asr_text('<sil> 你好') == '你好'
+    assert local_asr._clean_asr_text('<sil><unk>') == ''
+    assert local_asr._clean_asr_text('< sil >。') == ''
+    assert local_asr._clean_asr_text('') == ''
+
+
+def test_clean_asr_text_keeps_content_angle_brackets():
+    """白名单外的尖括号是正文（数学/代码口述），不能被顺手删掉。"""
+    assert local_asr._clean_asr_text('a<b 和 c>d') == 'a<b 和 c>d'
+
+
 # ============ SRT/TXT 写盘契约（句级化复用云端切分） ============
 
 def test_write_outputs_sentence_level_monotonic(tmp_path):
