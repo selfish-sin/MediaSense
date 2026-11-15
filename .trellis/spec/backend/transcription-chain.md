@@ -244,10 +244,27 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
 |---|---|---|---|---|
 | mimo（默认） | cloud | chat/completions + base64 input_audio（**禁带 text**） | ¥0.5/h | 10min 素材 9.4s，术语最准 |
 | xingchen | cloud_free | OpenAI multipart /audio/transcriptions（同旧 SenseVoice 接口） | **限时免费** | 单片 1.7~4.7s 稳定无抖动，原生标点 |
+| groq（2026-11-15） | cloud_free | OpenAI multipart | **免费**：2000 次/天、2h 音频/小时、8h/天、单文件 ≤25MB | 未实测（缺 Key）；whisper-large-v3-turbo 默认，可改 large-v3 |
+| gitee（2026-11-15） | cloud_free | OpenAI multipart | **免费额度**：体验令牌 100 次/天（国内直连） | 未实测（缺 Key）；whisper-large-v3 |
+| cloudflare（2026-11-15） | cloud_free | `cloudflare`：JSON + base64（模型名拼在端点路径） | **免费**：1 万 neurons/天 ≈ 3.5h | 未实测（缺 Key）；whisper-large-v3-turbo |
 
 - 旧 SenseVoiceSmall 已退役（同基建单片 46~83s 排队抖动，服务端问题无参数解）。
-- provider 配置键：mimo=`ASR_CLOUD_*`；xingchen=`ASR_FREE_*`（config.example.py 有模板；
-  现仅作 DB 缺行时的兜底与首次播种初始值）。
+- provider 配置键：mimo=`ASR_CLOUD_*`；xingchen=`ASR_FREE_*`；groq/gitee/cloudflare =
+  `ASR_GROQ_*` / `ASR_GITEE_*` / `ASR_CF_*`（config.example.py 有模板；
+  现仅作 DB 缺行时的兜底与首次播种初始值）。**加一家免费服务商只改 `_FREE_PROVIDER_SPECS`
+  + `BUILTIN_PROVIDERS` 两个声明表。**
+- **新 provider 的 sort_order 必须排在现网默认 xingchen（20）之后**（现为 30/40/50）：
+  槽位只跑「enabled 且 sort_order 最小」者，未填 Key 的新行若排第一，`recommended_engine()`
+  会因 `cloud_asr_configured` 为假而把免费档判成不可用 → 整体降级本地。
+- **升级路径**：`asr_repo.ensure_builtin_providers()` 在每次 `init_db()` 按 key 补齐**缺失**的
+  内置 provider（幂等、绝不覆盖已有行）——`seed_builtin_providers()` 只在表空时播种，
+  老库否则永远看不到新增服务商。
+- **免费档限流初值**：播种时按各家公开配额预置（groq `rate_limit_qps=0.3`/`concurrency=2`，
+  cloudflare `concurrency=4`）——槽位默认 8 路并发会把免费额度一次打爆。
+- **语种提示 `language`（2026-11-15）**：`transcribe_file(..., language='zh')` 经 cfg 副本
+  下传到请求体（multipart 的 `language` 表单字段 / cloudflare 的 JSON 字段）。云端分片只有
+  8~30s，不带语言时 Whisper 系会在短片段上误判语种（中文听成粤语/日语、繁简混出）。
+  只对 multipart / cloudflare 生效——chat 姿势的 mimo 网关对额外字段敏感，不传。
 - 400 归重试不判配置错：可能是单片内容问题，重试耗尽 → 跳过 → 本地补录，不能拖垮整体。
 - **响应解析按请求姿势分支**：`_extract_asr_text(api, payload)`——`multipart` 取 `{'text': ...}`，
   `chat` 取 `choices[0].message.content`（空数组/None 必须防越界）。**不要改回按 provider 名分支**，
@@ -280,6 +297,16 @@ accept_waveform**，整段喂只报尾部；段首尾 +0.15s padding 防吞字�
 线程数抬高反而劣化）→ 标点模型恢复（主线程串行 0.01s/段）→ 复用云端口径句级化写盘。
 - 进度：0~8 模型下载 / 8~9 加载+VAD / 10~99 识别 / 99~100 完成。
 - 仅中/英；language 非 zh/en 仅记录。不支持说话人分离。
+- **silero VAD 不认 `max_speech_duration`（2026-11-15 实测纠正）**：设 5s 仍切出 21.4s 段、
+  设 20s 切出 32.4s 段。连续语音（念稿/讲课无停顿）会切出几十秒级长段 → ①撑爆 30s 环形缓冲，
+  日志每 30s 一条 `circular-buffer Overflow ... capacity 480000`（C++ 自动扩容+整段拷贝，
+  「No data loss」但纯开销）②单次 decode 变长。处置：缓冲改 `_VAD_BUFFER_SECONDS=120`，
+  段长上限由 `_split_long_ranges()` 自己切——在目标切点 ±0.4s 内按 20ms 帧 RMS 选谷下刀，
+  全程等响度时退回目标点；**无重叠**（重叠会让段首尾重复同一两个字）。
+- **`<sil>` 类特殊 token 必须清**：真实录音段首实际输出 `< sil >。`（tokens.txt 里是 `<sil>`，
+  BPE 解码拆成 `<` `sil` `>`，正则要容忍内部空白）。清理点 `_clean_asr_text()` **在标点之前**，
+  且清完只剩标点时返回空串——否则下游 `split_sentences` 会写出一条只有「。」的字幕。
+  白名单外尖括号（数学/代码口述）不得误删。
 - 模型路径常量在 `config.example.py`（真机放 gitignored `config.py`），目录与 Whisper 同级 `models/`。
 
 ### 3.3 本地 Whisper（transcriber.py，末位兜底，永远保留）
@@ -311,6 +338,10 @@ mtime 比原始音频新，误捡 = 只转录 5 分钟且检查点恢复链失�
   c8 即 429 限流必须退避重试；¥0.79/h；10min 素材 33s。接入需新增 provider（api='dashscope'）。
 - XingChen 系其他模型（V3.2 普通版/Diarize 说话人分离版）同为 SiliconFlow multipart 接口，
   接入只需改 `ASR_FREE_MODEL` 或加 provider 配置，零代码。
+- **阶跃星辰 StepAudio 3（2026-11-15 查证，未接入）**：`stepaudio-3-asr-max` **限时免费至
+  2026-11-17 11:59（北京时间）**，之后 ¥7.50/小时（`stepaudio-2.5-asr` 为 ¥0.15/小时）；
+  端点 `POST /v1/audio/transcriptions` 同步返回全文，若确认字段为 `file`+`model`、响应 `{text}`
+  则可按 multipart 零代码接入。**注意限免窗口很短，过点即变最贵的档。**
 
 ## 4. 分片级备用引擎补录（cloud_asr._rescue_failed_chunks，09-12 升级）
 
