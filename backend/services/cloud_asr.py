@@ -17,6 +17,8 @@
   403 无权限、404 模型不存在），重试无意义，立即抛给调用方回退并给修复指引
 - CloudASRUnavailableError：400/429/5xx/网络错误退避重试耗尽（400 可能是单片内容问题，
   重试耗尽后跳过交给本地补录，不能上升为整体配置失败）
+- **例外（2026-11-15）**：400 且响应体命中额度/计费关键词（代金券/余额/欠费/quota/credit…）
+  → 按配置错误立即抛，不重试（`_looks_like_billing_error`）
 - **付费档只能显式选择**（2026-09-15 收紧）：自动路径（B站字幕抽查、未显式指定 provider 的调用）
   的 provider 走 `preferred_provider()` 单点，**只返回免费槽位**；免费档不可用返回 None
   （调用方回退本地），绝不静默落到付费档（历史泄漏：抽查漏传 provider → 默认 mimo 付费档，
@@ -1098,6 +1100,20 @@ def extract_sample(audio_path: str, max_seconds: float = 90.0) -> str:
     return str(out)
 
 
+# 400 一般是「单片内容问题」→ 重试（见下方错误分支），但**额度/计费类 400 重试永远不会成功**：
+# 2026-11-15 模力方舟真实返回 `{"error":{"code":"400","message":"无可用代金券，请确认…"}}`，
+# 每片白跑 2 轮退避 + 补录才降级。命中关键词就当配置错误立即上抛。
+_BILLING_400_HINTS = (
+    '代金券', '余额', '欠费', '免费额度', 'quota', 'insufficient',
+    'no available coupon', 'billing', 'credit',
+)
+
+
+def _looks_like_billing_error(body: str) -> bool:
+    low = (body or '').lower()
+    return any(hint in low for hint in _BILLING_400_HINTS)
+
+
 def transcribe_file(path: str, timeout: Optional[float] = None,
                     max_retries: Optional[int] = None,
                     provider: Optional[str] = None,
@@ -1203,6 +1219,13 @@ def transcribe_file(path: str, timeout: Optional[float] = None,
                         logger.warning(f'云端 ASR 空响应（第 {attempt + 1}/{max_retries} 次）: {Path(path).name}')
                     else:
                         return cleaned
+            elif resp.status_code == 400 and _looks_like_billing_error(resp.text):
+                # 额度/计费类 400：与 402 同性质（重试无意义），但厂商用 400 表达
+                raise CloudASRConfigError(
+                    f'云端 ASR 400（额度/计费类）: {label} 无可用免费额度或账户余额不足——'
+                    f'请到该服务商控制台领取/购买额度，或在「模型管理 → ASR 模型」中停用它'
+                    f' | 响应: {resp.text[:200]}'
+                )
             elif resp.status_code in (401, 402, 403, 404):
                 detail = resp.text[:200]
                 if resp.status_code == 401:

@@ -266,6 +266,9 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
   8~30s，不带语言时 Whisper 系会在短片段上误判语种（中文听成粤语/日语、繁简混出）。
   只对 multipart / cloudflare 生效——chat 姿势的 mimo 网关对额外字段敏感，不传。
 - 400 归重试不判配置错：可能是单片内容问题，重试耗尽 → 跳过 → 本地补录，不能拖垮整体。
+  **例外（2026-11-15）**：400 且响应体命中额度/计费关键词（代金券/余额/欠费/quota/credit…）
+  → 立即抛 ConfigError 不重试。真实案例：模力方舟无免费额度时返回
+  `{"error":{"code":"400","message":"无可用代金券…"}}`，否则每片白跑 2 轮退避 + 补录。
 - **响应解析按请求姿势分支**：`_extract_asr_text(api, payload)`——`multipart` 取 `{'text': ...}`，
   `chat` 取 `choices[0].message.content`（空数组/None 必须防越界）。**不要改回按 provider 名分支**，
   否则自定义 provider 会解析错响应取到空文本。

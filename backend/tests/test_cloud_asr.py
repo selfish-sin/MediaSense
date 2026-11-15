@@ -550,6 +550,28 @@ class TestTranscribeFile:
         with pytest.raises(CloudASRUnavailableError, match='400'):
             transcribe_file('a.mp3', max_retries=2)
 
+    def test_400_billing_like_message_is_config_error_no_retry(self, asr_enabled, monkeypatch):
+        """额度/计费类 400 必须立即失败：模力方舟无免费额度时返回
+        `{"error":{"code":"400","message":"无可用代金券…"}}`，重试 2 轮 + 补录纯属白等。"""
+        calls = []
+
+        def fake(cfg, p, t):
+            calls.append(p)
+            # 判定看的是真实响应体文本（生产环境 httpx 会给 .text），这里必须给 text
+            return _resp(400, '{"error":{"code":"400","message":"无可用代金券，请确认代金券是否已过期"}}')
+
+        monkeypatch.setattr(cloud_asr, '_do_request', fake)
+        with pytest.raises(CloudASRConfigError, match='额度'):
+            transcribe_file('a.mp3')
+        assert calls == ['a.mp3']  # 只发一次，无重试
+
+    def test_400_plain_message_still_retried(self, asr_enabled, monkeypatch, no_sleep):
+        """非计费的 400（单片内容问题）仍走重试→Unavailable，不能被上面那条误伤。"""
+        monkeypatch.setattr(cloud_asr, '_do_request',
+                            lambda cfg, p, t: _resp(400, json_body={'message': 'invalid audio'}))
+        with pytest.raises(CloudASRUnavailableError, match='400'):
+            transcribe_file('a.mp3', max_retries=2)
+
     def test_402_balance_is_config_error_no_retry(self, asr_enabled, monkeypatch):
         """402 余额不足是计费类错误：立即抛 ConfigError，不做 3 次无意义重试
         （当日实测付费档欠费时，每个任务白等 3 次退避 ≈11s）。"""
