@@ -54,15 +54,16 @@ BUILTIN_PROVIDERS = (
      'remark': 'MiMo-v2.5-ASR，¥0.5/小时，术语最准（https://platform.xiaomimimo.com/）'},
     {'key': 'xingchen', 'name': '硅基流动 XingChen（免费）', 'engine': 'cloud_free', 'sort_order': 20,
      'remark': 'XingChenASR-V3.2-Ultra 限时免费，简单视频够用（https://cloud.siliconflow.cn/account/ak）'},
-    {'key': 'stepfun', 'name': '阶跃 StepAudio 2.5（付费 ¥0.45/h）', 'engine': 'cloud', 'sort_order': 20,
-     'remark': ('stepaudio-2.5-asr：0.45 元/小时（官方定价页 2026-11-17 核对），4B MTP，5min 音频约 1s；'
+    {'key': 'stepfun', 'name': '阶跃 StepAudio 2.5（付费，11-23 起 ¥0.45/h）', 'engine': 'cloud', 'sort_order': 20,
+     'remark': ('stepaudio-2.5-asr：11-23 12:00 前按「原有标准」计费（以控制台账单为准），'
+                '之后 0.45 元/小时；4B MTP，5min 音频约 1s；'
                 '走 /v1/audio/transcriptions（需 response_format=json）'
                 '（https://platform.stepfun.com → API Keys）'),
      'limits': {'concurrency': 4, 'cooldown_seconds': 20, 'max_retries': 3}},
     {'key': 'stepfun3', 'name': '阶跃 StepAudio 3 Max（限免至 11-23）', 'engine': 'cloud', 'sort_order': 30,
      'remark': ('stepaudio-3-asr-max：LLM 语义底座，20+ 垂类/方言/中英混说；'
-                '2026-11-23 11:59:59 前限免，之后 7.50 元/音频小时（官方定价页核对）。'
-                '走 /v1/audio/asr/sse'),
+                '适用限免政策至 2026-11-23 11:59:59（是否在名单内以控制台为准），'
+                '11-23 12:00 起 7.50 元/音频小时。走 /v1/audio/asr/sse'),
      'limits': {'concurrency': 4, 'cooldown_seconds': 20, 'max_retries': 3}},
     {'key': 'groq', 'name': 'Groq Whisper（免费）', 'engine': 'cloud_free', 'sort_order': 30,
      'remark': ('whisper-large-v3-turbo（可改 whisper-large-v3 换更高准确率）：'
