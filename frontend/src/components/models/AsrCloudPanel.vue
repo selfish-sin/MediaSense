@@ -76,17 +76,18 @@ const PROVIDER_PRESETS = [
     remark: '免费 2000 次/天、8 小时音频/天，单文件 ≤25MB；密钥：https://console.groq.com/keys',
   },
   {
-    label: '阶跃 StepAudio 2.5（付费，11-23 起 ¥0.45/h）',
-    name: '阶跃 StepAudio 2.5（付费，11-23 起 ¥0.45/h）',
+    label: '阶跃 StepAudio 2.5（付费 ¥0.15/h）',
+    name: '阶跃 StepAudio 2.5（付费 ¥0.15/h）',
     engine: 'cloud', api: 'multipart',
     endpoint: 'https://api.stepfun.com/v1/audio/transcriptions', model: 'stepaudio-2.5-asr',
-    remark: '11-23 12:00 前按原有标准计费（以控制台账单为准），之后 0.45 元/小时；需 response_format=json',
+    remark: '当前 0.15 元/小时，11-23 12:00 起 0.45 元/小时；需 response_format=json',
   },
   {
-    label: '阶跃 StepAudio 3 Max（限免至 11-23）', name: '阶跃 StepAudio 3 Max（限免至 11-23）',
+    label: '阶跃 StepAudio 3 Max（付费 ¥2.8/h）',
+    name: '阶跃 StepAudio 3 Max（付费 ¥2.8/h）',
     engine: 'cloud', api: 'stepfun_sse',
     endpoint: 'https://api.stepfun.com/v1/audio/asr/sse', model: 'stepaudio-3-asr-max',
-    remark: '适用限免政策至 2026-11-23 11:59:59（以控制台名单为准），11-23 12:00 起 7.50 元/音频小时；走 SSE 接口',
+    remark: '不限免：当前 2.8 元/音频小时，11-23 12:00 起 7.50 元/音频小时；走 SSE 接口',
   },
 ]
 
