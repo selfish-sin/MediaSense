@@ -31,6 +31,7 @@
 - 部分失败 → 返回补录后的结果并在日志/进度条告警
 """
 import base64
+import json
 import logging
 import math
 import os
@@ -198,8 +199,9 @@ _PROVIDER_LABELS = {
     'mimo': 'MiMo-ASR',
     'xingchen': 'XingChen-ASR',
     'groq': 'Groq-Whisper',
-    'gitee': 'GiteeAI-Whisper',
     'cloudflare': 'Cloudflare-Whisper',
+    'stepfun': 'StepAudio-2.5',
+    'stepfun3': 'StepAudio-3-Max',
 }
 
 # 免费槽位内置 provider → config.py 属性名与默认端点/模型（2026-11-15 扩到四家）。
@@ -222,6 +224,8 @@ _FREE_PROVIDER_SPECS = {
         'api': 'multipart',
     },
     'gitee': {
+        # 2026-11-17 退役：该账号实测所有 ASR 模型返回 400「无可用代金券」（免费额度未生效），
+        # 保留 spec 只为老库兜底读配置；`asr_repo.RETIRED_PROVIDERS` 会清掉 DB 行。
         'enabled': 'ASR_GITEE_ENABLED', 'endpoint': 'ASR_GITEE_ENDPOINT',
         'api_key': 'ASR_GITEE_API_KEY', 'model': 'ASR_GITEE_MODEL',
         'default_endpoint': 'https://ai.gitee.com/v1/audio/transcriptions',
@@ -239,6 +243,37 @@ _FREE_PROVIDER_SPECS = {
     },
 }
 
+# 付费槽位（cloud）内置 provider。stepfun 走 OpenAI multipart（模型 2.5-asr，¥0.15~0.45/h）；
+# stepfun3 走阶跃自家的 SSE 接口（stepaudio-3-asr-max，¥7.50/h，2026-11-23 11:59 前限免）。
+# 为什么分两个 provider：3-max **不在** /v1/audio/transcriptions 的支持列表里（文档只列
+# stepaudio-2.5-asr / step-asr），只能用 /v1/audio/asr/sse，姿势不同（JSON+base64）。
+_PAID_PROVIDER_SPECS = {
+    'stepfun': {
+        'enabled': 'ASR_STEPFUN_ENABLED', 'endpoint': 'ASR_STEPFUN_ENDPOINT',
+        'api_key': 'ASR_STEPFUN_API_KEY', 'model': 'ASR_STEPFUN_MODEL',
+        'default_endpoint': 'https://api.stepfun.com/v1/audio/transcriptions',
+        'default_model': 'stepaudio-2.5-asr',
+        'api': 'multipart',
+    },
+    'stepfun3': {
+        'enabled': 'ASR_STEPFUN3_ENABLED', 'endpoint': 'ASR_STEPFUN3_ENDPOINT',
+        'api_key': 'ASR_STEPFUN3_API_KEY', 'model': 'ASR_STEPFUN3_MODEL',
+        'default_endpoint': 'https://api.stepfun.com/v1/audio/asr/sse',
+        'default_model': 'stepaudio-3-asr-max',
+        'api': 'stepfun_sse',
+    },
+}
+
+# multipart 姿势的**逐 provider 额外表单字段**（2026-11-17）：阶跃的 response_format 是
+# 必填项，缺了直接 400；而其它家（硅基/Groq）不一定认这个字段，所以不能全局加。
+_PROVIDER_EXTRA_FORM = {
+    'stepfun': {'response_format': 'json'},
+}
+
+# 明确不接受 language 表单字段的 provider：阶跃 transcriptions 的参数表里没有 language，
+# 多传未知字段有 400 风险（Groq/硅基都支持，不受影响）。
+_PROVIDER_NO_LANGUAGE = frozenset({'stepfun'})
+
 
 def _config_provider_cfg(provider: str = 'mimo') -> dict:
     """纯 config.py 读取（不查库）。
@@ -247,7 +282,7 @@ def _config_provider_cfg(provider: str = 'mimo') -> dict:
     不查库是为了避免 db → services 的循环导入。getattr 容错便于测试 monkeypatch。
     """
     import config as _config
-    spec = _FREE_PROVIDER_SPECS.get(provider)
+    spec = _FREE_PROVIDER_SPECS.get(provider) or _PAID_PROVIDER_SPECS.get(provider)
     if spec:
         return {
             'enabled': bool(getattr(_config, spec['enabled'], True)),
@@ -286,9 +321,11 @@ def _provider_cfg(provider: str = 'mimo') -> dict:
             'model': data.get('model') or '',
             # 请求姿势决定请求体构造与响应解析分支（见 _do_request / _extract_asr_text）
             # 未知值一律落 chat（与改造前一致），避免脏数据把请求构造打进死分支
-            'api': data.get('api') if data.get('api') in ('multipart', 'cloudflare') else 'chat',
+            'api': data.get('api') if data.get('api') in ('multipart', 'cloudflare', 'stepfun_sse') else 'chat',
             'name': data.get('name') or provider,
             'engine': data.get('engine') or 'cloud',
+            'provider': provider,
+            'extra_form': _PROVIDER_EXTRA_FORM.get(provider, {}),
             'concurrency': data.get('concurrency'),
             'timeout': data.get('timeout'),
             'rate_limit_qps': data.get('rate_limit_qps'),
@@ -298,6 +335,8 @@ def _provider_cfg(provider: str = 'mimo') -> dict:
     cfg = _config_provider_cfg(provider)
     cfg['name'] = _PROVIDER_LABELS.get(provider, provider)
     cfg['engine'] = 'cloud_free' if provider in _FREE_PROVIDER_SPECS else 'cloud'
+    cfg['provider'] = provider
+    cfg['extra_form'] = _PROVIDER_EXTRA_FORM.get(provider, {})
     cfg.update({'concurrency': None, 'timeout': None, 'rate_limit_qps': None,
                 'cooldown_seconds': None, 'max_retries': None})
     return cfg
@@ -1008,6 +1047,68 @@ def export_chunks(
     return [str(c) for c in chunks], (durations or None)
 
 
+class _StreamResult:
+    """把 SSE 流式结果包成 `httpx.Response` 的形状（status_code / text / json()），
+    让 transcribe_file 的状态码分支、重试与额度判定完全复用，不必为流式再写一套。"""
+
+    def __init__(self, status_code: int, text: str):
+        self.status_code = status_code
+        self.text = text
+
+    def json(self) -> dict:
+        return {'text': self.text}
+
+
+def _request_stepfun_sse(cfg: dict, path: str, timeout: float):
+    """阶跃星辰 SSE 转写（`POST /v1/audio/asr/sse`，JSON + base64，事件流返回）。
+
+    与 multipart 的三处不同：模型名在 `audio.input.transcription.model`、音频是 base64 JSON、
+    结果要从 `transcript.text.done` 事件里取（拿不到时退回拼接 delta 增量）。
+    非 200 直接返回原始响应体，交给上层的 401/402/429 分支处理。
+    """
+    audio_b64 = base64.b64encode(Path(path).read_bytes()).decode()
+    fmt = 'mp3' if str(path).lower().endswith('.mp3') else 'wav'
+    transcription = {'model': cfg['model'], 'enable_itn': True}
+    if cfg.get('language'):
+        transcription['language'] = cfg['language']
+    body = {'audio': {'data': audio_b64,
+                      'input': {'transcription': transcription, 'format': {'type': fmt}}}}
+
+    events = []
+    with httpx.Client(timeout=timeout) as client:
+        with client.stream(
+            'POST', cfg['endpoint'],
+            headers={'Authorization': f"Bearer {cfg['api_key']}",
+                     'Accept': 'text/event-stream'},
+            json=body,
+        ) as resp:
+            if resp.status_code != 200:
+                return _StreamResult(resp.status_code,
+                                     resp.read().decode('utf-8', 'replace'))
+            for line in resp.iter_lines():
+                if not line or not line.startswith('data:'):
+                    continue
+                raw = line[5:].strip()
+                if not raw or raw == '[DONE]':
+                    continue
+                try:
+                    evt = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                events.append(evt)
+                if evt.get('type') == 'transcript.text.done':
+                    break
+
+    text = ''
+    for evt in events:
+        if evt.get('type') == 'transcript.text.done':
+            text = evt.get('text') or evt.get('transcript') or ''
+    if not text:
+        text = ''.join(e.get('delta') or '' for e in events
+                       if e.get('type') == 'transcript.text.delta')
+    return _StreamResult(200, text)
+
+
 def _do_request(cfg: dict, path: str, timeout: float) -> httpx.Response:
     """单次云端 ASR 调用（独立函数便于测试 monkeypatch），按 provider 分派请求姿势。"""
     api = cfg.get('api')
@@ -1015,6 +1116,8 @@ def _do_request(cfg: dict, path: str, timeout: float) -> httpx.Response:
         return _request_multipart(cfg, path, timeout)
     if api == 'cloudflare':
         return _request_cloudflare(cfg, path, timeout)
+    if api == 'stepfun_sse':
+        return _request_stepfun_sse(cfg, path, timeout)
     return _request_chat(cfg, path, timeout)
 
 
@@ -1072,7 +1175,8 @@ def _request_multipart(cfg: dict, path: str, timeout: float) -> httpx.Response:
     Groq 官方文档也明确「提供语言可提升准确率与延迟」。不传 = 自动检测（保持旧行为）。
     """
     data = {'model': cfg['model']}
-    if cfg.get('language'):
+    data.update(cfg.get('extra_form') or {})       # 逐 provider 额外必填项（如阶跃 response_format）
+    if cfg.get('language') and cfg.get('provider') not in _PROVIDER_NO_LANGUAGE:
         data['language'] = cfg['language']
     with open(path, 'rb') as f:
         with httpx.Client(timeout=timeout) as client:
@@ -1092,7 +1196,8 @@ def _extract_asr_text(api: str, payload: dict) -> str:
     chat（chat/completions 音频多模态）→ ``choices[0].message.content``
     （choices 可能为空数组/null，取值必须防越界）。
     """
-    if api == 'multipart':
+    if api in ('multipart', 'stepfun_sse'):
+        # stepfun_sse 的 _StreamResult.json() 也返回 {'text': ...}，与 multipart 同形
         return (payload or {}).get('text', '') or ''
     if api == 'cloudflare':
         result = (payload or {}).get('result')

@@ -48,6 +48,7 @@ const API_POSTURES = [
   { label: 'chat（chat/completions 音频多模态）', value: 'chat' },
   { label: 'multipart（/audio/transcriptions）', value: 'multipart' },
   { label: 'cloudflare（Workers AI：JSON + base64）', value: 'cloudflare' },
+  { label: 'stepfun_sse（阶跃 /v1/audio/asr/sse 事件流）', value: 'stepfun_sse' },
 ]
 
 // 快捷模板：只放"用现有两种请求姿势真的能跑通"的服务商，避免给用户假配置
@@ -75,10 +76,16 @@ const PROVIDER_PRESETS = [
     remark: '免费 2000 次/天、8 小时音频/天，单文件 ≤25MB；密钥：https://console.groq.com/keys',
   },
   {
-    label: '模力方舟 Gitee AI（免费额度）', name: '模力方舟 Gitee AI（免费额度）',
-    engine: 'cloud_free', api: 'multipart',
-    endpoint: 'https://ai.gitee.com/v1/audio/transcriptions', model: 'whisper-large-v3',
-    remark: '国内直连，免费体验令牌 100 次/天；密钥：https://ai.gitee.com',
+    label: '阶跃 StepAudio 2.5（¥0.15/h）', name: '阶跃 StepAudio 2.5（¥0.15/h）',
+    engine: 'cloud', api: 'multipart',
+    endpoint: 'https://api.stepfun.com/v1/audio/transcriptions', model: 'stepaudio-2.5-asr',
+    remark: '0.15~0.45 元/小时；需 response_format=json（已内建）；密钥：https://platform.stepfun.com',
+  },
+  {
+    label: '阶跃 StepAudio 3 Max（限免至 11-23）', name: '阶跃 StepAudio 3 Max（限免至 11-23）',
+    engine: 'cloud', api: 'stepfun_sse',
+    endpoint: 'https://api.stepfun.com/v1/audio/asr/sse', model: 'stepaudio-3-asr-max',
+    remark: '2026-11-23 11:59 前限免，之后 ¥7.50/小时；走 SSE 接口',
   },
   {
     label: 'Cloudflare Workers AI（免费）', name: 'Cloudflare Workers AI（免费）',
@@ -475,8 +482,9 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
             <el-option v-for="o in API_POSTURES" :key="o.value" :label="o.label" :value="o.value" />
           </el-select>
           <p class="adv-field-hint">
-            音频模型走 chat/completions 选 chat；OpenAI 兼容转写接口（Groq / Gitee / 硅基等）选 multipart；
-            Cloudflare Workers AI 选 cloudflare（模型名拼在端点路径里）。
+            音频模型走 chat/completions 选 chat；OpenAI 兼容转写接口（Groq / 硅基 / 阶跃 2.5 等）选 multipart；
+            Cloudflare Workers AI 选 cloudflare（模型名拼在端点路径里）；
+            阶跃 3 Max 走 stepfun_sse（事件流返回）。
             厂商原生协议（如百炼 DashScope 原生格式）暂不支持，需其 OpenAI 兼容端点。
           </p>
         </el-form-item>

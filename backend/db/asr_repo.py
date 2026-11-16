@@ -28,7 +28,8 @@ logger = logging.getLogger(__name__)
 VALID_ENGINES = ('cloud', 'cloud_free')
 # 请求姿势：chat（chat/completions + base64 音频）/ multipart（OpenAI /audio/transcriptions）
 # cloudflare = Workers AI 的 POST /accounts/{id}/ai/run/{model}（JSON + base64 音频）
-VALID_APIS = ('chat', 'multipart', 'cloudflare')
+# stepfun_sse = 阶跃星辰 /v1/audio/asr/sse（JSON + base64，SSE 事件流返回）
+VALID_APIS = ('chat', 'multipart', 'cloudflare', 'stepfun_sse')
 
 # app_settings 键
 SETTING_DEFAULT_ENGINE = 'asr_default_engine'
@@ -53,6 +54,15 @@ BUILTIN_PROVIDERS = (
      'remark': 'MiMo-v2.5-ASR，¥0.5/小时，术语最准（https://platform.xiaomimimo.com/）'},
     {'key': 'xingchen', 'name': '硅基流动 XingChen（免费）', 'engine': 'cloud_free', 'sort_order': 20,
      'remark': 'XingChenASR-V3.2-Ultra 限时免费，简单视频够用（https://cloud.siliconflow.cn/account/ak）'},
+    {'key': 'stepfun', 'name': '阶跃 StepAudio 2.5（付费 ¥0.15/h）', 'engine': 'cloud', 'sort_order': 20,
+     'remark': ('stepaudio-2.5-asr：0.15~0.45 元/小时（以控制台为准），4B MTP，5min 音频约 1s；'
+                '走 /v1/audio/transcriptions（需 response_format=json）'
+                '（https://platform.stepfun.com → API Keys）'),
+     'limits': {'concurrency': 4, 'cooldown_seconds': 20, 'max_retries': 3}},
+    {'key': 'stepfun3', 'name': '阶跃 StepAudio 3 Max（限免至 11-23）', 'engine': 'cloud', 'sort_order': 30,
+     'remark': ('stepaudio-3-asr-max：LLM 语义底座，20+ 垂类/方言/中英混说；'
+                '2026-11-23 11:59 前限免，之后 ¥7.50/小时。走 /v1/audio/asr/sse'),
+     'limits': {'concurrency': 4, 'cooldown_seconds': 20, 'max_retries': 3}},
     {'key': 'groq', 'name': 'Groq Whisper（免费）', 'engine': 'cloud_free', 'sort_order': 30,
      'remark': ('whisper-large-v3-turbo（可改 whisper-large-v3 换更高准确率）：'
                 '免费 2000 次/天、2 小时音频/小时、8 小时/天，单文件 ≤25MB'
@@ -60,10 +70,6 @@ BUILTIN_PROVIDERS = (
      # 免费档公开限流：20 RPM / 7200 音频秒每小时 → 令牌桶压到 0.3 QPS（≈18 次/分钟）
      'limits': {'concurrency': 2, 'rate_limit_qps': 0.3,
                 'cooldown_seconds': 20, 'max_retries': 3}},
-    {'key': 'gitee', 'name': '模力方舟 Gitee AI（免费额度）', 'engine': 'cloud_free', 'sort_order': 40,
-     'remark': ('whisper-large-v3，国内直连快：免费体验令牌 100 次/天'
-                '（https://ai.gitee.com），长视频会超额，适合短音频与字幕抽查'),
-     'limits': {'concurrency': 2, 'cooldown_seconds': 30, 'max_retries': 2}},
     {'key': 'cloudflare', 'name': 'Cloudflare Workers AI（免费）', 'engine': 'cloud_free', 'sort_order': 50,
      'remark': ('whisper-large-v3-turbo，每天 1 万 neurons ≈ 3.5 小时音频；'
                 '端点需填 account_id（https://dash.cloudflare.com → Workers AI）'),
@@ -252,6 +258,28 @@ def seed_builtin_providers() -> int:
     if seeded:
         logger.info(f"已播种 {seeded} 个内置 ASR provider（从 config.py 迁移初始值）")
     return seeded
+
+
+# 已退役的内置 provider（2026-11-17，用户要求「清一下不能用的」）。
+# gitee（模力方舟）：实测该账号所有 ASR 模型都返回 400「无可用代金券」，免费额度未生效；
+# 服务既然用不了，留着只会被误选，连行一起清掉（含已填的 Key）。
+RETIRED_PROVIDERS = ('gitee',)
+
+
+def purge_retired_providers() -> int:
+    """删除已退役的内置 provider 行（幂等；只删 RETIRED_PROVIDERS 白名单，不动别的行）。"""
+    deleted = 0
+    conn = get_connection()
+    try:
+        for key in RETIRED_PROVIDERS:
+            cur = conn.execute("DELETE FROM asr_providers WHERE key = ?", (key,))
+            deleted += cur.rowcount or 0
+        conn.commit()
+    finally:
+        conn.close()
+    if deleted:
+        logger.info(f"已清理 {deleted} 个退役 ASR provider: {', '.join(RETIRED_PROVIDERS)}")
+    return deleted
 
 
 def ensure_builtin_providers() -> int:

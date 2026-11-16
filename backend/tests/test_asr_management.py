@@ -148,12 +148,19 @@ class TestSeedBuiltin:
         assert set(rows) == {item['key'] for item in asr_repo.BUILTIN_PROVIDERS}
         assert rows['mimo']['engine'] == 'cloud' and rows['mimo']['is_builtin'] == 1
         assert rows['xingchen']['engine'] == 'cloud_free' and rows['xingchen']['api'] == 'multipart'
-        # 2026-11-15 新增的三家免费服务商：都在免费槽位，且**不许插队**到现网默认（xingchen）之前
-        for key in ('groq', 'gitee', 'cloudflare'):
+        # 免费档新增服务商：都在免费槽位，且**不许插队**到现网默认（xingchen）之前
+        for key in ('groq', 'cloudflare'):
             assert rows[key]['engine'] == 'cloud_free'
             assert rows[key]['is_builtin'] == 1
             assert rows[key]['sort_order'] > rows['xingchen']['sort_order']
         assert rows['cloudflare']['api'] == 'cloudflare'
+        # 2026-11-17：阶跃两档在付费槽位（走 cloud 引擎），且排在 mimo 之后
+        assert rows['stepfun']['engine'] == 'cloud'
+        assert rows['stepfun']['api'] == 'multipart'
+        assert rows['stepfun3']['api'] == 'stepfun_sse'
+        assert rows['stepfun']['sort_order'] > rows['mimo']['sort_order']
+        # 退役的 gitee 不再播种
+        assert 'gitee' not in rows
 
     def test_free_providers_carry_rate_limit_presets(self):
         """免费档配额窄（Groq 20 RPM / Cloudflare 每天 1 万 neurons）：播种就带上限流初值。"""
@@ -178,6 +185,26 @@ class TestSeedBuiltin:
         row = asr_repo.get_provider('mimo')
         assert row['api_key'] == 'sk-from-config'
         assert row['endpoint'] == 'https://mimo.example.com/v1/chat/completions'
+
+
+class TestRetiredProviders:
+    """退役的内置 provider 必须能被清掉（用户要求「清一下不能用的」）。"""
+
+    def test_purge_deletes_retired_rows(self):
+        _clear_providers()
+        assert asr_repo.delete_provider('gitee') is False        # 内置不可删
+        asr_repo.add_provider(key='gitee', name='模力方舟', engine='cloud_free',
+                              api='multipart', endpoint='https://ai.gitee.com/v1',
+                              api_key='token', is_builtin=True)
+        assert asr_repo.purge_retired_providers() == 1
+        assert asr_repo.get_provider('gitee') is None
+
+    def test_purge_idempotent_and_keeps_others(self):
+        _clear_providers()
+        asr_repo.seed_builtin_providers()
+        before = {p['key'] for p in asr_repo.list_providers()}
+        assert asr_repo.purge_retired_providers() == 0
+        assert {p['key'] for p in asr_repo.list_providers()} == before
 
 
 class TestEnsureBuiltinProviders:
@@ -448,6 +475,121 @@ class TestLanguagePassthrough:
         captured.clear()
         assert cloud_asr.transcribe_file('a.mp3', provider='xingchen') == 'ok'
         assert 'language' not in captured
+
+
+class TestStepfunPosture:
+    """阶跃星辰两种姿势：transcriptions（2.5-asr）与 asr-sse（3-asr-max）。"""
+
+    class _Resp:
+        def __init__(self, status_code, text=''):
+            self.status_code = status_code
+            self.text = text
+
+        def json(self):
+            return {'text': self.text}
+
+    def test_transcriptions_sends_response_format_and_skips_language(self, monkeypatch, tmp_path):
+        """阶跃 transcriptions 的 response_format 是必填；且参数表里没有 language，不能多传。"""
+        from services import cloud_asr
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'x')
+        seen = {}
+
+        class _Client:
+            def __init__(self, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url, headers=None, files=None, data=None, json=None):
+                seen.update(data=data)
+                return TestStepfunPosture._Resp(200, 'hi')
+
+        monkeypatch.setattr(cloud_asr.httpx, 'Client', _Client)
+        cfg = {'endpoint': 'https://api.stepfun.com/v1/audio/transcriptions', 'api_key': 'k',
+               'api': 'multipart', 'model': 'stepaudio-2.5-asr', 'provider': 'stepfun',
+               'extra_form': {'response_format': 'json'}, 'language': 'zh'}
+        cloud_asr._do_request(cfg, str(audio), 5.0)
+        assert seen['data'] == {'model': 'stepaudio-2.5-asr', 'response_format': 'json'}
+
+    def _patch_sse(self, monkeypatch, lines, seen):
+        from services import cloud_asr
+
+        class _Stream:
+            status_code = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def iter_lines(self):
+                return iter(lines)
+
+            def read(self):
+                return b''
+
+        class _Client:
+            def __init__(self, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def stream(self, method, url, headers=None, json=None):
+                seen.update(url=url, headers=headers, json=json)
+                return _Stream()
+
+        monkeypatch.setattr(cloud_asr.httpx, 'Client', _Client)
+
+    def test_sse_reads_done_event(self, monkeypatch, tmp_path):
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'x')
+        seen = {}
+        self._patch_sse(monkeypatch, [
+            'event: message',
+            'data: {"type":"transcript.text.delta","delta":"你"}',
+            'data: {"type":"transcript.text.done","text":"你好世界"}',
+            'data: [DONE]',
+        ], seen)
+        from services import cloud_asr
+        cfg = {'endpoint': 'https://api.stepfun.com/v1/audio/asr/sse', 'api_key': 'k',
+               'api': 'stepfun_sse', 'model': 'stepaudio-3-asr-max', 'provider': 'stepfun3',
+               'language': 'zh'}
+        resp = cloud_asr._do_request(cfg, str(audio), 5.0)
+        assert resp.status_code == 200
+        assert cloud_asr._extract_asr_text('stepfun_sse', resp.json()) == '你好世界'
+        assert seen['json']['audio']['input']['transcription'] == {
+            'model': 'stepaudio-3-asr-max', 'enable_itn': True, 'language': 'zh'}
+        assert seen['headers']['Accept'] == 'text/event-stream'
+
+    def test_sse_without_done_text_falls_back_to_deltas(self, monkeypatch, tmp_path):
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'x')
+        self._patch_sse(monkeypatch, [
+            'data: {"type":"transcript.text.delta","delta":"甲"}',
+            'data: {"type":"transcript.text.delta","delta":"乙"}',
+        ], {})
+        from services import cloud_asr
+        cfg = {'endpoint': 'https://api.stepfun.com/v1/audio/asr/sse', 'api_key': 'k',
+               'api': 'stepfun_sse', 'model': 'stepaudio-3-asr-max', 'provider': 'stepfun3'}
+        resp = cloud_asr._do_request(cfg, str(audio), 5.0)
+        assert cloud_asr._extract_asr_text('stepfun_sse', resp.json()) == '甲乙'
+
+    def test_provider_cfg_exposes_extra_form(self):
+        from services import cloud_asr
+        cfg = cloud_asr._provider_cfg('stepfun')
+        assert cfg['extra_form'] == {'response_format': 'json'}
+        assert cfg['engine'] == 'cloud'
+        assert cloud_asr._provider_cfg('stepfun3')['api'] == 'stepfun_sse'
 
 
 class TestFreeProviderDefaults:

@@ -90,12 +90,19 @@ ASR_GROQ_ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions"
 ASR_GROQ_API_KEY = ""
 ASR_GROQ_MODEL = "whisper-large-v3-turbo"   # 想要更高准确率可改 whisper-large-v3（同额度）
 
-# 模力方舟 Gitee AI：whisper-large-v3，国内直连；免费体验令牌 100 次/天，适合短音频与字幕抽查
-# 密钥：https://ai.gitee.com（访问令牌页）
-ASR_GITEE_ENABLED = True
-ASR_GITEE_ENDPOINT = "https://ai.gitee.com/v1/audio/transcriptions"
-ASR_GITEE_API_KEY = ""
-ASR_GITEE_MODEL = "whisper-large-v3"
+# 阶跃星辰 StepAudio 2.5：0.15~0.45 元/小时（按量付费，走 OpenAI multipart，
+# 注意 response_format=json 是必填项）。密钥：https://platform.stepfun.com（API Keys）
+ASR_STEPFUN_ENABLED = True
+ASR_STEPFUN_ENDPOINT = "https://api.stepfun.com/v1/audio/transcriptions"
+ASR_STEPFUN_API_KEY = ""
+ASR_STEPFUN_MODEL = "stepaudio-2.5-asr"
+
+# 阶跃星辰 StepAudio 3 Max：¥7.50/小时，**2026-11-23 11:59 前限时免费**；
+# 只能走 SSE 接口（不在 /v1/audio/transcriptions 的模型列表里）
+ASR_STEPFUN3_ENABLED = True
+ASR_STEPFUN3_ENDPOINT = "https://api.stepfun.com/v1/audio/asr/sse"
+ASR_STEPFUN3_API_KEY = ""
+ASR_STEPFUN3_MODEL = "stepaudio-3-asr-max"
 
 # Cloudflare Workers AI：whisper-large-v3-turbo，每天 1 万 neurons（约 3.5 小时音频）
 # 端点必须把 <account_id> 换成你自己的账号 ID，模型名拼在路径里（不是表单字段）

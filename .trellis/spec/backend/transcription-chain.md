@@ -244,13 +244,17 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
 |---|---|---|---|---|
 | mimo（默认） | cloud | chat/completions + base64 input_audio（**禁带 text**） | ¥0.5/h | 10min 素材 9.4s，术语最准 |
 | xingchen | cloud_free | OpenAI multipart /audio/transcriptions（同旧 SenseVoice 接口） | **限时免费** | 单片 1.7~4.7s 稳定无抖动，原生标点 |
-| groq（2026-11-15） | cloud_free | OpenAI multipart | **免费**：2000 次/天、2h 音频/小时、8h/天、单文件 ≤25MB | 未实测（缺 Key）；whisper-large-v3-turbo 默认，可改 large-v3 |
-| gitee（2026-11-15） | cloud_free | OpenAI multipart | **免费额度**：体验令牌 100 次/天（国内直连） | 未实测（缺 Key）；whisper-large-v3 |
+| groq（2026-11-15） | cloud_free | OpenAI multipart | **免费**：2000 次/天、2h 音频/小时、8h/天、单文件 ≤25MB | 实测 30s 音频 2~3.4s；中文差（重复循环、核磁→贺赐/核词），只作英文首选 |
 | cloudflare（2026-11-15） | cloud_free | `cloudflare`：JSON + base64（模型名拼在端点路径） | **免费**：1 万 neurons/天 ≈ 3.5h | 未实测（缺 Key）；whisper-large-v3-turbo |
+| stepfun（2026-11-17） | cloud | OpenAI multipart（**`response_format` 必填**，且不接受 `language`） | ¥0.15~0.45/h（stepaudio-2.5-asr） | 真机 60s：2.0s / 314 字，标点与术语明显好于 XingChen |
+| stepfun3（2026-11-17） | cloud | `stepfun_sse`：JSON + base64 → SSE 事件流 | **限免至 2026-11-23 11:59**，之后 ¥7.50/h（stepaudio-3-asr-max） | 真机 60s：1.7s / 317 字，术语用字最准（彩超大夫 / 采两张图），保留口语不重写 |
 
 - 旧 SenseVoiceSmall 已退役（同基建单片 46~83s 排队抖动，服务端问题无参数解）。
-- provider 配置键：mimo=`ASR_CLOUD_*`；xingchen=`ASR_FREE_*`；groq/gitee/cloudflare =
-  `ASR_GROQ_*` / `ASR_GITEE_*` / `ASR_CF_*`（config.example.py 有模板；
+- **gitee（模力方舟）已退役并清库（2026-11-17）**：该账号所有 ASR 模型返回 400「无可用代金券」，
+  免费额度未生效；`asr_repo.RETIRED_PROVIDERS` + `purge_retired_providers()`（init_db 调用）
+  连行一起删掉，否则它会一直出现在管理页里被误选。
+- provider 配置键：mimo=`ASR_CLOUD_*`；xingchen=`ASR_FREE_*`；groq/cloudflare =
+  `ASR_GROQ_*` / `ASR_CF_*`；阶跃 = `ASR_STEPFUN_*` / `ASR_STEPFUN3_*`（config.example.py 有模板；
   现仅作 DB 缺行时的兜底与首次播种初始值）。**加一家免费服务商只改 `_FREE_PROVIDER_SPECS`
   + `BUILTIN_PROVIDERS` 两个声明表。**
 - **新 provider 的 sort_order 必须排在现网默认 xingchen（20）之后**（现为 30/40/50）：
@@ -350,10 +354,13 @@ mtime 比原始音频新，误捡 = 只转录 5 分钟且检查点恢复链失�
   c8 即 429 限流必须退避重试；¥0.79/h；10min 素材 33s。接入需新增 provider（api='dashscope'）。
 - XingChen 系其他模型（V3.2 普通版/Diarize 说话人分离版）同为 SiliconFlow multipart 接口，
   接入只需改 `ASR_FREE_MODEL` 或加 provider 配置，零代码。
-- **阶跃星辰 StepAudio 3（2026-11-15 查证，未接入）**：`stepaudio-3-asr-max` **限时免费至
-  2026-11-17 11:59（北京时间）**，之后 ¥7.50/小时（`stepaudio-2.5-asr` 为 ¥0.15/小时）；
-  端点 `POST /v1/audio/transcriptions` 同步返回全文，若确认字段为 `file`+`model`、响应 `{text}`
-  则可按 multipart 零代码接入。**注意限免窗口很短，过点即变最贵的档。**
+- **阶跃星辰（2026-11-17 已接入，取代上面「未接入」的旧结论）**：两点实测纠正——
+  ① `stepaudio-3-asr-max` **不在** `/v1/audio/transcriptions` 的模型列表里（那儿只列
+  `stepaudio-2.5-asr` / `step-asr`），3 Max 只能走 `/v1/audio/asr/sse`（JSON+base64，事件流，
+  `transcript.text.done.text` 取全文，无则拼 `delta`）；② 限免窗口官方已延长到
+  **2026-11-23 11:59:59**（不是 11-17），到期后 3 Max ¥7.50/h、2.5-asr ¥0.15~0.45/h。
+  transcriptions 端点的 `response_format` 是必填项，且参数表里没有 `language`——用
+  `_PROVIDER_EXTRA_FORM` / `_PROVIDER_NO_LANGUAGE` 两张表按 provider 控制，别全局加字段。
 
 ## 4. 分片级备用引擎补录（cloud_asr._rescue_failed_chunks，09-12 升级）
 

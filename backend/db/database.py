@@ -412,9 +412,14 @@ def _seed_builtin_asr_providers():
     随后 `ensure_builtin_providers()` 按 key 补齐**升级新增**的内置 provider
     （不覆盖已有行）——否则老库里永远看不到新加的免费档服务商。
     """
-    from db.asr_repo import ensure_builtin_providers, seed_builtin_providers
+    from db.asr_repo import (
+        ensure_builtin_providers,
+        purge_retired_providers,
+        seed_builtin_providers,
+    )
     seed_builtin_providers()
     ensure_builtin_providers()
+    purge_retired_providers()
 
 
 def _seed_summary_types():
