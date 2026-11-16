@@ -19,6 +19,10 @@ import sys
 import time
 from pathlib import Path
 
+# Windows 控制台默认 GBK，provider 名称里的 ¥ / 中文会直接抛 UnicodeEncodeError 中断横评
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BACKEND_DIR))
 
