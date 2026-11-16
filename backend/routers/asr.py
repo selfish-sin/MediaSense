@@ -73,10 +73,14 @@ def recommended_engine() -> str:
 
     优先级：
     ① 用户在管理页显式设置的 `asr_default_engine`——但可用性约束下**只降不升**
-       （设了免费档而它不可用 → 落 local，绝不自动转付费，与回退链成本不变量一致）
+       （设了付费档而它不可用 → 免费档 → local；设了免费档而它不可用 → local，
+       绝不自动转付费，与回退链成本不变量一致）
     ② 未设置 → 免费档已配置走 `cloud_free`（"免费使用"是默认路径）
-    ③ 否则付费档已配置走 `cloud`
-    ④ 都不可用走 `local`（Whisper 保底；`firered` 不参与**自动**推荐，避免默认触发 1.1GB 下载）
+    ③ 否则走 `local`（Whisper 保底；`firered` 不参与**自动**推荐，避免默认触发 1.1GB 下载）
+
+    ★ 不变量：付费档只能由用户**显式设为默认**（`asr_default_engine == 'cloud'`）。
+      未设置偏好时即使付费档已配置也不推荐它——否则免费 Key 一失效就静默扣费
+      （2026-09-15 付费污染事故的整改口径，见 docs/context-changelog.md）。
     """
     cloud_key = provider_for_engine('cloud')
     free_key = provider_for_engine('cloud_free')
@@ -92,11 +96,8 @@ def recommended_engine() -> str:
         if cloud_ok:
             return 'cloud'
         return 'cloud_free' if free_ok else 'local'
-    if free_ok:
-        return 'cloud_free'
-    if cloud_ok:
-        return 'cloud'
-    return 'local'
+    # 未设置偏好：只推免费档。付费档必须由用户显式设为默认（见上方不变量）
+    return 'cloud_free' if free_ok else 'local'
 
 
 def _settings() -> dict:

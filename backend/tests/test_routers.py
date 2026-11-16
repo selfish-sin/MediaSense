@@ -2082,11 +2082,11 @@ class TestAsrStatusRouter:
         self._set_paid_cfg(monkeypatch, False)
         assert client.get("/api/asr/status").json()["recommended_engine"] == "cloud_free"
 
-    def test_recommended_engine_paid_when_free_missing(self, client, monkeypatch):
-        """免费档不可用但付费档可用 → cloud（用户配置付费即接受兜底）。"""
+    def test_recommended_engine_never_auto_paid(self, client, monkeypatch):
+        """未设置偏好 + 免费档不可用 → local：付费档只能显式设为默认（成本不变量）。"""
         self._set_free_cfg(monkeypatch, False)
         self._set_paid_cfg(monkeypatch, True)
-        assert client.get("/api/asr/status").json()["recommended_engine"] == "cloud"
+        assert client.get("/api/asr/status").json()["recommended_engine"] == "local"
 
     def test_recommended_engine_local_when_none(self, client, monkeypatch):
         """云端全不可用 → local 保底（firered 不参与推荐，不默认触发下载）。"""
