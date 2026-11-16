@@ -121,6 +121,14 @@ export const useSettingsStore = defineStore('settings', () => {
   // 免费云端（engine=cloud_free，XingChen Ultra）；本地 FireRedASR 模型就绪状态
   const freeCloudAvailable = ref(false)
   const fireredReady = ref(false)
+  // 云端 provider 画像（工作台引擎下拉用）：槽位内**实际生效**的 provider 名/key + 全部 provider（脱敏）。
+  // 槽位内只有 enabled 且 sort_order 最小者生效，其余是备选——不在下拉里露出备选，
+  // 用户新增 provider 后会以为「加了没生效」（实际是被排序挡住）。
+  const cloudAsrProviderName = ref('')
+  const freeAsrProviderName = ref('')
+  const cloudProviderKey = ref('')
+  const freeProviderKey = ref('')
+  const asrProviders = ref([])
 
   // 功能开关
   const doSummary = ref(true)
@@ -266,6 +274,12 @@ export const useSettingsStore = defineStore('settings', () => {
       cloudAsrModel.value = res.model || ''
       freeCloudAvailable.value = !!res.free_configured
       fireredReady.value = !!res.firered_ready
+      // 生效 provider 名 + 全部云端 provider（槽位内排序第一者生效，其余为备选）
+      cloudAsrProviderName.value = res.provider_name || ''
+      freeAsrProviderName.value = res.free_provider_name || ''
+      cloudProviderKey.value = res.cloud_provider_key || ''
+      freeProviderKey.value = res.free_provider_key || ''
+      asrProviders.value = Array.isArray(res.providers) ? res.providers : []
       // ★ 默认引擎策略单点在后端（routers/asr.py recommended_engine）：
       //   前端只消费者——用户未手动动过引擎时才消费推荐值（免费优先），手选不被覆盖
       const recommended = res.recommended_engine
@@ -276,6 +290,13 @@ export const useSettingsStore = defineStore('settings', () => {
     } catch (err) {
       console.error('加载云端 ASR 状态失败:', err)
       cloudAsrAvailable.value = false
+      freeCloudAvailable.value = false
+      // 状态未知时不能留着上一次的 provider 画像（"假就绪"：显示着已删/已停用的 provider）
+      cloudAsrProviderName.value = ''
+      freeAsrProviderName.value = ''
+      cloudProviderKey.value = ''
+      freeProviderKey.value = ''
+      asrProviders.value = []
       // 状态不可用（后端未起/网络异常）：保守落 local，不猜云端（更不猜付费档）
       if (!engineTouched.value) {
         advancedOptions.value.transcribe_engine = 'local'
@@ -405,6 +426,11 @@ export const useSettingsStore = defineStore('settings', () => {
     cloudAsrModel,
     freeCloudAvailable,
     fireredReady,
+    cloudAsrProviderName,
+    freeAsrProviderName,
+    cloudProviderKey,
+    freeProviderKey,
+    asrProviders,
     doSummary,
     jobGoal,
     subtitleSource,

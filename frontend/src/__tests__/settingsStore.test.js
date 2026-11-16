@@ -241,6 +241,39 @@ describe('settingsStore 配置加载失败可见（U6）', () => {
     await store.loadCloudAsrStatus()
     expect(store.asrStatusError).toBe('')
   })
+
+  it('云端 provider 画像：暴露生效 provider 名/key 与全部 provider（备选可见）', async () => {
+    apiMocks.status.mockResolvedValue({
+      cloud_configured: true, free_configured: true, firered_ready: false,
+      recommended_engine: 'cloud_free',
+      provider_name: '小米 MiMo-ASR（付费）',
+      free_provider_name: '硅基流动 XingChen（免费）',
+      cloud_provider_key: 'mimo',
+      free_provider_key: 'xingchen',
+      providers: [
+        { key: 'mimo', name: '小米 MiMo-ASR（付费）', engine: 'cloud', enabled: true, configured: true, sort_order: 10 },
+        { key: 'stepfun3', name: '阶跃 StepAudio 3 Max', engine: 'cloud', enabled: true, configured: true, sort_order: 30 },
+      ],
+    })
+    const store = useSettingsStore()
+    await store.loadCloudAsrStatus()
+    expect(store.cloudAsrProviderName).toBe('小米 MiMo-ASR（付费）')
+    expect(store.freeAsrProviderName).toBe('硅基流动 XingChen（免费）')
+    expect(store.cloudProviderKey).toBe('mimo')
+    expect(store.asrProviders.map((p) => p.key)).toEqual(['mimo', 'stepfun3'])
+  })
+
+  it('ASR 状态失败：清空 provider 画像，不留上一次的假就绪', async () => {
+    apiMocks.status.mockRejectedValue(new Error('Network Error'))
+    const store = useSettingsStore()
+    store.asrProviders = [{ key: 'stale' }]
+    store.cloudAsrProviderName = '已删掉的 provider'
+    await store.loadCloudAsrStatus()
+    expect(store.asrProviders).toEqual([])
+    expect(store.cloudAsrProviderName).toBe('')
+    expect(store.cloudProviderKey).toBe('')
+    expect(store.freeCloudAvailable).toBe(false)
+  })
 })
 
 // ── 工作台偏好（U9，2026-11-02）──

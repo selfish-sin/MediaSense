@@ -697,6 +697,24 @@ class TestOverviewRouter:
         assert set(engines) == {'local', *la.LOCAL_ENGINE_KEYS}
         assert engines['firered']['ready'] is True
 
+    def test_status_exposes_cloud_providers_without_keys(self, client, monkeypatch):
+        """工作台下拉：给出槽位生效 key + 全部 provider 精简列表，绝不带 api_key。"""
+        _clear_providers()
+        _stub_local(monkeypatch)
+        asr_repo.add_provider(key='mimo', name='小米 MiMo（付费）', engine='cloud',
+                              endpoint='https://m.com/v1/chat/completions', api_key='sk-paid',
+                              sort_order=10)
+        asr_repo.add_provider(key='stepfun3', name='阶跃 3 Max', engine='cloud',
+                              endpoint='https://s.com/v1/audio/asr/sse', api_key='sk-step',
+                              sort_order=30)
+        data = client.get('/api/asr/status').json()
+        assert data['cloud_provider_key'] == 'mimo'
+        assert data['provider_name'] == '小米 MiMo（付费）'
+        by_key = {p['key']: p for p in data['providers']}
+        assert by_key['stepfun3']['engine'] == 'cloud'
+        assert by_key['stepfun3']['configured'] is True
+        assert all('api_key' not in p for p in data['providers'])
+
     def test_overview_flags_broken_key(self, client, monkeypatch):
         """历史污染的脱敏串（含 ****）必须标 key_broken，让用户重新粘贴真密钥。"""
         _clear_providers()

@@ -39,6 +39,27 @@ const engineHint = computed(() => {
   }
   return settings.cloudAsrAvailable ? '' : '云端未配置：到「模型管理 → ASR 模型」填 Key'
 })
+// ── 云端下拉标签：按**槽位内实际生效的 provider** 渲染 ──
+// 此前写死 "云端 MiMo-ASR" / "云端 XingChen（免费）"，用户在模型管理页新增的
+// StepAudio / Groq / Cloudflare 永远不可能出现在下拉里（值只有 4 个引擎槽位），
+// 看起来就像"加了没生效"。槽位语义：同一 engine 内 enabled + sort_order 最小者生效。
+const paidEngineLabel = computed(() =>
+  settings.cloudAsrProviderName ? `云端 · ${settings.cloudAsrProviderName}` : '云端（收费）')
+const freeEngineLabel = computed(() =>
+  settings.freeAsrProviderName ? `云端 · ${settings.freeAsrProviderName}` : '云端（免费）')
+// 同槽位的备选 provider（已配置但排序不在第一）：不列出来，用户会以为新增的模型丢了
+const engineSlotHint = computed(() => {
+  const engine = settings.advancedOptions.transcribe_engine
+  if (engine !== 'cloud' && engine !== 'cloud_free') return ''
+  const activeKey = engine === 'cloud' ? settings.cloudProviderKey : settings.freeProviderKey
+  const activeName = engine === 'cloud' ? settings.cloudAsrProviderName : settings.freeAsrProviderName
+  const backups = (settings.asrProviders || [])
+    .filter((p) => p.engine === engine && p.enabled && p.configured && p.key !== activeKey)
+    .map((p) => p.name || p.key)
+  if (!backups.length) return ''
+  const head = activeName ? `当前生效：${activeName}。` : ''
+  return `${head}备选（模型管理页排序第一才生效）：${backups.join('、')}`
+})
 // ★ 说话人分离仅本地 Whisper 支持：其它引擎下开关**禁用**（此前仍可开，
 //   用户以为生效了其实被后端忽略——「能点但没用的开关」比隐藏更糟）
 const speakerSupported = computed(() => {
@@ -91,12 +112,13 @@ const transcribeLanguageHint = computed(() => {
               class="adv-field-control"
               @change="settings.touchEngine()"
             >
-              <el-option label="云端 MiMo-ASR" value="cloud" :disabled="!settings.cloudAsrAvailable" />
-              <el-option label="云端 XingChen（免费）" value="cloud_free" :disabled="!settings.freeCloudAvailable" />
+              <el-option :label="paidEngineLabel" value="cloud" :disabled="!settings.cloudAsrAvailable" />
+              <el-option :label="freeEngineLabel" value="cloud_free" :disabled="!settings.freeCloudAvailable" />
               <el-option label="本地 FireRedASR" value="firered" />
               <el-option label="本地 Whisper" value="local" />
             </el-select>
             <p v-if="engineHint" class="adv-field-hint">{{ engineHint }}</p>
+            <p v-if="engineSlotHint" class="adv-field-hint">{{ engineSlotHint }}</p>
           </div>
           <template v-if="settings.advancedOptions.transcribe_engine === 'local'">
             <div class="adv-field">

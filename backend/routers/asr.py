@@ -120,6 +120,26 @@ def _local_engines_brief() -> list:
     return out
 
 
+def _cloud_providers_brief() -> list:
+    """工作台引擎下拉用：云端 provider 精简列表（**脱敏，不含 api_key**）。
+
+    槽位语义：同一 engine 内 `enabled` 且 `sort_order` 最小者生效，其余只是备选
+    （`asr_repo.get_provider_for_engine` 的 LIMIT 1）。前端据此把"备选"显式列出来，
+    否则用户加了 provider 却在下拉里看不到，会误以为没生效。
+    """
+    out = []
+    for p in asr_repo.list_providers():
+        out.append({
+            'key': p.get('key') or '',
+            'name': p.get('name') or p.get('key') or '',
+            'engine': p.get('engine') or 'cloud',
+            'enabled': bool(p.get('enabled')),
+            'configured': bool(p.get('enabled') and p.get('endpoint') and p.get('api_key')),
+            'sort_order': int(p.get('sort_order') or 0),
+        })
+    return out
+
+
 def _whisper_entry() -> dict:
     """Whisper 引擎条目（4 档不属引擎注册表：它是独立模型族，档位明细在 whisper 段单列）"""
     from config import LOCAL_MODEL_DIRS
@@ -196,6 +216,11 @@ async def asr_status():
         "default_engine": asr_repo.get_default_engine(),
         # 本地下拉按就绪态展示（工作台引擎下拉用；只做文件存在性检查，不遍历磁盘大小）
         "local_engines": _local_engines_brief(),
+        # 云端下拉用：槽位内**实际生效**的 provider key + 全部云端 provider（脱敏）
+        # —— 下拉标签按生效 provider 名渲染，备选在提示里列出（见 _cloud_providers_brief）
+        "cloud_provider_key": cloud_key or '',
+        "free_provider_key": free_key or '',
+        "providers": _cloud_providers_brief(),
     }
 
 
