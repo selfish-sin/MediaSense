@@ -406,6 +406,23 @@ class TestEngineRouting:
         assert m.call_args.kwargs.get('provider') == 'xingchen'
         w.assert_not_called()
 
+    def test_explicit_provider_override_routes_to_that_provider(self, monkeypatch):
+        """工作台直选 provider：`cloud_free::groq` 必须把 groq 传给云端调用（不能被语种偏好顶掉）。"""
+        import services.cloud_asr as ca
+        monkeypatch.setattr(ca, 'cloud_asr_configured',
+                            lambda provider='mimo': provider in ('xingchen', 'groq'))
+        monkeypatch.setattr(
+            ca, 'resolve_provider_override',
+            lambda engine, provider: provider
+            if (engine, provider) == ('cloud_free', 'groq') else '')
+        m = MagicMock(return_value=('g.srt', 'g.txt', 2))
+        monkeypatch.setattr(ca, 'transcribe_audio_cloud', m)
+        with patch('services.transcriber._transcribe_sync_single') as w:
+            result = _transcribe_sync('a.wav', engine='cloud_free', asr_provider='groq')
+        assert result == ('g.srt', 'g.txt', 2)
+        assert m.call_args.kwargs.get('provider') == 'groq'
+        w.assert_not_called()
+
     # ── firered（本地 FireRedASR2-AED）路由 ──
 
     def test_firered_success_short_circuits_whisper(self, monkeypatch):

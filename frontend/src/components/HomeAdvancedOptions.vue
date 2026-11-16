@@ -27,9 +27,29 @@ const correctModelPlaceholder = computed(() => {
 })
 
 // ── 转录引擎相关的提示文案（cloud/cloud_free/firered/local） ──
+// 值可能是 `engine::provider` 复合值（工作台直选具体服务商）；下方判断一律用 baseEngine，
+// 否则复合值匹配不上任何分支 → 提示文案串档、说话人开关误开放
+const baseEngine = computed(() =>
+  String(settings.advancedOptions.transcribe_engine || '').split('::')[0])
+const selectedProviderKey = computed(() => {
+  const v = String(settings.advancedOptions.transcribe_engine || '')
+  const i = v.indexOf('::')
+  return i >= 0 ? v.slice(i + 2) : ''
+})
+// 可按槽位直选的服务商（只列已启用且端点/密钥齐全的；未配置的不给假选项）
+const freeProviders = computed(() =>
+  (settings.asrProviders || []).filter((p) => p.engine === 'cloud_free' && p.enabled && p.configured))
+const paidProviders = computed(() =>
+  (settings.asrProviders || []).filter((p) => p.engine === 'cloud' && p.enabled && p.configured))
+// 「自动」项：跟随槽位排序第一（后端 provider_for_engine 的默认行为）
+const freeAutoLabel = computed(() =>
+  settings.freeAsrProviderName ? `自动（当前：${settings.freeAsrProviderName}）` : '自动（槽位首选）')
+const paidAutoLabel = computed(() =>
+  settings.cloudAsrProviderName ? `自动（当前：${settings.cloudAsrProviderName}）` : '自动（槽位首选）')
+
 // 引擎异常状态提示（未配置/需下载时显示，正常为空不渲染）
 const engineHint = computed(() => {
-  const engine = settings.advancedOptions.transcribe_engine
+  const engine = baseEngine.value
   if (engine === 'firered') {
     return settings.fireredReady ? '' : '首次使用将自动下载约 1.1GB 模型'
   }
@@ -39,41 +59,34 @@ const engineHint = computed(() => {
   }
   return settings.cloudAsrAvailable ? '' : '云端未配置：到「模型管理 → ASR 模型」填 Key'
 })
-// ── 云端下拉标签：按**槽位内实际生效的 provider** 渲染 ──
-// 此前写死 "云端 MiMo-ASR" / "云端 XingChen（免费）"，用户在模型管理页新增的
-// StepAudio / Groq / Cloudflare 永远不可能出现在下拉里（值只有 4 个引擎槽位），
-// 看起来就像"加了没生效"。槽位语义：同一 engine 内 enabled + sort_order 最小者生效。
-const paidEngineLabel = computed(() =>
-  settings.cloudAsrProviderName ? `云端 · ${settings.cloudAsrProviderName}` : '云端（收费）')
-const freeEngineLabel = computed(() =>
-  settings.freeAsrProviderName ? `云端 · ${settings.freeAsrProviderName}` : '云端（免费）')
-// 同槽位的备选 provider（已配置但排序不在第一）：不列出来，用户会以为新增的模型丢了
+// 槽位提示：选了具体服务商 → 说明失败策略；选自动 → 显示当前生效者 + 可直选
 const engineSlotHint = computed(() => {
-  const engine = settings.advancedOptions.transcribe_engine
+  const engine = baseEngine.value
   if (engine !== 'cloud' && engine !== 'cloud_free') return ''
-  const activeKey = engine === 'cloud' ? settings.cloudProviderKey : settings.freeProviderKey
+  const list = engine === 'cloud' ? paidProviders.value : freeProviders.value
+  if (selectedProviderKey.value) {
+    const picked = list.find((p) => p.key === selectedProviderKey.value)
+      || (settings.asrProviders || []).find((p) => p.key === selectedProviderKey.value)
+    return `已指定 ${picked?.name || selectedProviderKey.value}；失败按回退链降级`
+      + '（若它被停用或密钥不全，则回落到槽位首选）'
+  }
+  if (!list.length) return ''
   const activeName = engine === 'cloud' ? settings.cloudAsrProviderName : settings.freeAsrProviderName
-  const backups = (settings.asrProviders || [])
-    .filter((p) => p.engine === engine && p.enabled && p.configured && p.key !== activeKey)
-    .map((p) => p.name || p.key)
-  if (!backups.length) return ''
   const head = activeName ? `当前生效：${activeName}。` : ''
-  return `${head}备选（模型管理页排序第一才生效）：${backups.join('、')}`
+  return `${head}可在下拉里直选具体服务商；选「自动」则跟随槽位排序第一`
 })
 // ★ 说话人分离仅本地 Whisper 支持：其它引擎下开关**禁用**（此前仍可开，
 //   用户以为生效了其实被后端忽略——「能点但没用的开关」比隐藏更糟）
-const speakerSupported = computed(() => {
-  const engine = settings.advancedOptions.transcribe_engine
-  return !['cloud', 'cloud_free', 'firered'].includes(engine)
-})
+const speakerSupported = computed(() =>
+  !['cloud', 'cloud_free', 'firered'].includes(baseEngine.value))
 const speakerDiarizationDesc = computed(() => {
-  const engine = settings.advancedOptions.transcribe_engine
+  const engine = baseEngine.value
   if (engine === 'cloud' || engine === 'cloud_free') return '云端引擎暂不支持；切到「本地 Whisper」后才能开'
   if (engine === 'firered') return 'FireRedASR 暂不支持；切到「本地 Whisper」后才能开'
   return '区分不同发言人'
 })
 const transcribeLanguageHint = computed(() => {
-  const engine = settings.advancedOptions.transcribe_engine
+  const engine = baseEngine.value
   if (engine === 'cloud' || engine === 'cloud_free') return '云端自动识别语种，此设置仅本地转录生效'
   if (engine === 'firered') return '支持中英，自动识别'
   return '外文视频请改对应语言'
@@ -112,8 +125,18 @@ const transcribeLanguageHint = computed(() => {
               class="adv-field-control"
               @change="settings.touchEngine()"
             >
-              <el-option :label="paidEngineLabel" value="cloud" :disabled="!settings.cloudAsrAvailable" />
-              <el-option :label="freeEngineLabel" value="cloud_free" :disabled="!settings.freeCloudAvailable" />
+              <el-option-group label="云端 · 免费">
+                <el-option :label="freeAutoLabel" value="cloud_free"
+                           :disabled="!settings.freeCloudAvailable" />
+                <el-option v-for="p in freeProviders" :key="p.key"
+                           :label="p.name || p.key" :value="'cloud_free::' + p.key" />
+              </el-option-group>
+              <el-option-group label="云端 · 收费">
+                <el-option :label="paidAutoLabel" value="cloud"
+                           :disabled="!settings.cloudAsrAvailable" />
+                <el-option v-for="p in paidProviders" :key="p.key"
+                           :label="p.name || p.key" :value="'cloud::' + p.key" />
+              </el-option-group>
               <el-option label="本地 FireRedASR" value="firered" />
               <el-option label="本地 Whisper" value="local" />
             </el-select>

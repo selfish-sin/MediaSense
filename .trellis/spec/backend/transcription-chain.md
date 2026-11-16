@@ -138,10 +138,13 @@ extract_bilibili_subtitles
 ## 2. 引擎路由（单点：transcriber._transcribe_sync，勿散落）
 
 ```
-选项流：前端 settingsStore.advancedOptions.transcribe_engine（cloud/cloud_free/firered/local 四态下拉）
-  → submit 整包进 options → main.py 白名单校验（非法值归一 'cloud'）
+选项流：前端 settingsStore.advancedOptions.transcribe_engine
+        （四态槽位 cloud/cloud_free/firered/local；云端可加 `::provider` 直选具体服务商）
+  → submit 整包进 options
+  → main.resolve_transcribe_engine（取槽位；缺省/非法值走推荐）
+    + main.resolve_asr_provider（校验 `::provider`：槽位一致 + 已启用 + 端点密钥齐全）
   → transcriber.transcribe_audio（async 壳：进度队列桥接 + 线程池，无路由逻辑）
-  → _transcribe_sync（回退链循环）
+  → _transcribe_sync（回退链循环）→ _transcribe_by_engine(asr_provider=...)
 ```
 
 **provider 配置来源（2026-09-15 起，勿回退成 config 硬编码）**：云端 provider 落
@@ -149,7 +152,8 @@ extract_bilibili_subtitles
 `cloud_asr._provider_cfg(key)` 读取——**DB 优先、config.py 兜底**（表为空/未初始化时行为与改造前
 完全一致，可平滑回滚）。`engine` 字段是回退链**槽位**（cloud / cloud_free），一个槽位可挂多个
 provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点函数
-`cloud_asr.provider_for_engine(engine)` → `asr_repo.get_provider_for_engine`。
+`cloud_asr.provider_for_engine(engine, language, override)` → `asr_repo.get_provider_for_engine`；
+`override`（工作台直选的 `engine::provider`）经 `cloud_asr.resolve_provider_override` 校验通过时优先。
 改 provider 配置**无需重启服务**。旧 config.py 里已填的 endpoint/model/api_key 在首次
 `init_db()` 时一次性迁入 DB（播种仅发生在表为空时）。
 
@@ -455,7 +459,7 @@ Whisper **base 是链路里最弱一环**（`asr_whisper_model` 未设置时即�
 | `download_video(max_seconds)` | 无 | 只取开头 N 秒片段（抽查用 90s；失败自动回退完整下载） |
 | `transcribe_language`（options） | 'zh' | 云端忽略但影响本地兜底与字幕抽查 |
 | `asr_default_engine`（app_settings） | 空 | 用户设置的默认转录引擎（空=按免费优先自动推荐）；可用性不足时只降不升 |
-| `transcribe_engine`（options） | 无 | 任务级引擎；**缺省/非法值 → 推荐引擎（免费优先），绝不落付费档**（`main.resolve_transcribe_engine` 单点） |
+| `transcribe_engine`（options） | 无 | 任务级引擎；**缺省/非法值 → 推荐引擎（免费优先），绝不落付费档**（`main.resolve_transcribe_engine` 单点）。可带 `::provider` 直选服务商（`main.resolve_asr_provider` 校验，槽位不符/未配置则回落槽位首选） |
 | `provider`（云端调用） | 无 | **缺省 → 只挑免费槽位**；无免费档即抛 ConfigError（付费档必须显式传入） |
 | `asr_whisper_model`（app_settings） | base | 默认 Whisper 档位（模型管理页可改；未设置回退 config.DEFAULT_WHISPER_MODEL） |
 | `asr_whisper_device`（app_settings） | auto | 转录设备（auto/cuda/cpu；任务 options 仍可逐任务覆盖） |
@@ -774,7 +778,8 @@ test_refresh_token_never_sent_as_cookie`。
 ## 9. ASR 结果缓存身份（2026-10-07）
 
 `transcribe_audio` 的 v2 缓存键纳入请求模型档位、语言/说话人、设备/平台、回退链 provider
-白名单配置与本地模型文件签名；旧四要素键不再读取。身份由 `_transcription_cache_key` 单点生成，
+白名单配置、**工作台指定的具体 provider（`asr_provider`，2026-11-17：换 provider 必须换身份，
+否则会拿 Groq 的缓存冒充 XingChen 的结果）**与本地模型文件签名；旧四要素键不再读取。身份由 `_transcription_cache_key` 单点生成，
 一次调用读写共用；配置不含 API Key。整体回退到其它引擎的结果可正常交付，但不存成首选缓存，
 避免临时故障恢复后仍锁定 Whisper。`execution_state['engine']` 表示成功的整体引擎，
 不表示云端逐片补录来源；三元返回值不变。完整签名、错误矩阵和回归要求见

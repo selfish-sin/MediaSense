@@ -860,8 +860,13 @@ def _transcribe_by_engine(
     cancel_check,
     device: str,
     bypass_cache: bool = False,
+    asr_provider: str = '',
 ) -> Tuple[str, str, int]:
-    """单引擎尝试（不处理回退）。未知引擎一律按 cloud。"""
+    """单引擎尝试（不处理回退）。未知引擎一律按 cloud。
+
+    asr_provider：工作台直选的具体 provider（来自 `engine::provider` 复合值）。
+    只在它属于当前槽位时生效；回退到别的槽位时会被 provider_for_engine 忽略。
+    """
     if engine in _LOCAL_ONNX_ENGINES:
         # 惰性导入避免循环依赖（local_asr → cloud_asr → 本模块）。
         # 模型缺失时按需下载——只有用户显式选择该引擎才会走到这里
@@ -891,7 +896,7 @@ def _transcribe_by_engine(
     # cloud / cloud_free：槽位 → 运行时首选 provider（模型管理页可增删/启停）；
     # 无可用 provider 或未配置密钥即视为该引擎失败，交给回退链（勿硬编码 provider 名）
     from services import cloud_asr
-    provider = cloud_asr.provider_for_engine(engine, language=language)
+    provider = cloud_asr.provider_for_engine(engine, language=language, override=asr_provider)
     if not provider or not cloud_asr.cloud_asr_configured(provider):
         raise Exception(
             f'{engine_label(engine)} 无可用 provider（未配置或已停用）——'
@@ -919,10 +924,13 @@ def _transcribe_sync(
     engine: str = 'cloud_free',
     execution_state: Optional[dict] = None,
     bypass_cache: bool = False,
+    asr_provider: str = '',
 ) -> Tuple[str, str, int]:
     """同步转录入口（引擎路由递归回退 + Whisper 长音频分片）
 
     engine: 'cloud' | 'cloud_free' | 'firered' | 'local'（缺省/非法值按 cloud_free）
+    asr_provider: 工作台直选的具体 provider（`engine::provider` 复合值已由调用方拆出）；
+    仅作用于它所属槽位，回退到其他槽位时自动忽略。
     ★ 缺省与非法值都落**免费档**链：付费档（cloud）只能由用户显式选择触发，
     缺省值绝不隐式付费（历史泄漏：漏传 engine → 默认 cloud=MiMo 付费）。
     回退链：cloud → cloud_free → firered(模型就绪时) → local；cloud_free → firered → local；
@@ -938,6 +946,7 @@ def _transcribe_sync(
                 speaker_diarization=speaker_diarization, language=language,
                 progress_callback=progress_callback, cancel_check=cancel_check,
                 device=device, bypass_cache=bypass_cache,
+                asr_provider=asr_provider,
             )
             if execution_state is not None:
                 execution_state['engine'] = eng
@@ -1104,11 +1113,15 @@ def transcribe_audio_sample(audio_path: str, max_seconds: float = 90.0, language
 
 
 def _transcription_cache_key(audio_path, engine, language, speaker_diarization,
-                             model_size, platform, device):
-    """只记录影响识别结果的上下文，配置白名单不包含密钥。在线程内计算。"""
+                             model_size, platform, device, asr_provider=''):
+    """只记录影响识别结果的上下文，配置白名单不包含密钥。在线程内计算。
+
+    asr_provider 必须参与身份：指定 Groq 与指定 XingChen 的识别结果可能不同，
+    不区分会拿 A 的缓存冒充 B 的结果（且用户以为换了引擎却没生效）。
+    """
     from services import ai_cache, cloud_asr, local_asr
 
-    chain = _FALLBACK_CHAINS[engine]
+    chain = _FALLBACK_CHAINS.get(engine, _FALLBACK_CHAINS['cloud_free'])
     providers = []
     models = []
 
@@ -1122,7 +1135,7 @@ def _transcription_cache_key(audio_path, engine, language, speaker_diarization,
 
     for candidate in chain:
         if candidate in ('cloud', 'cloud_free'):
-            provider = cloud_asr.provider_for_engine(candidate)
+            provider = cloud_asr.provider_for_engine(candidate, override=asr_provider)
             cfg = cloud_asr._provider_cfg(provider) if provider else {}
             providers.append({
                 'engine': candidate, 'key': provider,
@@ -1153,6 +1166,7 @@ async def transcribe_audio(
     device: str = 'auto',
     engine: str = 'cloud_free',
     bypass_cache: bool = False,
+    asr_provider: str = '',
     info: Optional[dict] = None,
 ) -> Tuple[str, str, int]:
     """
@@ -1163,6 +1177,10 @@ async def transcribe_audio(
 
     bypass_cache（2026-10-06）：True 跳过 ASR 缓存**读取**（用户勾了"忽略缓存"，
     缓存不全/有害时强制重新识别）；重新生成的结果仍回写缓存池修复旧条目。
+
+    asr_provider（2026-11-17）：工作台直选的具体云端 provider（调用方已从
+    `engine::provider` 复合值拆出并校验）；空串 = 用槽位首选。参与缓存身份，
+    换 provider 不会命中上一个 provider 的结果。
 
     info（2026-10-07 结果可解释性）：可选出参 dict，成功路径回填本次识别的来源信息——
     engine（实际整体引擎）/ engine_label / requested_engine / cache（hit|miss|bypassed）/
@@ -1175,6 +1193,10 @@ async def transcribe_audio(
         from socket_handlers import emit_progress, emit_log
         # 引擎标签单一事实源：engine_label() → _ENGINE_LABELS（四态 cloud/cloud_free/firered/local）
         label = engine_label(engine)
+        if asr_provider:
+            # 指定了具体 provider 时把名字也打进日志，避免"选了 Groq 却看不出跑的是谁"
+            from services.cloud_asr import provider_label
+            label = f'{label} / {provider_label(asr_provider)}'
         await emit_progress(sio, job_id, 'transcribe', 0, f'正在初始化转录（引擎: {label}, 模型: {model_size}, 语言: {language or "自动检测"}）...')
         await emit_log(sio, job_id, f'🎬 开始转录 | 音频: {Path(audio_path).name} | 引擎: {label} | 模型: {model_size} | 语言: {language or "自动检测"}')
 
@@ -1188,7 +1210,7 @@ async def transcribe_audio(
         try:
             cache_key = await asyncio.to_thread(
                 _transcription_cache_key, audio_path, engine, language, bool(speaker_diarization),
-                model_size, platform, device,
+                model_size, platform, device, asr_provider,
             )
         except Exception as e:
             logger.warning(f'转录缓存身份生成失败（本次跳过缓存）: {e}')
@@ -1298,6 +1320,7 @@ async def transcribe_audio(
             engine=engine,
             execution_state=execution_state,
             bypass_cache=bypass_cache,
+            asr_provider=asr_provider,
         )
     finally:
         # 通知 reader 排空后退出；超时则 cancel 兜底

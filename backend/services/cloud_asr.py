@@ -368,12 +368,41 @@ def _lang_preferred_provider(engine: str, language: Optional[str]) -> Optional[s
     return None
 
 
-def provider_for_engine(engine: str, language: Optional[str] = None) -> Optional[str]:
+def resolve_provider_override(engine: str, provider: str) -> str:
+    """复合值 `engine::provider` 里的 provider 校验（工作台直选具体服务商用）。
+
+    只有「存在 + 属于该槽位 + 已启用 + 端点/密钥齐全」才生效；否则返回空串，
+    由调用方回落到槽位首选，并打 warning——不静默丢弃用户选择，也不静默换成别的服务商。
+    """
+    if not provider:
+        return ''
+    from db import asr_repo
+    row = asr_repo.get_provider(provider)
+    if not row:
+        logger.warning(f'指定的 ASR provider 不存在（{provider}），回落到槽位首选')
+        return ''
+    if row.get('engine') != engine:
+        logger.warning(
+            f'ASR provider {provider} 属于 {row.get("engine")} 槽位，与所选引擎 {engine} 不符，已忽略')
+        return ''
+    if not row.get('enabled') or not cloud_asr_configured(provider):
+        logger.warning(f'ASR provider {provider} 未启用或端点/密钥不完整，回落到槽位首选')
+        return ''
+    return provider
+
+
+def provider_for_engine(engine: str, language: Optional[str] = None,
+                        override: str = '') -> Optional[str]:
     """引擎槽位（cloud / cloud_free）→ 运行时首选 provider key；槽位无可用 provider 返回 None。
 
     单点：transcriber 的引擎路由与分片补录链都经此取 provider，不要在别处硬编码 provider 名。
     `language`（显式语种）只影响 cloud_free 槽位的取舍：英文优先 Groq，其余按 sort_order。
+    `override`（工作台直选的具体 provider）：校验通过时**优先于**槽位首选与语种偏好。
     """
+    if override:
+        chosen = resolve_provider_override(engine, override)
+        if chosen:
+            return chosen
     from db import asr_repo
     preferred = _lang_preferred_provider(engine, language)
     if preferred:

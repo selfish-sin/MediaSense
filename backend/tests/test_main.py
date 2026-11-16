@@ -340,6 +340,25 @@ class TestResolveTranscribeEngine:
         assert m.resolve_transcribe_engine({'transcribe_engine': ''}) == 'local'
         assert m.resolve_transcribe_engine(None) == 'local'
 
+    def test_compound_value_keeps_engine(self, monkeypatch):
+        """工作台直选 provider：`engine::provider` 只取引擎部分；未知引擎仍走推荐。"""
+        import main as m
+        monkeypatch.setattr('routers.asr.recommended_engine', lambda: 'local')
+        assert m.resolve_transcribe_engine({'transcribe_engine': 'cloud_free::groq'}) == 'cloud_free'
+        assert m.resolve_transcribe_engine({'transcribe_engine': 'cloud::stepfun3'}) == 'cloud'
+        assert m.resolve_transcribe_engine({'transcribe_engine': 'bogus::groq'}) == 'local'
+
+    def test_resolve_asr_provider_requires_valid_target(self, monkeypatch):
+        """非复合值/非法引擎不查 DB，直接空串；合法复合值交给 override 单点校验。"""
+        import main as m
+        assert m.resolve_asr_provider({'transcribe_engine': 'cloud_free'}) == ''
+        assert m.resolve_asr_provider({'transcribe_engine': 'bogus::groq'}) == ''
+        assert m.resolve_asr_provider({}) == ''
+        monkeypatch.setattr('services.cloud_asr.resolve_provider_override',
+                            lambda engine, provider: provider if engine == 'cloud_free' else '')
+        assert m.resolve_asr_provider({'transcribe_engine': 'cloud_free::groq'}) == 'groq'
+        assert m.resolve_asr_provider({'transcribe_engine': 'cloud::groq'}) == ''
+
 
 class TestProxyBypass:
     """PROXY_BYPASS_HOSTS → NO_PROXY 合并（中转域名代理隧道不通时直连）"""

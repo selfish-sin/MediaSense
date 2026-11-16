@@ -509,7 +509,7 @@ async def _handle_subtitle_file(input_file, job_dir, sio, job_id):
 
 async def _handle_media_file(input_file, job_dir, sio, job_id, model_size, speaker_diarization, language,
                              whisper_device: str = 'auto', transcribe_engine: str = 'cloud_free',
-                             bypass_cache: bool = False):
+                             asr_provider: str = '', bypass_cache: bool = False):
     """音视频文件上传：提取音频后转录（云端/本地由引擎路由）。"""
     from services.downloader import handle_file_upload
     from services.transcriber import transcribe_audio
@@ -525,6 +525,7 @@ async def _handle_media_file(input_file, job_dir, sio, job_id, model_size, speak
         cancel_check=lambda: check_cancelled(job_id),
         device=whisper_device,
         engine=transcribe_engine,
+        asr_provider=asr_provider,
         bypass_cache=bypass_cache,
         info=_info,
     )
@@ -555,7 +556,7 @@ async def _cache_platform_subtitle(cache_id, language, srt_path, txt_path, title
 
 async def _handle_url_input(input_url, job_dir, sio, job_id, options,
                             model_size, speaker_diarization, language, whisper_device: str = 'auto',
-                            transcribe_engine: str = 'cloud_free'):
+                            transcribe_engine: str = 'cloud_free', asr_provider: str = ''):
     """URL 输入：B站字幕（含内容抽查）→ 平台原文字幕 → 下载+Whisper 转录（含断点续传）。"""
     from socket_handlers import check_cancelled
     from services.transcriber import transcribe_audio, engine_label
@@ -570,6 +571,9 @@ async def _handle_url_input(input_url, job_dir, sio, job_id, options,
     platform, _ = detect_platform(input_url)
     # 日志/提示用实际引擎显示名（不再写死 "Whisper" 误导用户；标签单一事实源在 transcriber）
     _engine_desc = engine_label(transcribe_engine)
+    if asr_provider:
+        from services.cloud_asr import provider_label
+        _engine_desc = f'{_engine_desc} / {provider_label(asr_provider)}'
     title = ''
     files = {}
     srt_path = None
@@ -818,6 +822,7 @@ async def _handle_url_input(input_url, job_dir, sio, job_id, options,
                 cancel_check=lambda: check_cancelled(job_id),
                 device=whisper_device,
                 engine=transcribe_engine,
+                asr_provider=asr_provider,
                 bypass_cache=bool(options.get('bypass_cache', False)),
                 info=_info,
             )
@@ -984,10 +989,27 @@ async def process_job(job_id: str):
             clear_cancel_flag(job_id)
 
 
+_ENGINE_TARGET_SEP = '::'
+
+
+def _split_engine_target(raw) -> tuple:
+    """`transcribe_engine` → (引擎槽位, 具体 provider)。
+
+    工作台下拉支持直选具体 provider（`cloud_free::groq`）；纯槽位值（`cloud_free`）
+    provider 部分为空 = 运行时取槽位首选（排序/语种偏好决定）。
+    """
+    text = str(raw or '').strip()
+    if _ENGINE_TARGET_SEP in text:
+        engine, _, provider = text.partition(_ENGINE_TARGET_SEP)
+        return engine.strip(), provider.strip()
+    return text, ''
+
+
 def resolve_transcribe_engine(options: dict) -> str:
     """任务 options → 实际转录引擎（单点判定，勿在别处再抄一份）。
 
     - 合法值（`transcriber.ENGINE_VALUES`：cloud/cloud_free/firered/local）原样返回；
+      复合值 `engine::provider` 只取前半段（provider 由 `resolve_asr_provider` 单独校验）；
     - **缺省/非法值 → 后端推荐引擎**（`routers.asr.recommended_engine`，免费优先）。
 
     ★ 不变量：缺省/非法值**绝不落到付费档 `cloud`（MiMo）**——付费档只能由用户在
@@ -995,10 +1017,24 @@ def resolve_transcribe_engine(options: dict) -> str:
     """
     from routers.asr import recommended_engine
     from services.transcriber import ENGINE_VALUES
-    engine = (options or {}).get('transcribe_engine')
+    engine, _ = _split_engine_target((options or {}).get('transcribe_engine'))
     if engine in ENGINE_VALUES:
         return engine
     return recommended_engine()
+
+
+def resolve_asr_provider(options: dict) -> str:
+    """任务 options → 指定的具体云端 provider（空串 = 用槽位首选）。
+
+    只接受 `engine::provider` 复合值，且 provider 必须属于该槽位、已启用、端点密钥齐全；
+    任一项不满足都返回空串并留 warning（判定单点在 `cloud_asr.resolve_provider_override`）。
+    """
+    from services.cloud_asr import resolve_provider_override
+    from services.transcriber import ENGINE_VALUES
+    engine, provider = _split_engine_target((options or {}).get('transcribe_engine'))
+    if engine not in ENGINE_VALUES or not provider:
+        return ''
+    return resolve_provider_override(engine, provider)
 
 
 async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_state: dict = None):
@@ -1069,6 +1105,8 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
         #   **绝不隐式落到付费档 MiMo**；失败按回退链自动降级
         #   （本地 ONNX 引擎只在模型就绪时参与兜底，原因可见）
         transcribe_engine = resolve_transcribe_engine(options)
+        # ★ 具体 provider（工作台直选）：`engine::provider` 复合值；校验不过即回落槽位首选
+        asr_provider = resolve_asr_provider(options)
         # ★ 转录语言默认中文（Whisper自动识别会把中文误判为英文）
         #   前端 settingsStore 默认 'zh'，这里做兜底：None → 'zh'
         #   用户在前端选"自动检测"才会传 null，否则一律尊重用户选择
@@ -1128,6 +1166,7 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
                     model_size=model_size, speaker_diarization=speaker_diarization,
                     language=language, whisper_device=whisper_device,
                     transcribe_engine=transcribe_engine,
+                    asr_provider=asr_provider,
                     bypass_cache=bool(options.get('bypass_cache', False)),
                 )
         else:
@@ -1137,6 +1176,7 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
                 model_size=model_size, speaker_diarization=speaker_diarization,
                 language=language, whisper_device=whisper_device,
                 transcribe_engine=transcribe_engine,
+                asr_provider=asr_provider,
             )
         result['files'].update(step_files)
 

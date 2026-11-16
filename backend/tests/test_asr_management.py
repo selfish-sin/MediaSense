@@ -231,6 +231,40 @@ class TestEnsureBuiltinProviders:
         assert asr_repo.ensure_builtin_providers() == 0
 
 
+class TestProviderOverride:
+    """工作台直选 provider（`engine::provider`）：只认本槽位、已启用、配置完整的那个。"""
+
+    def test_accepts_matching_slot(self):
+        _clear_providers()
+        asr_repo.add_provider(key='groq', name='Groq', engine='cloud_free', api='multipart',
+                              endpoint='https://g.example/v1', api_key='sk-g')
+        from services.cloud_asr import resolve_provider_override
+        assert resolve_provider_override('cloud_free', 'groq') == 'groq'
+
+    def test_rejects_wrong_slot_missing_or_unconfigured(self):
+        _clear_providers()
+        asr_repo.add_provider(key='groq', name='Groq', engine='cloud_free', api='multipart',
+                              endpoint='https://g.example/v1', api_key='sk-g')
+        asr_repo.add_provider(key='nokey', name='没 Key', engine='cloud_free', api='multipart',
+                              endpoint='https://n.example/v1', api_key='')
+        from services.cloud_asr import resolve_provider_override
+        assert resolve_provider_override('cloud', 'groq') == ''          # 槽位不符
+        assert resolve_provider_override('cloud_free', 'missing') == ''  # 不存在
+        assert resolve_provider_override('cloud_free', 'nokey') == ''    # 未配置
+        assert resolve_provider_override('cloud_free', '') == ''
+
+    def test_override_wins_over_language_preference(self):
+        """显式指定优先于语种偏好（英文默认挑 groq，指定 xingchen 就该用 xingchen）。"""
+        _clear_providers()
+        asr_repo.add_provider(key='xingchen', name='XingChen', engine='cloud_free', api='multipart',
+                              endpoint='https://sf.example/v1', api_key='sk-f', sort_order=20)
+        asr_repo.add_provider(key='groq', name='Groq', engine='cloud_free', api='multipart',
+                              endpoint='https://g.example/v1', api_key='sk-g', sort_order=30)
+        from services.cloud_asr import provider_for_engine
+        assert provider_for_engine('cloud_free', language='en') == 'groq'
+        assert provider_for_engine('cloud_free', language='en', override='xingchen') == 'xingchen'
+
+
 class TestSettings:
     def test_defaults(self):
         from config import DEFAULT_WHISPER_MODEL
