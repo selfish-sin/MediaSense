@@ -149,27 +149,24 @@ class TestSeedBuiltin:
         assert rows['mimo']['engine'] == 'cloud' and rows['mimo']['is_builtin'] == 1
         assert rows['xingchen']['engine'] == 'cloud_free' and rows['xingchen']['api'] == 'multipart'
         # 免费档新增服务商：都在免费槽位，且**不许插队**到现网默认（xingchen）之前
-        for key in ('groq', 'cloudflare'):
-            assert rows[key]['engine'] == 'cloud_free'
-            assert rows[key]['is_builtin'] == 1
-            assert rows[key]['sort_order'] > rows['xingchen']['sort_order']
-        assert rows['cloudflare']['api'] == 'cloudflare'
+        assert rows['groq']['engine'] == 'cloud_free'
+        assert rows['groq']['is_builtin'] == 1
+        assert rows['groq']['sort_order'] > rows['xingchen']['sort_order']
         # 2026-11-17：阶跃两档在付费槽位（走 cloud 引擎），且排在 mimo 之后
         assert rows['stepfun']['engine'] == 'cloud'
         assert rows['stepfun']['api'] == 'multipart'
         assert rows['stepfun3']['api'] == 'stepfun_sse'
         assert rows['stepfun']['sort_order'] > rows['mimo']['sort_order']
-        # 退役的 gitee 不再播种
-        assert 'gitee' not in rows
+        # 退役的 gitee / cloudflare 不再播种
+        assert 'gitee' not in rows and 'cloudflare' not in rows
 
     def test_free_providers_carry_rate_limit_presets(self):
-        """免费档配额窄（Groq 20 RPM / Cloudflare 每天 1 万 neurons）：播种就带上限流初值。"""
+        """免费档配额窄（Groq 20 RPM / 7200 音频秒每小时）：播种就带上限流初值。"""
         _clear_providers()
         asr_repo.seed_builtin_providers()
         groq = asr_repo.get_provider('groq')
         assert groq['rate_limit_qps'] and groq['rate_limit_qps'] <= 0.5
         assert groq['concurrency'] and groq['concurrency'] <= 2
-        assert asr_repo.get_provider('cloudflare')['concurrency'] == 4
 
     def test_does_not_reseed_when_not_empty(self):
         _clear_providers()
@@ -196,8 +193,12 @@ class TestRetiredProviders:
         asr_repo.add_provider(key='gitee', name='模力方舟', engine='cloud_free',
                               api='multipart', endpoint='https://ai.gitee.com/v1',
                               api_key='token', is_builtin=True)
-        assert asr_repo.purge_retired_providers() == 1
+        asr_repo.add_provider(key='cloudflare', name='Cloudflare', engine='cloud_free',
+                              api='cloudflare', is_builtin=True,
+                              endpoint='https://api.cloudflare.com/client/v4/accounts/a/ai/run/@cf/x')
+        assert asr_repo.purge_retired_providers() == 2
         assert asr_repo.get_provider('gitee') is None
+        assert asr_repo.get_provider('cloudflare') is None
 
     def test_purge_idempotent_and_keeps_others(self):
         _clear_providers()

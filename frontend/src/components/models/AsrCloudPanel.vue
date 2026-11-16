@@ -87,13 +87,6 @@ const PROVIDER_PRESETS = [
     endpoint: 'https://api.stepfun.com/v1/audio/asr/sse', model: 'stepaudio-3-asr-max',
     remark: '2026-11-23 11:59 前限免，之后 ¥7.50/小时；走 SSE 接口',
   },
-  {
-    label: 'Cloudflare Workers AI（免费）', name: 'Cloudflare Workers AI（免费）',
-    engine: 'cloud_free', api: 'cloudflare',
-    endpoint: 'https://api.cloudflare.com/client/v4/accounts/<account_id>/ai/run/@cf/openai/whisper-large-v3-turbo',
-    model: '@cf/openai/whisper-large-v3-turbo',
-    remark: '每天 1 万 neurons ≈ 3.5 小时音频；<account_id> 换成自己的账号 ID',
-  },
 ]
 
 const form = reactive({

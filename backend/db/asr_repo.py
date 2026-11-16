@@ -70,10 +70,6 @@ BUILTIN_PROVIDERS = (
      # 免费档公开限流：20 RPM / 7200 音频秒每小时 → 令牌桶压到 0.3 QPS（≈18 次/分钟）
      'limits': {'concurrency': 2, 'rate_limit_qps': 0.3,
                 'cooldown_seconds': 20, 'max_retries': 3}},
-    {'key': 'cloudflare', 'name': 'Cloudflare Workers AI（免费）', 'engine': 'cloud_free', 'sort_order': 50,
-     'remark': ('whisper-large-v3-turbo，每天 1 万 neurons ≈ 3.5 小时音频；'
-                '端点需填 account_id（https://dash.cloudflare.com → Workers AI）'),
-     'limits': {'concurrency': 4, 'cooldown_seconds': 20, 'max_retries': 3}},
 )
 
 # update_provider 允许写的列（白名单，防动态 SQL 注入到列名）
@@ -262,8 +258,10 @@ def seed_builtin_providers() -> int:
 
 # 已退役的内置 provider（2026-11-17，用户要求「清一下不能用的」）。
 # gitee（模力方舟）：实测该账号所有 ASR 模型都返回 400「无可用代金券」，免费额度未生效；
+# cloudflare（Workers AI）：用户明确不要；其 api_key 一直为空，实际也调不通。
 # 服务既然用不了，留着只会被误选，连行一起清掉（含已填的 Key）。
-RETIRED_PROVIDERS = ('gitee',)
+# 请求姿势 `api='cloudflare'` 仍保留在 VALID_APIS 里（自建 provider 可继续用）。
+RETIRED_PROVIDERS = ('gitee', 'cloudflare')
 
 
 def purge_retired_providers() -> int:
