@@ -33,7 +33,8 @@ _TS = re.compile(r'^\s*\[\d{1,2}:\d{2}(?::\d{2})?\s*-\s*\d{1,2}:\d{2}(?::\d{2})?
 
 
 def strip_ts(text: str) -> str:
-    return '\n'.join(ln.strip() for ln in (_TS.sub('', l) for l in text.splitlines()) if ln.strip())
+    return '\n'.join(
+        ln.strip() for ln in (_TS.sub('', line) for line in text.splitlines()) if ln.strip())
 
 
 def main() -> int:
