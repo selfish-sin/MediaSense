@@ -19,6 +19,7 @@ import { resolveResultBackTarget } from '../utils/navMemory'
 import ResummarizeControl from '../components/ResummarizeControl.vue'
 import AiCallChain from '../components/AiCallChain.vue'
 import TranscriptProvenance from '../components/TranscriptProvenance.vue'
+import QualityStrip from '../components/QualityStrip.vue'
 import JobLogPanel from '../components/JobLogPanel.vue'
 import ChatPanel from '../components/ChatPanel.vue'
 import {
@@ -1046,6 +1047,11 @@ function ensureDefaultTranscriptView() {
   transcriptView.value = (!hasCorrection.value && hasClean.value) ? 'clean' : 'corrected'
 }
 
+/** 质量状态条的主行动：本期只接「查看校正回退块」，其余动作等块级重试（5.3）。 */
+function onQualityAction(action) {
+  if (action === 'review_transcript') switchToTranscriptTab()
+}
+
 function switchToTranscriptTab() {
   resultTab.value = 'transcript'
   ensureDefaultTranscriptView()
@@ -1172,6 +1178,10 @@ async function copyTranscript() {
       </el-descriptions-item>
     </el-descriptions>
     </el-card>
+
+    <!-- ★ 质量状态条（2026-11-18 / 5.2）：只在 partial/review/failed 出现，
+         complete 与旧任务（unrecorded）不新增任何常驻元素。 -->
+    <QualityStrip v-if="job" :job="job" @action="onQualityAction" />
 
     <!-- ★ 转录来源说明（2026-10-07 结果可解释性）：与首页结果面板共用 TranscriptProvenance。
          独立成卡：失败任务没有结果卡片，但"这份结果怎么来的"失败时同样该被看见。
