@@ -5,7 +5,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useJobStore } from '../stores/jobStore'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useModelStore } from '../stores/modelStore'
-import { jobsApi } from '../utils/api'
+import { jobsApi, summaryApi } from '../utils/api'
+import {
+  buildPrecheckPayload,
+  canSubmit,
+  configFingerprint,
+  describePrecheck,
+  evaluatePrecheck,
+} from '../utils/precheck'
 import socket, {
   onAiToken, onAiDone, onPreview, onAiThinking,
   continueSummary,
@@ -384,9 +391,53 @@ async function handleSubmit() {
   }
 }
 
+// ★ 任务前预检（2026-11-18 / 3.2）：block 直接拦、warn 确认一次（配置变了要重新确认）。
+//   预检接口不可用时**显式告知并放行**——不能假装检查过了，也不能因为检查坏了就卡住提交。
+const confirmedPrecheckFingerprint = ref('')
+
+async function guardByPrecheck() {
+  const payload = buildPrecheckPayload({
+    dimensions: settings.selectedDimensions,
+    model: settings.selectedModel,
+    textChars: inputType.value === 'text' ? inputText.value.length : null,
+  })
+  let report
+  try {
+    const response = await summaryApi.precheck(payload)
+    report = response?.data ?? response
+  } catch {
+    ElMessage.warning('预检不可用，本次跳过检查（不影响提交）')
+    return true
+  }
+  if (!canSubmit(report)) {
+    ElMessageBox.alert(describePrecheck(report), '配置有问题，已阻止提交', {
+      confirmButtonText: '知道了',
+      type: 'error',
+    })
+    return false
+  }
+  const result = evaluatePrecheck(report)
+  if (!result.needsConfirm) return true
+  const fingerprint = configFingerprint(payload)
+  if (confirmedPrecheckFingerprint.value === fingerprint) return true
+  try {
+    await ElMessageBox.confirm(describePrecheck(report), '提交前确认', {
+      confirmButtonText: '仍然提交',
+      cancelButtonText: '返回修改',
+      type: 'warning',
+    })
+    confirmedPrecheckFingerprint.value = fingerprint
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function submitTask() {
   // 同步自定义选项值
   syncCustomToOptions()
+
+  if (!(await guardByPrecheck())) return
 
   // 提示词覆盖（关闭时清除，避免粘滞覆盖维度配置）
   if (usePromptOverride.value && promptOverride.value) {

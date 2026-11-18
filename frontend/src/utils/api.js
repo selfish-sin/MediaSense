@@ -175,6 +175,8 @@ export const summaryApi = {
   defaults: () => api.get('/summary/defaults'),
   // 拼装预览：{ dimensions: {...}, custom_prompt?: "...", full_override?: "..." }
   promptPreview: (data) => api.post('/summary/prompt-preview', data),
+  // 任务前预检（2026-11-18 / 3.1）：零外部调用，返回 block/warn/info 明细
+  precheck: (data) => api.post('/summary/precheck', data),
   // 一次性加载全部配置（dimensions + recipes + defaults）
   deepConfig: () => api.get('/summary/deep-config'),
   // 模块覆盖 CRUD（供 TemplatesView 编辑器）
