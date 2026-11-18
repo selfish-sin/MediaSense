@@ -359,7 +359,9 @@ class TestTranscriptionIdentity:
         tr, calls = self._engine(monkeypatch)
         provider = {'key': 'free1', 'endpoint': 'https://asr.invalid/v1', 'model': 'm1',
                     'api': 'multipart', 'api_key': 'secret-must-not-be-cached', 'enabled': True}
-        monkeypatch.setattr(cloud_asr, 'provider_for_engine', lambda engine: provider['key'])
+        # 2026-11-18：provider_for_engine 现在会带 language/override 关键字，桩必须一起吃下
+        monkeypatch.setattr(cloud_asr, 'provider_for_engine',
+                            lambda engine, **_: provider['key'])
         monkeypatch.setattr(cloud_asr, '_provider_cfg', lambda key: dict(provider))
         audio = tmp_path / f'{field}.mp3'
         audio.write_bytes(f'cloud-{field}'.encode())
@@ -416,7 +418,7 @@ class TestTranscriptionIdentity:
         from services import cloud_asr
         tr, calls = self._engine(monkeypatch)
         provider = {'enabled': True, 'endpoint': 'https://asr.invalid', 'model': 'm1', 'api': 'multipart'}
-        monkeypatch.setattr(cloud_asr, 'provider_for_engine', lambda engine: 'free1')
+        monkeypatch.setattr(cloud_asr, 'provider_for_engine', lambda engine, **_: 'free1')
         monkeypatch.setattr(cloud_asr, '_provider_cfg', lambda key: dict(provider))
         infer = tr._transcribe_by_engine
 

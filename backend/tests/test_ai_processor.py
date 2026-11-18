@@ -361,9 +361,17 @@ class TestCorrectTranscript:
         assert stats['integrity_warnings'] == 1
 
     async def test_changed_lines_capped_at_100(self):
-        """改动超过 100 条截断存储并打标，防 stats JSON 膨胀。"""
-        orig = '\n'.join(f'[{i // 60:02d}:{i % 60:02d}] 第{i}句原文内容' for i in range(120))
-        corrected = '\n'.join(f'[{i // 60:02d}:{i % 60:02d}] 第{i}句被改过的内容' for i in range(120))
+        """改动超过 100 条截断存储并打标，防 stats JSON 膨胀。
+
+        2026-11-18（2.1 保真闸门）：块按 8000 字切分、编辑预算为原文 2%，
+        因此样本要按真实比例构造——每行 200 字上下文只改 2 字，
+        否则整块会被判成「重写」直接回退（那属于另一条用例）。
+        """
+        filler = '上下文内容' * 10          # 行内 50 字，120 行 ≈ 7000 字（单块）
+        orig = '\n'.join(f'[{i // 60:02d}:{i % 60:02d}] 第{i}句{filler}' for i in range(120))
+        corrected = '\n'.join(
+            f'[{i // 60:02d}:{i % 60:02d}] 第{i}句{filler.replace("上", "前", 1)}'
+            for i in range(120))
         _, _, _, stats = await self._run(orig, [(corrected, 10, 10)])
         assert stats['changed_count'] == 120
         assert len(stats['changed_lines']) == 100

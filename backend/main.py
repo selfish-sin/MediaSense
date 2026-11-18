@@ -1234,6 +1234,25 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
                     # 记录校正统计，供结果页展示「是否有人工复核提示」
                     result['correction_stats'] = corr_stats
                     update_job(job_id, correction_stats=corr_stats)
+                    # 2.2/5.1：逐块事实单独落 quality_detail（units 只存结论，不含正文）
+                    try:
+                        from services.quality_state import derive as _derive_quality
+                        detail = {'correction': {
+                            'total': corr_stats.get('total_chunks', 0),
+                            'adopted': corr_stats.get('adopted_chunks', 0),
+                            'reverted': corr_stats.get('reverted_chunks', 0),
+                            'failed': corr_stats.get('failed_chunks', 0),
+                            'units': corr_stats.get('units', [])[:200],
+                        }}
+                        state = _derive_quality({'quality_detail': detail, 'status': 'processing'})
+                        if state['state'] != 'complete':
+                            # 只有发现问题时才提前落状态；正常完成由收尾统一判定，
+                            # 避免中途写 complete 后被失败覆盖成假状态。
+                            update_job(job_id, quality_detail=detail, quality_status=state['state'])
+                        else:
+                            update_job(job_id, quality_detail=detail)
+                    except Exception as qe:
+                        logger.warning(f'质量状态写入失败（不影响主流程）: {qe}')
                     need_review = (corr_stats['failed_chunks'] or
                                    corr_stats['integrity_warnings'] or
                                    corr_stats['length_warnings'])
@@ -1467,6 +1486,19 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
                 result['result_text'] = await _read_text(txt_path)
             except Exception:
                 pass
+        # 5.1：收尾时按任务事实定终态（质量状态只有这一个写入口）
+        try:
+            from services.quality_state import derive as _derive_quality
+            job_now = get_job(job_id) or {}
+            job_now['status'] = 'done'
+            job_now['has_summary'] = bool(result.get('result_text'))
+            # recorded=True：这是刚跑完的新任务，库里还没有质量字段属正常，
+            # 不传的话每个未开校正的任务都会被标成 unrecorded。
+            state = _derive_quality(job_now, recorded=True)
+            update_job(job_id, quality_status=state['state'])
+        except Exception as qe:
+            logger.warning(f'质量状态收敛失败（不影响主流程）: {qe}')
+
         finished = finish_job(job_id, success=True, files=result.get('files', {}),
                               token_usage=result.get('token_usage', {}))
         if not finished:

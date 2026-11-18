@@ -694,12 +694,31 @@ def _split_h2_sections(text: str) -> dict:
     return sections
 
 
+_DIGEST_HEAD_RATIO = 2 / 3   # 2026-11-18：超出上限时留头 2/3、留尾 1/3，中段显式省略
+
+
+def _digest_sample(merged: str, limit: int = _BATCH_DIGEST_LIMIT) -> str:
+    """合批摘要取样：不再静默砍掉尾部（结尾修正往往正是全篇结论要用的）。
+
+    未超限原样返回；超限保留头 2/3 + 尾 1/3，并在中间插入省略说明，
+    让模型知道「中段缺失」，不给它「全文都在这里」的错觉。
+    """
+    if len(merged) <= limit:
+        return merged
+    head_len = int(limit * _DIGEST_HEAD_RATIO)
+    tail_len = max(limit - head_len, 0)
+    omitted = len(merged) - head_len - tail_len
+    notice = (f'\n\n…（此处省略约 {omitted} 字，原文共 {len(merged)} 字；'
+              '省略的是中段，全篇结论可能受影响，缺依据就写「未发现」）…\n\n')
+    return merged[:head_len].rstrip() + notice + merged[-tail_len:].lstrip()
+
+
 def _build_batch_digest_prompt(dimensions: Dict[str, str], merged: str,
                                whole_titles: list, custom_prompt: str = "") -> str:
     """合批汇总：只补全篇栏目，不重写章节。"""
     from services.prompt_builder import build_modular_prompt
     titles = '、'.join(t.lstrip('# ') for t in whole_titles)
-    digest = merged[:_BATCH_DIGEST_LIMIT]
+    digest = _digest_sample(merged)
     instruction = f"""【分批汇总】
 全文较长，已按部分整理出下面的章节正文。现在只缺全篇栏目，请**只写这些栏目**：{titles}。
 
@@ -1211,8 +1230,11 @@ async def correct_transcript(
       stats = {
         'total_chunks': int,        # 总批次数
         'failed_chunks': int,       # 校正失败/回退原文的批次数
-        'integrity_warnings': int,  # 时间戳完整性校验未通过的批次数
+        'integrity_warnings': int,  # 保真校验未通过而回退原文的批次数
         'length_warnings': int,     # 长度异常变化的批次数
+        'adopted_chunks': int,      # 采用校正的批次数（2.2）
+        'reverted_chunks': int,     # 回退原文的批次数（2.2）
+        'units': [dict],            # 逐批事实（不落正文），供 quality_detail / 复核清单
         'warnings': [str],          # 详细告警信息
       }
     """
@@ -1223,7 +1245,9 @@ async def correct_transcript(
 
     stats = {
         'total_chunks': 0, 'failed_chunks': 0,
-        'integrity_warnings': 0, 'length_warnings': 0, 'warnings': [],
+        'integrity_warnings': 0, 'length_warnings': 0,
+        'adopted_chunks': 0, 'reverted_chunks': 0, 'units': [],
+        'warnings': [],
     }
 
     # ★ 空输入直接返回，避免无意义的 API 调用
@@ -1323,21 +1347,59 @@ async def correct_transcript(
                 from socket_handlers import emit_log
                 await emit_log(sio, job_id, f'⚠ {warn}')
         else:
-            # ② 时间戳/说话人标记完整性校验：校正前后数量应一致
-            orig_count = _count_markers(chunk)
-            corr_count = _count_markers(used)
-            if orig_count != corr_count:
-                stats['integrity_warnings'] += 1
-                warn = f'批次 {i+1} 标记完整性异常（原文 {orig_count} 个 → 校正后 {corr_count} 个），可能丢失时间戳/说话人标记，回退原文'
-                stats['warnings'].append(warn)
-                if sio:
-                    from socket_handlers import emit_log
-                    await emit_log(sio, job_id, f'⚠ {warn}')
-                used = chunk  # 标记丢失 → 回退原文，防污染下游总结
+            # ② 保真校验（2026-11-18 / 2.1+2.2）
+            #   开关开启：逐行可对齐、标记不丢、高风险改动三件套（口径见 probe-0.1-findings.md）
+            #   开关关闭：保留旧的「标记数量相等」判定，行为与改动前一致
+            from services.quality_flags import flag as _quality_flag
+            structure_ok = True
+            if _quality_flag('ENABLE_FIDELITY_CHECK'):
+                from services.transcript_fidelity import check_fidelity
+                report = check_fidelity(chunk, used)
+                unit = report.summary()
+                unit['unit_index'] = i
+                stats['units'].append(unit)
+                if report.adoption_status != 'adopted':
+                    stats['integrity_warnings'] += 1
+                    stats['reverted_chunks'] += 1
+                    used = chunk  # 未通过 → 回退原文，防污染下游总结
+                    structure_ok = False
+                    reason = next(
+                        (x.detail for x in report.issues
+                         if x.kind in ('marker_lost', 'low_similarity', 'high_risk',
+                                       'empty_output', 'parse_error')),
+                        '高风险或结构异常',
+                    )
+                    warn = f'批次 {i+1} 保真校验未通过（{reason}），完整性/高风险不达标，回退原文'
+                    stats['warnings'].append(warn)
+                    if sio:
+                        from socket_handlers import emit_log
+                        await emit_log(sio, job_id, f'⚠ {warn}')
+                else:
+                    stats['adopted_chunks'] += 1
+                    restructure = [x for x in report.issues if x.kind == 'restructure']
+                    if restructure and sio:
+                        from socket_handlers import emit_log
+                        await emit_log(
+                            sio, job_id,
+                            f'ℹ 批次 {i+1} 行结构变化但标记未丢，按采用处理（{restructure[0].detail}）')
+            else:
+                # 旧口径：时间戳/说话人标记数量必须一致
+                orig_count = _count_markers(chunk)
+                corr_count = _count_markers(used)
+                if orig_count != corr_count:
+                    stats['integrity_warnings'] += 1
+                    stats['reverted_chunks'] += 1
+                    structure_ok = False
+                    warn = f'批次 {i+1} 标记完整性异常（原文 {orig_count} 个 → 校正后 {corr_count} 个），可能丢失时间戳/说话人标记，回退原文'
+                    stats['warnings'].append(warn)
+                    if sio:
+                        from socket_handlers import emit_log
+                        await emit_log(sio, job_id, f'⚠ {warn}')
+                    used = chunk  # 标记丢失 → 回退原文，防污染下游总结
 
             # ③ 长度异常检测：变化超 ±30% 标记可疑（加标点会变长，但不应剧变）
             #   注意：仅告警不回退（标点补全合理地会增长），除非同时触发完整性问题
-            if orig_count == corr_count:  # 完整性通过的才做长度告警
+            if structure_ok:  # 未被回退的才做长度告警
                 delta = (len(used) - len(chunk)) / max(len(chunk), 1)
                 if abs(delta) > 0.30:
                     stats['length_warnings'] += 1

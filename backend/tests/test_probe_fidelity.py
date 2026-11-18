@@ -99,7 +99,7 @@ class TestMarkerHandling:
 
 class TestReport:
     def test_run_writes_json_and_markdown(self, tmp_path):
-        report = pf.run(tmp_path, pf.build_pairs(), 0.9, 0.95)
+        report = pf.run(tmp_path, pf.build_pairs(), 0.9, 0.02)
         out = Path(report['_output_dir'])
         assert (out / 'report.json').is_file()
         assert (out / 'summary.md').is_file()
