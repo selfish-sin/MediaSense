@@ -69,6 +69,29 @@ async def get_prompt_preview(data: dict):
     }
 
 
+class PrecheckBody(BaseModel):
+    """预检入参：维度选择 + 可选素材字数（只用来判断篇幅是否匹配）。"""
+    dimensions: dict = {}
+    text_chars: Optional[int] = None
+    model: Optional[str] = ''
+
+
+@router.post("/precheck")
+async def api_precheck(body: PrecheckBody):
+    """任务前预检（2026-11-18 / 3.1）：零外部调用，返回 block/warn/info 明细。
+
+    预检自身失败必须报错——不能返回「通过」让用户以为检查过了。
+    """
+    from services.precheck import run_precheck
+    try:
+        return run_precheck(body.dimensions, text_chars=body.text_chars, model=body.model or '')
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception('预检失败')
+        raise HTTPException(status_code=500, detail=f'预检失败：{exc}') from exc
+
+
 # ============ 公共输出纪律（跨形态单点，独立管理入口） ============
 # 不走 /overrides/{dim}/{mod} 通用接口：那套接口按 PROMPT_DIMENSIONS 校验维度，
 # 而公共块不是维度（没有可选项、不进选择器），单独四个端点语义更清楚。
