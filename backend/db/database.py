@@ -274,6 +274,52 @@ def init_db():
     except sqlite3.OperationalError:
         pass
 
+    # ★ 质量状态与内容单元（迁移：旧库没有，2026-11-18 深度质量升级 1.1）
+    #   只加本期用得到的结构：prompt_snapshot / content_fingerprint / prompt_asset_history
+    #   属于已降级的 6.x，加了就是无人读的空列。
+    try:
+        cursor.execute("ALTER TABLE jobs ADD COLUMN quality_status TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE jobs ADD COLUMN quality_detail TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE jobs ADD COLUMN unit_manifest TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE summary_history ADD COLUMN quality_status TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE summary_history ADD COLUMN unit_manifest TEXT")
+    except sqlite3.OperationalError:
+        pass
+
+    # 内容单元：长文分批的可核验边界（本期只记录，不启用分层合成）
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS content_units (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+            unit_index INTEGER NOT NULL,
+            start_char INTEGER,
+            end_char INTEGER,
+            status TEXT DEFAULT 'pending',
+            result_text TEXT,
+            model_used TEXT,
+            identity_hash TEXT,
+            error TEXT,
+            input_tokens INTEGER DEFAULT 0,
+            output_tokens INTEGER DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(job_id, unit_index)
+        )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_content_units_job ON content_units(job_id)")
+
     # ★ 模块化提示词覆盖表（TemplatesView 编辑器写入）
     #   用户可覆盖任意维度任意模块的 template 文本，build_modular_prompt 优先读取
     cursor.execute("""
