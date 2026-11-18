@@ -361,7 +361,7 @@ async def list_jobs(
         keyword=keyword,
         statuses=status_list or None,
     )
-    return JobListResponse(jobs=jobs, total=total)
+    return JobListResponse(jobs=[_with_quality(j) for j in jobs], total=total)
 
 
 @router.get("/running")
@@ -425,13 +425,32 @@ async def get_job_logs(
     return job_log_repo.get_logs(job_id, limit=limit, before_id=before_id)
 
 
+def _with_quality(job: dict) -> dict:
+    """附加读时质量聚合（唯一来源 services.quality_state）。旧任务得到 unrecorded。"""
+    from services.quality_state import derive, summarize_gaps
+    try:
+        state = derive(job)
+    except Exception:  # 聚合失败不能把详情接口打挂，但要显式降级
+        return {**job, 'quality_state': 'unrecorded', 'quality_gaps': [],
+                'quality_summary': '质量状态计算失败'}
+    enriched = dict(job)
+    enriched['quality_state'] = state['state']
+    enriched['quality_gaps'] = state['gaps']
+    enriched['quality_primary_action'] = state['primary_action']
+    enriched['quality_primary_action_label'] = state['primary_action_label']
+    enriched['quality_summary'] = summarize_gaps(state)
+    if enriched.get('quality_status') is None and state['state'] != 'unrecorded':
+        enriched['quality_status'] = state['state']
+    return enriched
+
+
 @router.get("/{job_id}")
 async def get_job_detail(job_id: str):
     """获取单个任务详情"""
     job = get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail=f"任务 {job_id} 不存在")
-    return job
+    return _with_quality(job)
 
 
 @router.delete("/{job_id}")

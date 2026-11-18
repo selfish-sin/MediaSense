@@ -68,6 +68,16 @@ class JobResponse(BaseModel):
     # ★ 转录来源元数据（2026-10-07 结果可解释性）：字幕/识别来源、实际引擎、
     #   缓存复用、降级标记。历史任务为 null，前端不渲染来源说明。
     transcript_meta: Optional[Dict[str, Any]] = None
+    # ★ 质量状态（2026-11-18 / 5.1）：落库值 + 读时聚合结果。
+    #   quality_state 是权威展示值（旧任务返回 unrecorded，不冒充 complete）。
+    quality_status: Optional[str] = None
+    quality_detail: Optional[Dict[str, Any]] = None
+    unit_manifest: Optional[Dict[str, Any]] = None
+    quality_state: Optional[str] = None
+    quality_gaps: Optional[List[Dict[str, Any]]] = []
+    quality_primary_action: Optional[str] = None
+    quality_primary_action_label: Optional[str] = None
+    quality_summary: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 
