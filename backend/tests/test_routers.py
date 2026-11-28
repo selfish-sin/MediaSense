@@ -1022,8 +1022,11 @@ class TestModelsRouter:
         mock_get.return_value = {"key": "relay", "name": "Relay", "endpoint": "https://103.236.67.108/v1",
             "api_key": "sk-x", "auth_type": "bearer", "temperature": 0.3,
             "max_tokens": 4096, "model_id": "longmao"}
-        ok_resp = MagicMock(status_code=200)
-        ok_resp.json.return_value = {"choices": [{"message": {"content": "你好，我是 longmao。"}}]}
+        ok_resp = MagicMock(
+            status_code=200,
+            text='data: {"choices":[{"delta":{"content":"你好，我是 longmao。"}}]}\n\n'
+                 'data: [DONE]\n\n',
+        )
         # test_model 用 client.post，fake 需配 post
         client_inst = AsyncMock()
         client_inst.post = AsyncMock(side_effect=[self._cert_error(), ok_resp])

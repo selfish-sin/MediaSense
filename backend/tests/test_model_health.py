@@ -77,7 +77,10 @@ def _patch_client(monkeypatch, script):
     return client
 
 
-_OK = _FakeResp(200, json.dumps({'choices': [{'message': {'content': 'pong'}}]}))
+_OK = _FakeResp(200, 'data: {"choices":[{"delta":{"content":"po"}}]}\n\n'
+                    'data: {"choices":[{"delta":{"content":"ng"}}]}\n\n'
+                    'data: [DONE]\n\n')
+_JSON_OK = _FakeResp(200, json.dumps({'choices': [{'message': {'content': 'pong'}}]}))
 
 
 # ---------------------------------------------------------------- 分类器
@@ -112,6 +115,13 @@ class TestClassifyFailure:
             assert kind and hint
             assert len(hint) > 8
 
+    def test_stream_only_pool_hint(self):
+        """实测中转池拒绝非流式请求时，修法必须点名 stream=true，不再误导用户改模型ID"""
+        kind, hint = _classify_failure(
+            400, 'Synchronous (non-streaming) requests are disabled on this pool; please set stream=true')
+        assert kind == 'bad_request'
+        assert '流式' in hint
+
     def test_unknown_keeps_raw_detail(self):
         """判不出来时不能吞错：原文必须带出去"""
         kind, hint = _classify_failure(418, "I'm a teapot")
@@ -124,11 +134,29 @@ class TestClassifyFailure:
 @pytest.mark.anyio
 class TestProbeModel:
     async def test_success_returns_content(self, monkeypatch):
-        _patch_client(monkeypatch, [_OK])
+        """探测必须按真实调用的流式口径发，并正确拼回 SSE delta"""
+        client = _patch_client(monkeypatch, [_OK])
         r = await _probe_model({'key': 'm1', 'api_key': 'sk-x', 'endpoint': 'https://x/v1/chat/completions'})
         assert r['ok'] is True
         assert r['content'] == 'pong'
         assert r['kind'] == 'ok'
+        assert client.calls[0]['payload']['stream'] is True
+
+    async def test_plain_json_response_still_supported(self, monkeypatch):
+        """兼容仍返回普通 JSON 的 OpenAI 端点，不因统一改流式而误报"""
+        _patch_client(monkeypatch, [_JSON_OK])
+        r = await _probe_model({'key': 'm1', 'api_key': 'sk-x', 'endpoint': 'https://x/v1/chat/completions'})
+        assert r['ok'] is True
+        assert r['content'] == 'pong'
+
+    async def test_stream_error_event_is_failure(self, monkeypatch):
+        """HTTP 200 但流内 error 不能当成功（否则体检说通、真实调用失败）"""
+        bad = _FakeResp(200, 'data: {"error":{"message":"no available account"}}\n\n'
+                             'data: [DONE]\n\n')
+        _patch_client(monkeypatch, [bad])
+        r = await _probe_model({'key': 'm1', 'api_key': 'sk-x', 'endpoint': 'https://x/v1/chat/completions'})
+        assert r['ok'] is False
+        assert 'no available account' in r['reason']
 
     async def test_failure_carries_kind_and_hint(self, monkeypatch):
         _patch_client(monkeypatch, [_FakeResp(403, '无权访问 分组')])

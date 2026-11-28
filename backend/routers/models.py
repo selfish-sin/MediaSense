@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from models.schemas import ModelConfigCreate, ModelTestRequest, ModelTestResponse
 from db.model_repo import get_all_models, get_model_by_key, add_model, update_model, delete_model, rename_model_key, get_default_model_key, set_default_model, get_default_correct_model_key, set_default_correct_model, get_fallback_chain, set_fallback_chain
-from services.httpx_errors import describe_http_response
+from services.httpx_errors import describe_http_response, error_message
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -77,6 +77,8 @@ def _classify_failure(status: int | None, detail: str) -> tuple[str, str]:
     if status in (400, 422):
         if 'model' in d:
             return 'model', '模型ID不被接受：点「编辑」核对模型ID，或重新拉取该端点的模型列表'
+        if 'stream' in d and any(w in d for w in ('disable', 'non-streaming', 'set stream')):
+            return 'bad_request', '该中转池只接受流式请求：确认端点为 OpenAI 兼容 chat/completions；探测已发送 stream=true，若仍失败请核对服务商限制'
         return 'bad_request', '请求被拒绝：核对端点是否为 OpenAI 兼容地址、模型ID是否正确'
 
     if status == 401:
@@ -293,9 +295,57 @@ async def update_model_api(key: str, model: ModelConfigCreate):
             "message": f"模型 {key} 已更新"}
 
 
+def _extract_probe_content(resp: httpx.Response) -> tuple[bool, str, str]:
+    """从探测响应取正文，兼容 OpenAI 普通 JSON 与 stream=true 的 SSE。
+
+    真实总结/追问都走流式；中转池（实测 fushengyunsuan）会直接拒绝非流式请求，
+    所以探测也必须按流式口径发。探测只取 16 token，缓冲整个短响应即可，
+    不必像逐字输出那样用 client.stream 边收边推。
+    返回 (ok, content, error)；200 响应里的流内 error 同样视为失败，不吞错。
+    """
+    text = resp.text or ''
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            choices = data.get('choices') or []
+            content = choices[0].get('message', {}).get('content', '') if choices else ''
+            return True, content, ''
+    except (ValueError, AttributeError, IndexError, TypeError):
+        pass
+
+    parts: list[str] = []
+    saw_event = False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith('data:'):
+            continue
+        raw = line[5:].strip()
+        if raw == '[DONE]':
+            saw_event = True
+            break
+        saw_event = True
+        try:
+            chunk = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get('error'):
+            return False, '', error_message(chunk['error'])
+        choices = chunk.get('choices') or []
+        delta = choices[0].get('delta', {}) if choices else {}
+        piece = delta.get('content') or ''
+        if piece:
+            parts.append(piece)
+
+    if saw_event:
+        return True, ''.join(parts), ''
+    return False, '', '响应不是 OpenAI 兼容 JSON 或 SSE 格式'
+
+
 async def _probe_model(model_cfg: dict, *, timeout: float = 30.0,
                       prompt: str = "hi", max_tokens: int = 16) -> dict:
-    """真实发一次最小 chat 请求探测模型连通性——**全项目唯一探测实现**。
+    """真实发一次最小流式 chat 请求探测模型连通性——**全项目唯一探测实现**。
 
     「更多 → 测试连接」(POST /api/models/test) 与「一键体检」(POST /api/models/health-check)
     共用它，保证两处口径一致（历史上两处各写一套，用户点测试通过、体检说不通最难排查）。
@@ -321,6 +371,10 @@ async def _probe_model(model_cfg: dict, *, timeout: float = 30.0,
     payload = {
         "model": model_cfg.get('model_id') or key,
         "messages": [{"role": "user", "content": prompt}],
+        # ★ 必须显式流式：部分中转池直接禁用非流式请求（HTTP 400
+        #   "Synchronous (non-streaming) requests are disabled ... set stream=true"），
+        #   而真实总结/追问本来就走流式——探测不跟着改就会误报"模型连不上"。
+        "stream": True,
         # 体检默认 16 token 足够——避免推理型模型把额度耗在探测上；
         # 单模型「测试连接」传 64，让用户看到真实回复片段
         "max_tokens": max_tokens,
@@ -338,16 +392,12 @@ async def _probe_model(model_cfg: dict, *, timeout: float = 30.0,
     def _from_response(resp: httpx.Response) -> dict:
         latency_ms = _latency()
         if resp.status_code == 200:
-            content = ''
-            try:
-                data = resp.json()
-                choices = data.get('choices') or []
-                content = choices[0].get('message', {}).get('content', '') if choices else ''
-            except (ValueError, AttributeError, IndexError, TypeError):
-                # 200 但结构不认：链路是通的，但不代表真的可用——按 unknown 报出来，不当成功
-                kind, hint = _classify_failure(resp.status_code, '返回 200 但响应结构不是 OpenAI 兼容格式')
+            ok, content, error = _extract_probe_content(resp)
+            if not ok:
+                reason = f'HTTP 200: {error}'
+                kind, hint = _classify_failure(resp.status_code, reason)
                 return {'ok': False, 'status': 200, 'kind': kind, 'hint': hint,
-                        'reason': 'HTTP 200 但响应结构不是 OpenAI 兼容格式', 'latency_ms': latency_ms}
+                        'reason': reason, 'latency_ms': latency_ms}
             return {'ok': True, 'content': content, 'status': 200, 'kind': 'ok',
                     'reason': '', 'latency_ms': latency_ms}
         reason = describe_http_response(resp)
