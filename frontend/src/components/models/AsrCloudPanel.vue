@@ -26,17 +26,30 @@ const testResult = ref(null)
 // 默认引擎下拉：'' = 未手动指定（后端按可用性自动推荐，免费优先）
 const engineChoice = ref('')
 
-// 本地档选项来自后端引擎列表（registry 驱动：新增本地引擎无需改这里）；
-// Whisper 恒定排在链尾，与后端回退链语义一致
-const ENGINE_OPTIONS = computed(() => [
-  { label: '自动（免费优先）', value: '' },
-  { label: '云端（免费）', value: 'cloud_free' },
-  { label: '云端（收费）', value: 'cloud' },
-  ...(asrStore.local.engines || [])
+// 云端具体服务商动态来自后端 /api/asr/status（providers），只列启用且配置完整者；
+// 「自动」仍由后端按槽位排序选，不在这里硬编码某一家
+const cloudProviders = computed(() => (asrStore.providers || []).filter((p) => p.configured))
+const localEngineOptions = computed(() =>
+  (asrStore.local.engines || [])
     .slice()
+    // Whisper 恒定排在链尾，与后端回退链语义一致
     .sort((a, b) => (a.key === 'local' ? 1 : 0) - (b.key === 'local' ? 1 : 0))
-    .map((e) => ({ label: `${e.name}（${e.key}）${e.ready ? '' : ' · 未就绪'}`, value: e.key })),
-])
+    .map((e) => ({ label: `${e.name}（${e.key}）${e.ready ? '' : ' · 未就绪'}`, value: e.key })))
+const ENGINE_GROUPS = computed(() => {
+  const group = (engine) => cloudProviders.value
+    .filter((p) => p.engine === engine)
+    .map((p) => ({ label: `${p.name}（${p.key}）`, value: `${engine}::${p.key}` }))
+  return [
+    { label: '自动', options: [{ label: '自动（免费优先）', value: '' }] },
+    { label: '云端 · 免费', options: [
+      { label: '自动（免费槽位首选）', value: 'cloud_free' }, ...group('cloud_free'),
+    ] },
+    { label: '云端 · 收费', options: [
+      { label: '自动（收费槽位首选）', value: 'cloud' }, ...group('cloud'),
+    ] },
+    { label: '本地', options: localEngineOptions.value },
+  ]
+})
 
 // 云端的两个槽位（费用标识由后端给：cloud=收费 / cloud_free=免费）
 const ENGINE_SLOTS = [
@@ -48,7 +61,7 @@ const API_POSTURES = [
   { label: 'chat（chat/completions 音频多模态）', value: 'chat' },
   { label: 'multipart（/audio/transcriptions）', value: 'multipart' },
   { label: 'cloudflare（Workers AI：JSON + base64）', value: 'cloudflare' },
-  { label: 'stepfun_sse（阶跃 /v1/audio/asr/sse 事件流）', value: 'stepfun_sse' },
+  { label: 'stepfun_sse（自建 SSE 事件流接口）', value: 'stepfun_sse' },
 ]
 
 // 快捷模板：只放"用现有两种请求姿势真的能跑通"的服务商，避免给用户假配置
@@ -75,20 +88,6 @@ const PROVIDER_PRESETS = [
     model: 'whisper-large-v3-turbo',
     remark: '免费 2000 次/天、8 小时音频/天，单文件 ≤25MB；密钥：https://console.groq.com/keys',
   },
-  {
-    label: '阶跃 StepAudio 2.5（付费 ¥0.15/h）',
-    name: '阶跃 StepAudio 2.5（付费 ¥0.15/h）',
-    engine: 'cloud', api: 'multipart',
-    endpoint: 'https://api.stepfun.com/v1/audio/transcriptions', model: 'stepaudio-2.5-asr',
-    remark: '当前 0.15 元/小时，11-23 12:00 起 0.45 元/小时；需 response_format=json',
-  },
-  {
-    label: '阶跃 StepAudio 3 Max（付费 ¥2.8/h）',
-    name: '阶跃 StepAudio 3 Max（付费 ¥2.8/h）',
-    engine: 'cloud', api: 'stepfun_sse',
-    endpoint: 'https://api.stepfun.com/v1/audio/asr/sse', model: 'stepaudio-3-asr-max',
-    remark: '不限免：当前 2.8 元/音频小时，11-23 12:00 起 7.50 元/音频小时；走 SSE 接口',
-  },
 ]
 
 const form = reactive({
@@ -111,8 +110,20 @@ const form = reactive({
 })
 
 const engineStatusText = computed(() => {
-  const key = asrStore.recommendedEngine
-  return asrStore.ENGINE_LABELS[key] || key || '未知'
+  const value = asrStore.recommendedEngine || ''
+  const i = value.indexOf('::')
+  if (i >= 0) {
+    const engine = value.slice(0, i)
+    const key = value.slice(i + 2)
+    const provider = (asrStore.providers || []).find((p) => p.key === key)
+    return `${provider?.name || key}（${asrStore.ENGINE_LABELS[engine] || engine}）`
+  }
+  return asrStore.ENGINE_LABELS[value] || value || '未知'
+})
+// 显式选了默认但实际已降级（服务商停用/未配置/密钥失效）→ 必须可见，不能假装还在用
+const defaultDegraded = computed(() => {
+  const chosen = asrStore.settings.default_engine || ''
+  return Boolean(chosen) && chosen !== asrStore.recommendedEngine
 })
 
 function applyPreset(p) {
@@ -315,19 +326,22 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
       <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px;">
         <el-select
           v-model="engineChoice"
-          style="width: 280px;"
+          style="width: 320px;"
           :loading="savingSettings"
           @change="handleEngineChange"
         >
-          <el-option v-for="o in ENGINE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+          <el-option-group v-for="g in ENGINE_GROUPS" :key="g.label" :label="g.label">
+            <el-option v-for="o in g.options" :key="o.value" :label="o.label" :value="o.value" />
+          </el-option-group>
         </el-select>
         <el-tag type="info" effect="plain">当前生效：{{ engineStatusText }}</el-tag>
         <el-tag v-if="asrStore.settings.default_engine" type="success" effect="plain">已手动指定</el-tag>
-        <span v-else class="card-head-hint">未手动指定，按可用性自动推荐</span>
+        <el-tag v-if="defaultDegraded" type="warning" effect="plain">所选不可用，已降级</el-tag>
+        <span v-else-if="!asrStore.settings.default_engine" class="card-head-hint">未手动指定，按可用性自动推荐</span>
       </div>
       <p class="adv-field-hint" style="margin-top: 8px;">
-        任一引擎失败会按回退链自动降级（云端收费 → 云端免费 → 本地 FireRedASR → 本地 Whisper），
-        成本只降不升：免费引擎失败绝不会自动转收费引擎。
+        「自动（免费优先）」= 不手动指定：免费云端可用就用免费云端，否则本地 Whisper，绝不自动用付费。
+        指定某家后，失败按回退链降级（云端收费 → 云端免费 → 本地 FireRedASR → 本地 Whisper），成本只降不升。
       </p>
     </el-card>
 
@@ -335,7 +349,7 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
     <el-card class="app-card" shadow="never">
       <div class="card-head-row">
         <span class="wb-card-title">云端 ASR 引擎</span>
-        <span class="card-head-hint">同一槽位可挂多个引擎，运行时取优先级最小且已启用者</span>
+        <span class="card-head-hint">默认选「自动」时取该槽位优先级最小且已启用者；也可在上方直接指定某一家</span>
         <div class="card-head-actions">
           <el-button size="small" :icon="RefreshCcw" :loading="asrStore.loading" @click="reload">刷新</el-button>
           <el-button size="small" type="primary" @click="openAddDialog">添加引擎</el-button>
@@ -477,9 +491,9 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
             <el-option v-for="o in API_POSTURES" :key="o.value" :label="o.label" :value="o.value" />
           </el-select>
           <p class="adv-field-hint">
-            音频模型走 chat/completions 选 chat；OpenAI 兼容转写接口（Groq / 硅基 / 阶跃 2.5 等）选 multipart；
+            音频模型走 chat/completions 选 chat；OpenAI 兼容转写接口（Groq / 硅基等）选 multipart；
             Cloudflare Workers AI 选 cloudflare（模型名拼在端点路径里）；
-            阶跃 3 Max 走 stepfun_sse（事件流返回）。
+            自建 SSE 事件流接口选 stepfun_sse（兼容原阶跃 SSE 协议）。
             厂商原生协议（如百炼 DashScope 原生格式）暂不支持，需其 OpenAI 兼容端点。
           </p>
         </el-form-item>
