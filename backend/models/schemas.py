@@ -170,7 +170,7 @@ class AsrProviderUpsert(BaseModel):
 
 class AsrSettingsUpdate(BaseModel):
     """转录默认设置（只提交要改的字段）"""
-    default_engine: Optional[str] = Field(None, description="默认转录引擎: cloud/cloud_free/firered/local")
+    default_engine: Optional[str] = Field(None, description="默认转录引擎: cloud/cloud_free/firered/local，或 engine::provider 指定具体服务商；空串=清除设置")
     whisper_model: Optional[str] = Field(None, description="默认 Whisper 档位: tiny/base/small/medium")
     whisper_device: Optional[str] = Field(None, description="转录设备: auto/cuda/cpu")
 

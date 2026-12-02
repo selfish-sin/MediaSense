@@ -152,13 +152,8 @@ class TestSeedBuiltin:
         assert rows['groq']['engine'] == 'cloud_free'
         assert rows['groq']['is_builtin'] == 1
         assert rows['groq']['sort_order'] > rows['xingchen']['sort_order']
-        # 2026-11-17：阶跃两档在付费槽位（走 cloud 引擎），且排在 mimo 之后
-        assert rows['stepfun']['engine'] == 'cloud'
-        assert rows['stepfun']['api'] == 'multipart'
-        assert rows['stepfun3']['api'] == 'stepfun_sse'
-        assert rows['stepfun']['sort_order'] > rows['mimo']['sort_order']
-        # 退役的 gitee / cloudflare 不再播种
-        assert 'gitee' not in rows and 'cloudflare' not in rows
+        # 退役的 gitee / cloudflare / stepfun / stepfun3 不再播种（2026-12-02 用户要求删阶跃）
+        assert not {'gitee', 'cloudflare', 'stepfun', 'stepfun3'} & set(rows)
 
     def test_free_providers_carry_rate_limit_presets(self):
         """免费档配额窄（Groq 20 RPM / 7200 音频秒每小时）：播种就带上限流初值。"""
@@ -196,9 +191,16 @@ class TestRetiredProviders:
         asr_repo.add_provider(key='cloudflare', name='Cloudflare', engine='cloud_free',
                               api='cloudflare', is_builtin=True,
                               endpoint='https://api.cloudflare.com/client/v4/accounts/a/ai/run/@cf/x')
-        assert asr_repo.purge_retired_providers() == 2
-        assert asr_repo.get_provider('gitee') is None
-        assert asr_repo.get_provider('cloudflare') is None
+        # 2026-12-02 起阶跃两家也在退役清单：内置不可删，但能被 purge 清掉
+        asr_repo.add_provider(key='stepfun', name='阶跃 2.5', engine='cloud',
+                              api='multipart', is_builtin=True,
+                              endpoint='https://api.stepfun.com/v1/audio/transcriptions', api_key='sk-old')
+        asr_repo.add_provider(key='stepfun3', name='阶跃 3 Max', engine='cloud',
+                              api='stepfun_sse', is_builtin=True,
+                              endpoint='https://api.stepfun.com/v1/audio/asr/sse', api_key='sk-old')
+        assert asr_repo.purge_retired_providers() == 4
+        for key in ('gitee', 'cloudflare', 'stepfun', 'stepfun3'):
+            assert asr_repo.get_provider(key) is None
 
     def test_purge_idempotent_and_keeps_others(self):
         _clear_providers()
@@ -293,6 +295,53 @@ class TestSettings:
         assert asr_repo.get_default_engine() == 'local'
         assert asr_repo.set_default_engine('') is True
         assert asr_repo.get_default_engine() == ''
+
+
+class TestCompositeDefaultEngine:
+    """把某家已配置服务商长期设为默认（engine::provider）。"""
+
+    def _add(self, key='uasr', engine='cloud', *, endpoint='https://asr.example.com/v1',
+             api_key='sk-u', enabled=1):
+        asr_repo.add_provider(key=key, name='云知声', engine=engine, api='multipart',
+                              endpoint=endpoint, api_key=api_key, enabled=enabled)
+
+    def test_accepts_configured_provider(self):
+        _clear_providers()
+        self._add()
+        assert asr_repo.set_default_engine('cloud::uasr') is True
+        assert asr_repo.get_default_engine() == 'cloud::uasr'
+        assert asr_repo.split_default_engine('cloud::uasr') == ('cloud', 'uasr')
+
+    @pytest.mark.parametrize('value', [
+        'cloud::ghost',            # 不存在
+        'cloud_free::uasr',        # 槽位不符
+        'local::uasr',             # 本地引擎不支持指定服务商
+        'auto::uasr',              # 引擎值非法
+        'cloud::uasr::extra',      # 多段分隔符
+    ])
+    def test_rejects_invalid_shape(self, value):
+        _clear_providers()
+        self._add()
+        assert asr_repo.default_engine_error(value)
+        assert asr_repo.set_default_engine(value) is False
+
+    def test_rejects_disabled_or_unconfigured_provider(self):
+        _clear_providers()
+        self._add(enabled=0)
+        assert '停用' in asr_repo.default_engine_error('cloud::uasr')
+        asr_repo.update_provider('uasr', enabled=1, api_key='')
+        assert '未配置' in asr_repo.default_engine_error('cloud::uasr')
+        asr_repo.update_provider('uasr', api_key='sk-a****b')
+        assert '未配置' in asr_repo.default_engine_error('cloud::uasr')
+
+    def test_read_keeps_stale_choice_for_degraded_display(self):
+        """服务商后来被停用：设置不能悄悄消失，由 recommended_engine 显示降级。"""
+        _clear_providers()
+        self._add()
+        assert asr_repo.set_default_engine('cloud::uasr')
+        asr_repo.update_provider('uasr', enabled=0)
+        assert asr_repo.default_engine_error('cloud::uasr')
+        assert asr_repo.get_default_engine() == 'cloud::uasr'
 
 
 # ============ 2. cloud_asr 读取单点（DB 优先 → config 兜底） ============
@@ -977,6 +1026,36 @@ class TestSettingsRouter:
         assert resp.status_code == 400
         detail = resp.json()['detail']
         assert '默认引擎非法' in detail and 'Whisper 档位非法' in detail and '转录设备非法' in detail
+        assert asr_repo.get_default_engine() == ''
+
+    def test_composite_default_recommended_and_stale_downgrade(self, client, monkeypatch):
+        """指定某家为默认：生效时回复合值；它失效后只降级，保留用户原始选择。"""
+        _clear_providers()
+        _stub_local(monkeypatch)
+        asr_repo.add_provider(key='uasr', name='云知声', engine='cloud', api='multipart',
+                              endpoint='https://asr.example.com/v1', api_key='sk-u', sort_order=10)
+        asr_repo.add_provider(key='mimo', name='MiMo', engine='cloud', api='chat',
+                              endpoint='https://m.com/v1/chat/completions', api_key='sk-paid', sort_order=5)
+        asr_repo.add_provider(key='xingchen', name='免费', engine='cloud_free', api='multipart',
+                              endpoint='https://sf.com/v1/audio/transcriptions', api_key='sk-free')
+        resp = client.post('/api/asr/settings', json={'default_engine': 'cloud::uasr'})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body['settings']['default_engine'] == 'cloud::uasr'
+        assert body['recommended_engine'] == 'cloud::uasr'
+        assert client.get('/api/asr/status').json()['recommended_engine'] == 'cloud::uasr'
+
+        asr_repo.update_provider('uasr', enabled=0)
+        downgraded = client.get('/api/asr/status').json()
+        assert downgraded['default_engine'] == 'cloud::uasr'
+        # 绝不换成同槽位的 mimo，也不升级/乱跳
+        assert downgraded['recommended_engine'] == 'cloud_free'
+
+    def test_invalid_composite_400_no_write(self, client, monkeypatch):
+        """未配置的服务商不能写进默认设置；失败零副作用。"""
+        _clear_providers()
+        _stub_local(monkeypatch)
+        assert client.post('/api/asr/settings', json={'default_engine': 'cloud::ghost'}).status_code == 400
         assert asr_repo.get_default_engine() == ''
 
 

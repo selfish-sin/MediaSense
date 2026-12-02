@@ -200,8 +200,6 @@ _PROVIDER_LABELS = {
     'xingchen': 'XingChen-ASR',
     'groq': 'Groq-Whisper',
     'cloudflare': 'Cloudflare-Whisper',
-    'stepfun': 'StepAudio-2.5',
-    'stepfun3': 'StepAudio-3-Max',
 }
 
 # 免费槽位内置 provider → config.py 属性名与默认端点/模型（2026-11-15 扩到四家）。

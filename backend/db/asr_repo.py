@@ -39,6 +39,8 @@ SETTING_WHISPER_DEVICE = 'asr_whisper_device'
 VALID_TRANSCRIBE_ENGINES = ('cloud', 'cloud_free', 'firered', 'local')
 VALID_WHISPER_SIZES = ('tiny', 'base', 'small', 'medium')
 VALID_WHISPER_DEVICES = ('auto', 'cuda', 'cpu')
+# 默认引擎可写成 `engine::provider`（工作台任务选项同格式）：把某家服务商长期设为默认
+DEFAULT_ENGINE_SEP = '::'
 
 # 内置 provider（首次播种 + 后续补齐）——key 与 cloud_asr 的 provider 名保持一致，勿改
 #
@@ -54,17 +56,6 @@ BUILTIN_PROVIDERS = (
      'remark': 'MiMo-v2.5-ASR，¥0.5/小时，术语最准（https://platform.xiaomimimo.com/）'},
     {'key': 'xingchen', 'name': '硅基流动 XingChen（免费）', 'engine': 'cloud_free', 'sort_order': 20,
      'remark': 'XingChenASR-V3.2-Ultra 限时免费，简单视频够用（https://cloud.siliconflow.cn/account/ak）'},
-    {'key': 'stepfun', 'name': '阶跃 StepAudio 2.5（付费 ¥0.15/h）', 'engine': 'cloud', 'sort_order': 20,
-     'remark': ('stepaudio-2.5-asr：当前 0.15 元/小时（控制台账单实证 2026-11-17），'
-                '11-23 12:00 起 0.45 元/小时；4B MTP，5min 音频约 1s；'
-                '走 /v1/audio/transcriptions（需 response_format=json）'
-                '（https://platform.stepfun.com → API Keys）'),
-     'limits': {'concurrency': 4, 'cooldown_seconds': 20, 'max_retries': 3}},
-    {'key': 'stepfun3', 'name': '阶跃 StepAudio 3 Max（付费 ¥2.8/h）', 'engine': 'cloud', 'sort_order': 30,
-     'remark': ('stepaudio-3-asr-max：不限免，当前 2.8 元/音频小时（官方模型页 + 控制台账单实证），'
-                '11-23 12:00 起 7.50 元/小时；LLM 语义底座，20+ 垂类/方言/中英混说；'
-                '走 /v1/audio/asr/sse'),
-     'limits': {'concurrency': 4, 'cooldown_seconds': 20, 'max_retries': 3}},
     {'key': 'groq', 'name': 'Groq Whisper（免费）', 'engine': 'cloud_free', 'sort_order': 30,
      'remark': ('whisper-large-v3-turbo（可改 whisper-large-v3 换更高准确率）：'
                 '免费 2000 次/天、2 小时音频/小时、8 小时/天，单文件 ≤25MB'
@@ -258,12 +249,12 @@ def seed_builtin_providers() -> int:
     return seeded
 
 
-# 已退役的内置 provider（2026-11-17，用户要求「清一下不能用的」）。
-# gitee（模力方舟）：实测该账号所有 ASR 模型都返回 400「无可用代金券」，免费额度未生效；
-# cloudflare（Workers AI）：用户明确不要；其 api_key 一直为空，实际也调不通。
-# 服务既然用不了，留着只会被误选，连行一起清掉（含已填的 Key）。
-# 请求姿势 `api='cloudflare'` 仍保留在 VALID_APIS 里（自建 provider 可继续用）。
-RETIRED_PROVIDERS = ('gitee', 'cloudflare')
+# 已退役的内置 provider（用户明确要求清掉，连行含已填的 Key 一起删）。
+# 2026-11-17：gitee（模力方舟）实测全部返回 400「无可用代金券」；
+# cloudflare（Workers AI）用户不要且 Key 为空。请求姿势 api='cloudflare' 仍保留给自建 provider。
+# 2026-12-02：阶跃 stepfun / stepfun3 用户明确不再使用，移出 BUILTIN_PROVIDERS 并加入退役清单，
+#             服务重启时由 purge_retired_providers() 清行且不会被 ensure_builtin_providers() 复活。
+RETIRED_PROVIDERS = ('gitee', 'cloudflare', 'stepfun', 'stepfun3')
 
 
 def purge_retired_providers() -> int:
@@ -329,17 +320,61 @@ def _set_setting(key: str, value: str) -> bool:
         conn.close()
 
 
+def split_default_engine(value: str) -> tuple:
+    """默认引擎值 → (引擎槽位, 具体 provider)。无 `::` 时 provider 为空串。"""
+    text = str(value or '').strip()
+    if DEFAULT_ENGINE_SEP in text:
+        engine, _, provider = text.partition(DEFAULT_ENGINE_SEP)
+        return engine.strip(), provider.strip()
+    return text, ''
+
+
+def default_engine_error(value: str, *, require_ready: bool = True) -> str:
+    """校验默认引擎值；空串表示合法，否则返回可行动原因。
+
+    `require_ready=False` 只校验形状（读取旧设置用）：provider 被停用/密钥被清掉时
+    仍保留用户选择，由 recommended_engine() 显示降级，而不是悄悄把设置抹成空串。
+    """
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    engine, provider = split_default_engine(text)
+    if engine not in VALID_TRANSCRIBE_ENGINES:
+        return (f'默认引擎非法：{text}'
+                f"（可选 {' / '.join(VALID_TRANSCRIBE_ENGINES)}，或 engine::provider）")
+    if not provider:
+        return ''
+    if engine not in VALID_ENGINES:
+        return f'默认引擎非法：{text}（本地引擎不支持指定服务商）'
+    row = get_provider(provider)
+    if not row:
+        return f'默认引擎非法：服务商「{provider}」不存在'
+    if row.get('engine') != engine:
+        return (f'默认引擎非法：服务商「{provider}」属于 {row.get("engine")} 槽位，'
+                f'与 {engine} 不符')
+    if not require_ready:
+        return ''
+    if not row.get('enabled'):
+        return f'默认引擎非法：服务商「{provider}」已停用'
+    api_key = str(row.get('api_key') or '')
+    if not row.get('endpoint') or not api_key or '****' in api_key:
+        return f'默认引擎非法：服务商「{provider}」端点或密钥未配置'
+    return ''
+
+
 def get_default_engine() -> str:
-    """用户设置的默认转录引擎；未设置或值非法时返回空串（调用方走自动推荐）"""
+    """用户设置的默认转录引擎（含 `engine::provider`）；未设置或形状非法时返回空串。"""
     value = _get_setting(SETTING_DEFAULT_ENGINE)
-    return value if value in VALID_TRANSCRIBE_ENGINES else ''
+    return value if not default_engine_error(value, require_ready=False) else ''
 
 
 def set_default_engine(engine: str) -> bool:
     """设置默认转录引擎；**空串 = 清除设置**（恢复"免费优先"自动推荐）。非法值拒绝返回 False。"""
-    if engine and engine not in VALID_TRANSCRIBE_ENGINES:
+    reason = default_engine_error(engine)
+    if reason:
+        logger.warning(reason)
         return False
-    return _set_setting(SETTING_DEFAULT_ENGINE, engine or '')
+    return _set_setting(SETTING_DEFAULT_ENGINE, str(engine or '').strip())
 
 
 def get_whisper_model() -> str:

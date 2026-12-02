@@ -14,7 +14,10 @@ from urllib.parse import urlparse
 from fastapi import APIRouter
 
 from db import asr_repo
-from services.cloud_asr import _asr_cfg, _provider_cfg, cloud_asr_configured, provider_for_engine
+from services.cloud_asr import (
+    _asr_cfg, _provider_cfg, cloud_asr_configured, provider_for_engine,
+    resolve_provider_override,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -72,9 +75,9 @@ def recommended_engine() -> str:
     """默认转录引擎推荐（前端默认值单点；**不改变**运行时回退链 _FALLBACK_CHAINS）。
 
     优先级：
-    ① 用户在管理页显式设置的 `asr_default_engine`——但可用性约束下**只降不升**
-       （设了付费档而它不可用 → 免费档 → local；设了免费档而它不可用 → local，
-       绝不自动转付费，与回退链成本不变量一致）
+    ① 用户在管理页显式设置的 `asr_default_engine`——可为 `engine::provider`（指定某家服务商），
+       但可用性约束下**只降不升**（指定服务商失效/设了付费档而不可用 → 免费档 → local；
+       设了免费档而不可用 → local，绝不自动转付费或换成同槽位另一家）
     ② 未设置 → 免费档已配置走 `cloud_free`（"免费使用"是默认路径）
     ③ 否则走 `local`（Whisper 保底；`firered` 不参与**自动**推荐，避免默认触发 1.1GB 下载）
 
@@ -88,6 +91,15 @@ def recommended_engine() -> str:
     free_ok = bool(free_key) and cloud_asr_configured(free_key)
 
     user_default = asr_repo.get_default_engine()
+    engine, provider = asr_repo.split_default_engine(user_default)
+    if provider:
+        # 具体服务商设为默认：仍可用就用复合值；失效则只往便宜方向降级，
+        # 绝不静默换成同槽位的另一家（用户选的是那一家，不是那个价位）
+        if resolve_provider_override(engine, provider):
+            return f'{engine}{asr_repo.DEFAULT_ENGINE_SEP}{provider}'
+        if engine == 'cloud':
+            return 'cloud_free' if free_ok else 'local'
+        return 'local'
     if user_default in ('firered', 'local'):
         return user_default
     if user_default == 'cloud_free':

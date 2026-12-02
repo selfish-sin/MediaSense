@@ -225,10 +225,10 @@ async def update_settings_api(body: AsrSettingsUpdate):
     """
     errors = []
     # ── 第一步：纯校验，不碰数据库 ──
-    if body.default_engine is not None and body.default_engine \
-            and body.default_engine not in asr_repo.VALID_TRANSCRIBE_ENGINES:
-        errors.append(f"默认引擎非法：{body.default_engine}"
-                      f"（可选 {' / '.join(asr_repo.VALID_TRANSCRIBE_ENGINES)}；传空串可清除设置）")
+    if body.default_engine is not None:
+        reason = asr_repo.default_engine_error(body.default_engine)
+        if reason:
+            errors.append(reason)
     if body.whisper_model is not None and body.whisper_model not in asr_repo.VALID_WHISPER_SIZES:
         errors.append(f"Whisper 档位非法：{body.whisper_model}"
                       f"（可选 {' / '.join(asr_repo.VALID_WHISPER_SIZES)}）")
