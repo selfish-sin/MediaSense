@@ -92,7 +92,7 @@
           "jobs"
         ],
         "summary": "List Jobs",
-        "description": "获取任务列表（可按 status + keyword 过滤）",
+        "description": "获取任务列表（可按 status / statuses + keyword 过滤）\n\n★ 2026-11-02：`statuses` 支持多状态合集（历史页「处理中」筛选）；\n  单值筛选用 `status`，两者同时给时以 `statuses` 为准。",
         "operationId": "list_jobs_api_jobs_get",
         "parameters": [
           {
@@ -110,6 +110,24 @@
               ],
               "title": "Status"
             }
+          },
+          {
+            "name": "statuses",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "逗号分隔的多个状态（如「处理中」的合集）；优先于 status",
+              "title": "Statuses"
+            },
+            "description": "逗号分隔的多个状态（如「处理中」的合集）；优先于 status"
           },
           {
             "name": "limit",
@@ -1076,7 +1094,7 @@
           "jobs-batch"
         ],
         "summary": "Batch Submit",
-        "description": "批量提交URL\nbody: {\"urls\": [\"url1\",\"url2\",...], \"options\": {...}}  或直接 [\"url1\",\"url2\",...]（兼容旧前端缓存）\n\n批量任务严格串行：创建全部子任务后只启动一个编排任务（_run_batch_sequential），\n按提交顺序逐个执行，一次只跑一个（用户要求\"批量=任务序列\"，防平台风控降级）；\n全局信号量（MAX_CONCURRENT_JOBS）仍对跨批量/单个任务生效。\n\n★ 提交即全跑（2026-09-13 用户定稿）：批量=排队，提交几行就跑几个，不做任何\nURL 去重跳过（此前按 BV 号规范化去重，B站分P/合集多行链接被误判同一条静默\n跳过，用户明确反对）。只清洗 URL；非 URL 行不建任务，行号随响应返回由前端告警。",
+        "description": "批量提交URL\nbody: {\"urls\": [\"url1\",\"url2\",...], \"options\": {...}}  或直接 [\"url1\",\"url2\",...]（兼容旧前端缓存）\n\n批量任务有界并发：创建全部子任务后只启动一个编排任务（_run_batch），\n默认并发 2（`BATCH_CONCURRENCY` 可调，设 1 回退严格串行）；全局信号量\n（MAX_CONCURRENT_JOBS）仍是跨批量/单个任务的最终上限。\n\n★ 提交即全跑（2026-09-13 用户定稿）：批量=排队，提交几行就跑几个，不做任何\nURL 去重跳过（此前按 BV 号规范化去重，B站分P/合集多行链接被误判同一条静默\n跳过，用户明确反对）。只清洗 URL；非 URL 行不建任务，行号随响应返回由前端告警。",
         "operationId": "batch_submit_api_jobs_batch_post",
         "responses": {
           "200": {
@@ -1137,7 +1155,7 @@
           "jobs-batch"
         ],
         "summary": "Batch Submit Files",
-        "description": "批量提交**已上传的本地文件**（多选上传后一次排进队列）。\n\nbody: {\"file_paths\": [\"/abs/staged/path\", ...], \"options\": {...}, \"model\": ..., ...}\n      file_paths 是 ``POST /api/jobs/upload`` 返回的 ``file_path``（服务端暂存文件）。\n\n与 ``POST /api/jobs/batch``（批量 URL）的三点区别：\n  - 输入是**暂存文件**不是 URL：路径必须过 ``_resolve_staged_upload``\n    （服务端创建的暂存文件、扩展名白名单、位于 uploads/ 直属）；\n  - 走**全局处理槽位**（``MAX_CONCURRENT_JOBS``，默认 2），其余任务停在 pending 排队。\n    URL 批量之所以严格串行，是 2026-09-08 为躲 B 站风控降级定的（见本文件顶部注释），\n    本地文件不碰平台，用不着串行；这也正是\"排一个队列\"该有的样子；\n  - 固定不做转录预览确认（与 URL 批量一致）：等人工确认会把整批堵在第一个任务上。\n\n★ 失败必须回滚：已建的 job 全删（连文件），暂存文件搬回暂存目录，\n  绝不留下\"建了一半、文件也丢了\"的野状态。",
+        "description": "批量提交**已上传的本地文件**（多选上传后一次排进队列）。\n\nbody: {\"file_paths\": [\"/abs/staged/path\", ...], \"options\": {...}, \"model\": ..., ...}\n      file_paths 是 ``POST /api/jobs/upload`` 返回的 ``file_path``（服务端暂存文件）。\n\n与 ``POST /api/jobs/batch``（批量 URL）的三点区别：\n  - 输入是**暂存文件**不是 URL：路径必须过 ``_resolve_staged_upload``\n    （服务端创建的暂存文件、扩展名白名单、位于 uploads/ 直属）；\n  - 走**全局处理槽位**（``MAX_CONCURRENT_JOBS``，默认 2），其余任务停在 pending 排队。\n    URL 批量走自己的有界并发（`BATCH_CONCURRENCY`，同样默认 2，但可独立调小以\n    躲 B站风控，见本文件顶部注释）；本地文件不碰平台，直接用全局槽位，\n    这也正是\"排一个队列\"该有的样子；\n  - 固定不做转录预览确认（与 URL 批量一致）：等人工确认会把整批堵在第一个任务上。\n\n★ 失败必须回滚：已建的 job 全删（连文件），暂存文件搬回暂存目录，\n  绝不留下\"建了一半、文件也丢了\"的野状态。",
         "operationId": "batch_submit_files_api_jobs_batch_files_post",
         "responses": {
           "200": {
@@ -1442,7 +1460,7 @@
           "models"
         ],
         "summary": "Update Model Api",
-        "description": "更新模型配置",
+        "description": "更新模型配置。\n\n★ 2026-11-01：body.key 与路径 key 不同时执行**标识重命名**（级联默认/校正默认/\n  兜底环/历史任务/总结版本，见 model_repo.rename_model_key）。前端约定：\n  PUT 路径永远用旧 key（editingKey），body.key 是可能已跟随新模型ID 派生的新值。",
         "operationId": "update_model_api_api_models__key__put",
         "parameters": [
           {
@@ -2145,6 +2163,46 @@
                 "additionalProperties": true,
                 "type": "object",
                 "title": "Data"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/summary/precheck": {
+      "post": {
+        "tags": [
+          "summary"
+        ],
+        "summary": "Api Precheck",
+        "description": "任务前预检（2026-11-18 / 3.1）：零外部调用，返回 block/warn/info 明细。\n\n预检自身失败必须报错——不能返回「通过」让用户以为检查过了。",
+        "operationId": "api_precheck_api_summary_precheck_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrecheckBody"
               }
             }
           },
@@ -4325,7 +4383,7 @@
               }
             ],
             "title": "Default Engine",
-            "description": "默认转录引擎: cloud/cloud_free/firered/local"
+            "description": "默认转录引擎: cloud/cloud_free/firered/local，或 engine::provider 指定具体服务商；空串=清除设置"
           },
           "whisper_model": {
             "anyOf": [
@@ -4928,6 +4986,101 @@
             ],
             "title": "Transcript Meta"
           },
+          "quality_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Status"
+          },
+          "quality_detail": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Detail"
+          },
+          "unit_manifest": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Manifest"
+          },
+          "quality_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality State"
+          },
+          "quality_gaps": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Gaps",
+            "default": []
+          },
+          "quality_primary_action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Primary Action"
+          },
+          "quality_primary_action_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Primary Action Label"
+          },
+          "quality_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quality Summary"
+          },
           "created_at": {
             "anyOf": [
               {
@@ -5218,6 +5371,42 @@
           "version"
         ],
         "title": "OverrideRestoreBody"
+      },
+      "PrecheckBody": {
+        "properties": {
+          "dimensions": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Dimensions",
+            "default": {}
+          },
+          "text_chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text Chars"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "PrecheckBody",
+        "description": "预检入参：维度选择 + 可选素材字数（只用来判断篇幅是否匹配）。"
       },
       "PreviewRequest": {
         "properties": {

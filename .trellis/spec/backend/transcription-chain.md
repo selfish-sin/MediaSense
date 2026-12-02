@@ -10,6 +10,9 @@
 > **付费档（槽位 `cloud`=MiMo）只能由用户显式选择触发**——自动路径（抽查）只挑免费槽位、
 > `_provider_cfg`/默认引擎/默认 provider 一律去付费化、前端引擎占位值与 `engineTouched` 语义收紧（§2、§7 坑点 16）。
 > 实测证据：`archive/2026-09/09-11-asr-chain-quality-fix/compare*`、`archive/2026-09/09-12-cloud-latency-routing/`、`archive/2026-09/09-12-asr-vendor-compare/`。
+> 2026-12-02 更新（task `12-02-asr-default-provider`）：默认引擎支持 `engine::provider` 把某家服务商设为长期默认
+> （`asr_repo.default_engine_error` 单点校验、`recommended_engine` 失效只降不升）；阶跃 `stepfun`/`stepfun3`
+> 按用户要求退役，`RETIRED_PROVIDERS` 扩为四项，管理页下拉改动态列已配置服务商。
 
 ## 0. 一图总览
 
@@ -458,7 +461,7 @@ Whisper **base 是链路里最弱一环**（`asr_whisper_model` 未设置时即�
 | `force_transcribe`（options） | false | 跳过B站字幕直接转录 |
 | `download_video(max_seconds)` | 无 | 只取开头 N 秒片段（抽查用 90s；失败自动回退完整下载） |
 | `transcribe_language`（options） | 'zh' | 云端忽略但影响本地兜底与字幕抽查 |
-| `asr_default_engine`（app_settings） | 空 | 用户设置的默认转录引擎（空=按免费优先自动推荐）；可用性不足时只降不升 |
+| `asr_default_engine`（app_settings） | 空 | 用户设置的默认转录引擎（空=按免费优先自动推荐）；可写 `engine::provider` 指定某家服务商长期为默认。写入时校验 provider 存在/槽位一致/启用/端点密钥齐全；读取只校验形状（失效仍保留，由 `recommended_engine()` 显示降级）。可用性不足时只降不升，绝不换同槽位别家 |
 | `transcribe_engine`（options） | 无 | 任务级引擎；**缺省/非法值 → 推荐引擎（免费优先），绝不落付费档**（`main.resolve_transcribe_engine` 单点）。可带 `::provider` 直选服务商（`main.resolve_asr_provider` 校验，槽位不符/未配置则回落槽位首选） |
 | `provider`（云端调用） | 无 | **缺省 → 只挑免费槽位**；无免费档即抛 ConfigError（付费档必须显式传入） |
 | `asr_whisper_model`（app_settings） | base | 默认 Whisper 档位（模型管理页可改；未设置回退 config.DEFAULT_WHISPER_MODEL） |
@@ -760,7 +763,7 @@ test_refresh_token_never_sent_as_cookie`。
 | GET | `/api/asr/overview` | 管理页总览：providers（脱敏+`configured`/`runtime`/`fee`）+ **local.engines（本地引擎列表：名称/免费标识/语言/说明/体积/就绪/占用/文件明细/下载态）** + local.whisper 档位明细 + `sherpa_available` + settings |
 | POST/PUT/DELETE | `/api/asr/providers[/{key}]` | provider CRUD（内置不可删可停用；密钥脱敏展示，编辑留空/含 `****` = 不修改） |
 | POST | `/api/asr/providers/{key}/test` | 真实调用一次（2s 正弦探测音频，`_PROBE_SECONDS`）；HTTP 200 + `success` 字段承载成功/失败 |
-| POST | `/api/asr/settings` | 默认引擎（空串=清除→自动推荐）/ Whisper 档位 / 转录设备 |
+| POST | `/api/asr/settings` | 默认引擎（空串=清除→自动推荐；`engine::provider`=指定某家服务商，须已启用且配置完整）/ Whisper 档位 / 转录设备 |
 | GET/POST | `/api/asr/local/{engine}/download` | **按引擎 key 通用**：下载状态轻量轮询 / 启动后台下载（daemon 线程 + 内存态，重启回 idle 可重试）；未注册 key → 404 并列出可选值 |
 | POST | `/api/asr/local/{engine}/cancel` · DELETE `/api/asr/local/{engine}` | 取消下载 / 删除该引擎模型文件（下载中与转录中一律 409） |
 | DELETE | `/api/asr/local/whisper/{size}` | 删除某档 Whisper 模型目录 |
