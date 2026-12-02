@@ -311,6 +311,7 @@ describe('settingsStore 工作台偏好持久化（U9）', () => {
       doSummary: false,
       outputOptions: ['srt', 'txt'],
       selectedModel: 'x-model',
+      modelChoiceExplicit: true,
       selectedSummaryType: 'chapters',
     }))
     mockDeepConfig()
@@ -323,6 +324,20 @@ describe('settingsStore 工作台偏好持久化（U9）', () => {
     expect(store.outputOptions).toEqual(['srt', 'txt'])
     expect(store.selectedModel).toBe('x-model')
     expect(store.selectedSummaryType).toBe('chapters')
+  })
+
+  it('自动填入的默认模型不钉死：旧偏好无显式标记时不恢复，管理页改默认后工作台能跟上', async () => {
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ selectedModel: 'old-auto-filled' }))
+    mockDeepConfig()
+    const store = useSettingsStore()
+    await store.init()
+
+    expect(store.selectedModel).toBe('')
+    expect(store.modelChoiceExplicit).toBe(false)
+
+    store.markModelChoiceExplicit()
+    await new Promise((r) => setTimeout(r, 500))
+    expect(JSON.parse(localStorage.getItem(PREFS_KEY)).modelChoiceExplicit).toBe(true)
   })
 
   it('偏好里的维度档位已下线时不带回来（后端删档位后不能把失效值写回去）', async () => {

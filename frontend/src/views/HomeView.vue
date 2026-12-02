@@ -94,6 +94,11 @@ const modelTouched = ref(false)
 function isLegacyModelSelection(key) {
   return !key
 }
+// ★ 2026-12-02：显式选择要跨刷新保留，自动填入的管理页默认模型不钉死。
+function markModelTouched() {
+  modelTouched.value = true
+  settings.markModelChoiceExplicit()
+}
 
 // ── 转录引擎提示文案（engineHint/speakerDiarizationDesc/transcribeLanguageHint）
 //    随高级选项卡迁至 components/HomeAdvancedOptions.vue（2026-09-12 slice-2） ──
@@ -174,6 +179,8 @@ onMounted(async () => {
   ])
   // 追问模型列表由 ChatPanel 自行加载
 
+  // 本地偏好里记的「是否手动选过模型」决定这次是否跟随管理页默认
+  modelTouched.value = settings.modelChoiceExplicit
   // ★ 默认模型：用户在模型管理页设置了默认模型且当前未手动选过时，工作台默认选中它
   if (!modelTouched.value && isLegacyModelSelection(settings.selectedModel) && modelStore.defaultModel) {
     settings.selectedModel = modelStore.defaultModel
@@ -271,6 +278,12 @@ onMounted(async () => {
 // keep-alive: 批量进度与系统日志的轮询启停由各自 composable 的
 // onActivated/onDeactivated 钩子处理，这里只保留任务相关的恢复逻辑
 onActivated(async () => {
+  // ★ 2026-12-02：从模型管理页改完默认模型切回来，未手动选过就跟随最新默认；
+  //   放在 handleRouteQuery 之前，让 rerun/restore 的任务模型仍能覆盖它。
+  if (!modelTouched.value && modelStore.defaultModel
+      && settings.selectedModel !== modelStore.defaultModel) {
+    settings.selectedModel = modelStore.defaultModel
+  }
   // keep-alive 切回时处理路由参数（rerun / restore）
   await handleRouteQuery()
 
@@ -850,7 +863,7 @@ const tokenPanelRef = ref(null)
     </el-card>
 
     <!-- 高级选项（已拆为 HomeAdvancedOptions 组件） -->
-    <HomeAdvancedOptions @touch-model="modelTouched = true" />
+    <HomeAdvancedOptions @touch-model="markModelTouched" />
 
     <!-- 提交按钮 -->
     <div class="submit-row">

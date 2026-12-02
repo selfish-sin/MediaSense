@@ -79,6 +79,9 @@ export const useSettingsStore = defineStore('settings', () => {
   // ★ 2026-10-17：不再写死模型 key（原 glm-4.5-air / deepseek-v4-flash 已弃用）。
   //   空串 = 用户没选过，由 HomeView 用模型管理页的「默认模型」填充；后端也会兜底。
   const selectedModel = ref('')
+  // 用户是否在下拉里**显式**选过模型：只有显式选择才跨刷新保留；
+  // 自动填入的「模型管理页默认模型」不钉死，日后管理页改默认，工作台能跟着变。
+  const modelChoiceExplicit = ref(false)
   const selectedSummaryType = ref('summary')  // 兼容旧字段
 
   // 高级选项（保留转录相关 + 提示词覆盖；word_count/format/purpose 改从 dimensions 派生）
@@ -196,7 +199,8 @@ export const useSettingsStore = defineStore('settings', () => {
     }
     if (typeof prefs.doSummary === 'boolean') doSummary.value = prefs.doSummary
     // 模型只恢复用户显式选过的（空串交给「模型管理里的默认模型」逻辑，别把旧 key 钉死）
-    if (prefs.selectedModel) selectedModel.value = prefs.selectedModel
+    modelChoiceExplicit.value = !!prefs.modelChoiceExplicit
+    if (modelChoiceExplicit.value && prefs.selectedModel) selectedModel.value = prefs.selectedModel
     return true
   }
 
@@ -211,6 +215,7 @@ export const useSettingsStore = defineStore('settings', () => {
           outputOptions: outputOptions.value,
           doSummary: doSummary.value,
           selectedModel: selectedModel.value,
+          modelChoiceExplicit: modelChoiceExplicit.value,
         }))
       } catch { /* quota / 隐私模式：降级为不持久化 */ }
     }, 400)
@@ -233,7 +238,14 @@ export const useSettingsStore = defineStore('settings', () => {
     previewBeforeSummary.value = false
     outputOptions.value = ['result_md', 'srt', 'txt']
     selectedModel.value = ''
+    modelChoiceExplicit.value = false
     selectedSummaryType.value = 'summary'
+  }
+
+  /** 用户在「AI 模型」下拉里手动选过：标记后该选择才跨刷新保留。 */
+  function markModelChoiceExplicit() {
+    modelChoiceExplicit.value = true
+    schedulePersistPrefs()
   }
 
   // ============ Actions ============
@@ -418,6 +430,8 @@ export const useSettingsStore = defineStore('settings', () => {
     summaryTypes,
     summaryOptions,
     selectedModel,
+    modelChoiceExplicit,
+    markModelChoiceExplicit,
     selectedSummaryType,
     advancedOptions,
     engineTouched,
