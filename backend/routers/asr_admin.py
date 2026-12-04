@@ -87,6 +87,7 @@ async def add_provider_api(body: AsrProviderUpsert):
         rate_limit_qps=body.rate_limit_qps, cooldown_seconds=body.cooldown_seconds,
         max_retries=body.max_retries,
         sort_order=body.sort_order, remark=(body.remark or '').strip(),
+        extra_json=body.extra_json or '',
     )
     if not ok:
         raise HTTPException(status_code=400, detail='添加失败，请查看后端日志（backend.log）确认原因')
@@ -115,6 +116,7 @@ async def update_provider_api(key: str, body: AsrProviderUpsert):
         rate_limit_qps=body.rate_limit_qps, cooldown_seconds=body.cooldown_seconds,
         max_retries=body.max_retries,
         sort_order=body.sort_order, remark=(body.remark or '').strip(),
+        extra_json=body.extra_json or '',
     )
     if not ok:
         raise HTTPException(status_code=400, detail='更新失败，请查看后端日志（backend.log）确认原因')

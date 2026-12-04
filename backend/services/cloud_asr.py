@@ -319,8 +319,11 @@ def _provider_cfg(provider: str = 'mimo') -> dict:
             'model': data.get('model') or '',
             # 请求姿势决定请求体构造与响应解析分支（见 _do_request / _extract_asr_text）
             # 未知值一律落 chat（与改造前一致），避免脏数据把请求构造打进死分支
-            'api': data.get('api') if data.get('api') in ('multipart', 'cloudflare', 'stepfun_sse') else 'chat',
+            'api': data.get('api') if data.get('api') in (
+                'multipart', 'cloudflare', 'stepfun_sse', 'unisound_async') else 'chat',
             'name': data.get('name') or provider,
+            # 管理台粘贴的额外请求体 JSON（目前只对 unisound_async 生效）
+            'extra_json': data.get('extra_json') or '',
             'engine': data.get('engine') or 'cloud',
             'provider': provider,
             'extra_form': _PROVIDER_EXTRA_FORM.get(provider, {}),
@@ -335,6 +338,7 @@ def _provider_cfg(provider: str = 'mimo') -> dict:
     cfg['engine'] = 'cloud_free' if provider in _FREE_PROVIDER_SPECS else 'cloud'
     cfg['provider'] = provider
     cfg['extra_form'] = _PROVIDER_EXTRA_FORM.get(provider, {})
+    cfg['extra_json'] = ''
     cfg.update({'concurrency': None, 'timeout': None, 'rate_limit_qps': None,
                 'cooldown_seconds': None, 'max_retries': None})
     return cfg
@@ -1136,6 +1140,102 @@ def _request_stepfun_sse(cfg: dict, path: str, timeout: float):
     return _StreamResult(200, text)
 
 
+def _request_unisound_async(cfg: dict, path: str, timeout: float) -> httpx.Response:
+    """云知声 U2-ASR 异步转写：上传 → 建任务 → 轮询结果。
+
+    官方 `u2-asr` 没有 OpenAI 兼容的 chat/completions 音频入口：模型 ID 对了但请求体
+    必须给 file_id 或 file_url（2026-12-04 实测 `100001 exactly one of file_id or
+    file_url required`）。这里用官方文档的三步链路：
+
+    1. POST {endpoint}/files/upload，purpose=a2t_async_input → file.file_id
+    2. POST {endpoint}/audio/asr/tasks，{file_id, model, format, sample_rate, channel} → task_id
+    3. GET {endpoint}/audio/asr/tasks/{task_id} 轮询 Success → results[].text
+
+    最终合成一个形如 `{'text': ...}` 的 200 响应，交给现有重试/空文本判定管线处理；
+    中间步骤的非 200 原样回传，401/404/5xx 的错误指引与别的姿势保持一致。
+    上传的远端文件不删除（官方有删除接口，但短音频量小；避免多一次写操作）。
+    """
+    base = (cfg.get('endpoint') or '').rstrip('/')
+    headers = {'Authorization': f"Bearer {cfg['api_key']}"}
+    url = f'{base}/files/upload'
+
+    # 配置错误必须在任何网络请求之前暴露：非法 JSON 不该先上传音频再失败。
+    extra = {}
+    raw_extra = (cfg.get('extra_json') or '').strip()
+    if raw_extra:
+        try:
+            parsed_extra = json.loads(raw_extra)
+        except json.JSONDecodeError as e:
+            raise CloudASRConfigError(
+                f'云知声「额外请求体 JSON」不是合法 JSON（第 {e.lineno} 行第 {e.colno} 列）：{e.msg}'
+                '——请在「模型管理 → ASR 模型」中修正') from e
+        if not isinstance(parsed_extra, dict):
+            raise CloudASRConfigError('云知声「额外请求体 JSON」必须是 JSON 对象 {...}')
+        extra = parsed_extra
+
+    with httpx.Client(timeout=timeout) as client:
+        with open(path, 'rb') as f:
+            uploaded = client.post(
+                url, headers=headers,
+                data={'purpose': 'a2t_async_input'},
+                files={'file': (Path(path).name, f, 'audio/mpeg')},
+            )
+        if uploaded.status_code != 200:
+            return uploaded
+        try:
+            upload_body = uploaded.json() or {}
+        except ValueError:
+            return httpx.Response(502, text='云知声上传响应非 JSON', request=uploaded.request)
+        file_id = (upload_body.get('file') or {}).get('file_id')
+        if not file_id:
+            return httpx.Response(400, json=upload_body, request=uploaded.request)
+
+        url = f'{base}/audio/asr/tasks'
+        # 生成字段放后面覆盖：粘贴示例里的 file_id 不能拿去当本次上传的凭证。
+        body = {
+            **extra,
+            'file_id': file_id,
+            'model': cfg.get('model') or 'u2-asr',
+            'format': 'mp3',
+            'sample_rate': 16000,
+            'channel': 1,
+        }
+        lang_map = {'zh': 'zh-CN', 'en': 'en-US'}
+        if cfg.get('language') in lang_map:
+            body['language'] = lang_map[cfg['language']]
+        created = client.post(url, headers=headers, json=body)
+        if created.status_code != 200:
+            return created
+        try:
+            create_body = created.json() or {}
+        except ValueError:
+            return httpx.Response(502, text='云知声建任务响应非 JSON', request=created.request)
+        task_id = create_body.get('task_id')
+        if not task_id:
+            return httpx.Response(400, json=create_body, request=created.request)
+
+        url = f'{base}/audio/asr/tasks/{task_id}'
+        deadline = time.monotonic() + max(timeout, 1.0)
+        while True:
+            if time.monotonic() >= deadline:
+                raise httpx.TimeoutException('云知声异步转写轮询超时', request=httpx.Request('GET', url))
+            polled = client.get(url, headers=headers)
+            if polled.status_code != 200:
+                return polled
+            try:
+                data = polled.json() or {}
+            except ValueError:
+                return httpx.Response(502, text='云知声任务查询响应非 JSON', request=polled.request)
+            status = data.get('status')
+            if status == 'Success':
+                text = ''.join((item.get('text') or '') for item in (data.get('results') or []))
+                return httpx.Response(200, json={'text': text}, request=polled.request)
+            if status == 'Failed':
+                return httpx.Response(500, json=data, request=polled.request)
+            # Waiting / Processing：1s 间隔，时间预算由调用方的 timeout 控制
+            time.sleep(1.0)
+
+
 def _do_request(cfg: dict, path: str, timeout: float) -> httpx.Response:
     """单次云端 ASR 调用（独立函数便于测试 monkeypatch），按 provider 分派请求姿势。"""
     api = cfg.get('api')
@@ -1145,6 +1245,8 @@ def _do_request(cfg: dict, path: str, timeout: float) -> httpx.Response:
         return _request_cloudflare(cfg, path, timeout)
     if api == 'stepfun_sse':
         return _request_stepfun_sse(cfg, path, timeout)
+    if api == 'unisound_async':
+        return _request_unisound_async(cfg, path, timeout)
     return _request_chat(cfg, path, timeout)
 
 
@@ -1231,6 +1333,9 @@ def _extract_asr_text(api: str, payload: dict) -> str:
         if not isinstance(result, dict):
             return ''
         return result.get('text', '') or ''
+    if api == 'unisound_async':
+        # 三步链路已在 _request_unisound_async 里合成 {'text': ...}，这里只取值
+        return (payload or {}).get('text', '') or ''
     choices = (payload or {}).get('choices') or []
     if not choices:
         return ''

@@ -13,6 +13,9 @@
 > 2026-12-02 更新（task `12-02-asr-default-provider`）：默认引擎支持 `engine::provider` 把某家服务商设为长期默认
 > （`asr_repo.default_engine_error` 单点校验、`recommended_engine` 失效只降不升）；阶跃 `stepfun`/`stepfun3`
 > 按用户要求退役，`RETIRED_PROVIDERS` 扩为四项，管理页下拉改动态列已配置服务商。
+> 2026-12-04 更新：云知声 `uasr` 改成 `unisound_async` 请求姿势——官方 `u2-asr` 不支持
+> OpenAI chat 兼容音频体，必须走「上传文件 → 建异步任务 → 轮询结果」三步（`extra_json`
+> 存官方建任务 JSON；生成字段 `file_id/model/format/sample_rate/channel` 永远覆盖粘贴值）。
 
 ## 0. 一图总览
 
@@ -255,6 +258,7 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
 | cloudflare（2026-11-15） | cloud_free | `cloudflare`：JSON + base64（模型名拼在端点路径） | **免费**：1 万 neurons/天 ≈ 3.5h | 未实测（缺 Key）；whisper-large-v3-turbo |
 | stepfun（2026-11-17） | cloud | OpenAI multipart（**`response_format` 必填**，且不接受 `language`） | ¥0.15~0.45/h（stepaudio-2.5-asr） | 真机 60s：2.0s / 314 字，标点与术语明显好于 XingChen |
 | stepfun3（2026-11-17） | cloud | `stepfun_sse`：JSON + base64 → SSE 事件流 | **限免至 2026-11-23 11:59**，之后 ¥7.50/h（stepaudio-3-asr-max） | 真机 60s：1.7s / 317 字，术语用字最准（彩超大夫 / 采两张图），保留口语不重写 |
+| uasr（云知声，2026-12-04） | cloud | `unisound_async`：`POST files/upload`（`purpose=a2t_async_input`）→ `POST audio/asr/tasks` → `GET audio/asr/tasks/{id}` 轮询 `Success` | 按量计费 | 本机真调用 2s MP3：三步全 200；空音频无识别文本属正常 |
 
 - 旧 SenseVoiceSmall 已退役（同基建单片 46~83s 排队抖动，服务端问题无参数解）。
 - **gitee（模力方舟）已退役并清库（2026-11-17）**：该账号所有 ASR 模型返回 400「无可用代金券」，
@@ -290,8 +294,15 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
   → 立即抛 ConfigError 不重试。真实案例：模力方舟无免费额度时返回
   `{"error":{"code":"400","message":"无可用代金券…"}}`，否则每片白跑 2 轮退避 + 补录。
 - **响应解析按请求姿势分支**：`_extract_asr_text(api, payload)`——`multipart` 取 `{'text': ...}`，
-  `chat` 取 `choices[0].message.content`（空数组/None 必须防越界）。**不要改回按 provider 名分支**，
+  `chat` 取 `choices[0].message.content`（空数组/None 必须防越界），`unisound_async` 取三步链路
+  合成的 `{'text': ...}`（多片结果按 `results[].text` 顺序拼接）。**不要改回按 provider 名分支**，
   否则自定义 provider 会解析错响应取到空文本。
+- **云知声 `unisound_async`（2026-12-04）**：端点填**服务根地址** `https://maas-api.unisound.com/v1`
+  （程序自己拼 `files/upload` 与 `audio/asr/tasks`，填完整 tasks URL 会再拼出死路径）；鉴权
+  `Authorization: Bearer <key>`。`extra_json` 是建任务请求体片段（`enable_itn`/`hotwords`/`context`/
+  说话人等），粘贴示例里的 `file_id/model/format/sample_rate/channel` 必须被本次上传与配置覆盖，
+  非法 JSON 在任何网络请求之前抛 `CloudASRConfigError`。轮询 `Waiting/Processing` 每秒一次，
+  时间预算就是单片 `timeout`；`Success` 合成 200、`Failed` 合成 500 交现有重试/降级管线处理。
 
 ### 3.2 本地引擎注册表 + FireRedASR2-AED（local_asr.py，sherpa-onnx int8/CPU，不依赖 torch）
 
@@ -761,7 +772,7 @@ test_refresh_token_never_sent_as_cookie`。
 |---|---|---|
 | GET | `/api/asr/status` | 工作台单点：`cloud_configured`/`free_configured`/`firered_ready`/`recommended_engine`/`default_engine`/`local_engines`（下拉用轻量清单：key+名+就绪，不遍历磁盘） |
 | GET | `/api/asr/overview` | 管理页总览：providers（脱敏+`configured`/`runtime`/`fee`）+ **local.engines（本地引擎列表：名称/免费标识/语言/说明/体积/就绪/占用/文件明细/下载态）** + local.whisper 档位明细 + `sherpa_available` + settings |
-| POST/PUT/DELETE | `/api/asr/providers[/{key}]` | provider CRUD（内置不可删可停用；密钥脱敏展示，编辑留空/含 `****` = 不修改） |
+| POST/PUT/DELETE | `/api/asr/providers[/{key}]` | provider CRUD（内置不可删可停用；密钥脱敏展示，编辑留空/含 `****` = 不修改；`api=unisound_async` 时带 `extra_json` 官方建任务 JSON 片段） |
 | POST | `/api/asr/providers/{key}/test` | 真实调用一次（2s 正弦探测音频，`_PROBE_SECONDS`）；HTTP 200 + `success` 字段承载成功/失败 |
 | POST | `/api/asr/settings` | 默认引擎（空串=清除→自动推荐；`engine::provider`=指定某家服务商，须已启用且配置完整）/ Whisper 档位 / 转录设备 |
 | GET/POST | `/api/asr/local/{engine}/download` | **按引擎 key 通用**：下载状态轻量轮询 / 启动后台下载（daemon 线程 + 内存态，重启回 idle 可重试）；未注册 key → 404 并列出可选值 |
@@ -774,6 +785,8 @@ test_refresh_token_never_sent_as_cookie`。
 
 - 测试连接**不返回 HTTP 错误码承载业务失败**（与 AI 模型测试连接同契约），前端按 `success` 分支。
 - 探测音频用 ffmpeg 生成正弦波：仓库不存媒体；无人声返回空文本属正常，`note` 字段会说明。
+  走 `unisound_async` 时该 MP3 会真的上传并建异步任务（2026-12-04 实测三步全 200），
+  空识别文本同样属正常；管理台「额外请求体」可粘贴官方示例，但生成字段强制覆盖。
 - 管理页数据流：`stores/asrStore.js`（失败落 `error` 供失败态展示；写操作抛错由视图 ElMessage 提示）
   → `components/models/AsrPanel.vue`（云端/本地二级分段）→ `AsrCloudPanel` / `AsrLocalPanel`。
 

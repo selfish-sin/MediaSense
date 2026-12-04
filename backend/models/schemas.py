@@ -154,7 +154,7 @@ class AsrProviderUpsert(BaseModel):
     key: str = Field("", description="唯一标识（仅新增时使用；编辑走路径参数，可留空）")
     name: str = Field(..., description="显示名称")
     engine: str = Field("cloud", description="引擎槽位: cloud（付费档）/ cloud_free（免费档）")
-    api: str = Field("chat", description="请求姿势: chat（chat/completions 音频多模态）/ multipart（/audio/transcriptions）")
+    api: str = Field("chat", description="请求姿势: chat / multipart / cloudflare / stepfun_sse / unisound_async（云知声异步转写）")
     endpoint: str = Field("", description="API 端点")
     api_key: Optional[str] = Field(None, description="API密钥（编辑时留空或含 **** = 不修改）")
     model: str = Field("", description="模型名")
@@ -164,6 +164,7 @@ class AsrProviderUpsert(BaseModel):
     rate_limit_qps: Optional[float] = Field(None, description="每秒最多发出的请求数（留空/0=不限速）")
     cooldown_seconds: Optional[int] = Field(None, description="收到 429 后全局暂停秒数（留空/0=默认 20）")
     max_retries: Optional[int] = Field(None, description="单片重试次数（留空/0=默认 3）")
+    extra_json: str = Field("", description="额外请求体 JSON（unisound_async 用；file_id/model/format 自动生成）")
     sort_order: int = Field(100, description="槽位内优先级，小者先用")
     remark: str = Field("", description="备注（如密钥获取地址）")
 

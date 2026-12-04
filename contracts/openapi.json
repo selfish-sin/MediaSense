@@ -4258,7 +4258,7 @@
           "api": {
             "type": "string",
             "title": "Api",
-            "description": "请求姿势: chat（chat/completions 音频多模态）/ multipart（/audio/transcriptions）",
+            "description": "请求姿势: chat / multipart / cloudflare / stepfun_sse / unisound_async（云知声异步转写）",
             "default": "chat"
           },
           "endpoint": {
@@ -4350,6 +4350,12 @@
             ],
             "title": "Max Retries",
             "description": "单片重试次数（留空/0=默认 3）"
+          },
+          "extra_json": {
+            "type": "string",
+            "title": "Extra Json",
+            "description": "额外请求体 JSON（unisound_async 用；file_id/model/format 自动生成）",
+            "default": ""
           },
           "sort_order": {
             "type": "integer",

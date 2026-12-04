@@ -29,7 +29,7 @@ VALID_ENGINES = ('cloud', 'cloud_free')
 # 请求姿势：chat（chat/completions + base64 音频）/ multipart（OpenAI /audio/transcriptions）
 # cloudflare = Workers AI 的 POST /accounts/{id}/ai/run/{model}（JSON + base64 音频）
 # stepfun_sse = 阶跃星辰 /v1/audio/asr/sse（JSON + base64，SSE 事件流返回）
-VALID_APIS = ('chat', 'multipart', 'cloudflare', 'stepfun_sse')
+VALID_APIS = ('chat', 'multipart', 'cloudflare', 'stepfun_sse', 'unisound_async')
 
 # app_settings 键
 SETTING_DEFAULT_ENGINE = 'asr_default_engine'
@@ -70,13 +70,13 @@ _WRITABLE_COLUMNS = (
     'name', 'engine', 'api', 'endpoint', 'api_key', 'model',
     'enabled', 'concurrency', 'timeout',
     'rate_limit_qps', 'cooldown_seconds', 'max_retries',
-    'sort_order', 'remark',
+    'sort_order', 'remark', 'extra_json',
 )
 
 _SELECT_COLUMNS = (
     'key, name, engine, api, endpoint, api_key, model, enabled, concurrency, timeout, '
     'rate_limit_qps, cooldown_seconds, max_retries, '
-    'is_builtin, sort_order, remark, created_at, updated_at'
+    'is_builtin, sort_order, remark, extra_json, created_at, updated_at'
 )
 
 
@@ -135,7 +135,8 @@ def add_provider(key: str, name: str, engine: str = 'cloud', api: str = 'chat',
                  sort_order: int = 100, remark: str = '',
                  rate_limit_qps: Optional[float] = None,
                  cooldown_seconds: Optional[int] = None,
-                 max_retries: Optional[int] = None) -> bool:
+                 max_retries: Optional[int] = None,
+                 extra_json: str = '') -> bool:
     """新增 provider（key 重复返回 False）"""
     conn = get_connection()
     try:
@@ -144,12 +145,12 @@ def add_provider(key: str, name: str, engine: str = 'cloud', api: str = 'chat',
             INSERT INTO asr_providers
                 (key, name, engine, api, endpoint, api_key, model, enabled,
                  concurrency, timeout, rate_limit_qps, cooldown_seconds, max_retries,
-                 is_builtin, sort_order, remark)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 is_builtin, sort_order, remark, extra_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (key, name, engine, api, endpoint, api_key, model, int(bool(enabled)),
              concurrency, timeout, rate_limit_qps, cooldown_seconds, max_retries,
-             int(bool(is_builtin)), sort_order, remark),
+             int(bool(is_builtin)), sort_order, remark, extra_json),
         )
         conn.commit()
         logger.info(f"添加 ASR provider: {key} ({name}) engine={engine} api={api}")

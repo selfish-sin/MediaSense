@@ -376,6 +376,7 @@ def init_db():
             is_builtin INTEGER DEFAULT 0,
             sort_order INTEGER DEFAULT 100,
             remark TEXT DEFAULT '',
+            extra_json TEXT DEFAULT '',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
@@ -390,6 +391,8 @@ def init_db():
         "ALTER TABLE asr_providers ADD COLUMN rate_limit_qps REAL",
         "ALTER TABLE asr_providers ADD COLUMN cooldown_seconds INTEGER",
         "ALTER TABLE asr_providers ADD COLUMN max_retries INTEGER",
+        # 管理台可粘贴的额外请求体 JSON（unisound_async 用；空串=不追加字段）
+        "ALTER TABLE asr_providers ADD COLUMN extra_json TEXT DEFAULT ''",
     ):
         try:
             cursor.execute(_stmt)

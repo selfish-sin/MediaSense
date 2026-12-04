@@ -62,6 +62,7 @@ const API_POSTURES = [
   { label: 'multipart（/audio/transcriptions）', value: 'multipart' },
   { label: 'cloudflare（Workers AI：JSON + base64）', value: 'cloudflare' },
   { label: 'stepfun_sse（自建 SSE 事件流接口）', value: 'stepfun_sse' },
+  { label: 'unisound_async（云知声 U2-ASR：上传→异步任务→轮询）', value: 'unisound_async' },
 ]
 
 // 快捷模板：只放"用现有两种请求姿势真的能跑通"的服务商，避免给用户假配置
@@ -88,6 +89,11 @@ const PROVIDER_PRESETS = [
     model: 'whisper-large-v3-turbo',
     remark: '免费 2000 次/天、8 小时音频/天，单文件 ≤25MB；密钥：https://console.groq.com/keys',
   },
+  {
+    label: '云知声 U2-ASR（异步转写）', name: '云知声 U2-ASR', engine: 'cloud', api: 'unisound_async',
+    endpoint: 'https://maas-api.unisound.com/v1', model: 'u2-asr',
+    remark: '按量计费；端点填服务根地址 /v1（程序自动拼 files/upload 与 audio/asr/tasks）；密钥：https://maas.unisound.com/admin/project/api-key',
+  },
 ]
 
 const form = reactive({
@@ -101,6 +107,8 @@ const form = reactive({
   enabled: true,
   sort_order: 100,
   remark: '',
+  // unisound_async：可粘贴官方建任务 JSON（file_id/model/format 由程序生成并覆盖）
+  extra_json: '',
   // 限流与重试（2026-10-21 可管理）：留空或 0 = 用槽位/全局默认
   concurrency: null,
   timeout: null,
@@ -133,6 +141,7 @@ function applyPreset(p) {
   form.endpoint = p.endpoint
   form.model = p.model
   form.remark = p.remark
+  form.extra_json = p.extra_json || ''
   if (!form.key) form.key = deriveKey(p.model)
 }
 
@@ -150,7 +159,7 @@ function openAddDialog() {
   showApiKey.value = false
   Object.assign(form, {
     key: '', name: '', engine: 'cloud', api: 'chat', endpoint: '',
-    api_key: '', model: '', enabled: true, sort_order: 100, remark: '',
+    api_key: '', model: '', enabled: true, sort_order: 100, remark: '', extra_json: '',
     concurrency: null, timeout: null, rate_limit_qps: null,
     cooldown_seconds: null, max_retries: null,
   })
@@ -172,6 +181,7 @@ function openEditDialog(row) {
     enabled: !!row.enabled,
     sort_order: row.sort_order ?? 100,
     remark: row.remark || '',
+    extra_json: row.extra_json || '',
     // null 表示用默认；数字原样回填
     concurrency: row.concurrency ?? null,
     timeout: row.timeout ?? null,
@@ -218,6 +228,7 @@ function rowToPayload(row, overrides = {}) {
     enabled: !!row.enabled,
     sort_order: row.sort_order ?? 100,
     remark: row.remark || '',
+    extra_json: row.extra_json || '',
     // 限流/重试原样回传（null = 用默认）；否则开关启用状态时会把这些配置清空
     concurrency: row.concurrency ?? null,
     timeout: row.timeout ?? null,
@@ -549,6 +560,18 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
         <el-form-item label="优先级">
           <el-input-number v-model="form.sort_order" :min="0" :max="9999" controls-position="right" />
           <span style="font-size: 11px; color: #909399; margin-left: 6px;">同槽位内数字越小越先用</span>
+        </el-form-item>
+        <el-form-item v-if="form.api === 'unisound_async'" label="额外请求体">
+          <el-input
+            v-model="form.extra_json"
+            type="textarea"
+            :rows="5"
+            placeholder='{"enable_itn": true, "enable_speaker": false, "hotwords": ["元宇宙"], "context": "可选背景"}'
+          />
+          <div style="font-size: 11px; color: #909399; line-height: 1.5;">
+            可粘贴官方建任务 JSON；<code>file_id / model / format / sample_rate / channel</code>
+            由程序生成并覆盖示例值，留空即只用默认参数。
+          </div>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.remark" type="textarea" :rows="2" placeholder="如密钥获取地址、计费说明" />

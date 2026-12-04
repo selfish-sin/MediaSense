@@ -1455,3 +1455,88 @@ class TestChunkRoundRetry:
         with pytest.raises(cloud_asr.CloudASRUnavailableError):
             transcribe_audio_cloud(fake_audio, provider='mimo')
         assert len(calls) == len(chunk_paths), '空文本不该触发第二轮'
+
+
+class TestUnisoundAsyncPosture:
+    """云知声 U2-ASR 异步链路：上传 → 建任务 → 轮询，不触网。"""
+
+    BASE = 'https://maas-api.unisound.com/v1'
+
+    def _cfg(self, extra_json=''):
+        return {
+            'endpoint': self.BASE + '/', 'api_key': 'k', 'model': 'u2-asr',
+            'api': 'unisound_async', 'provider': 'uasr', 'extra_json': extra_json,
+        }
+
+    def _install_client(self, monkeypatch, calls, poll_payload):
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url, **kwargs):
+                calls.append(('POST', url, kwargs))
+                req = httpx.Request('POST', url)
+                if url.endswith('/files/upload'):
+                    return httpx.Response(200, json={
+                        'file': {'file_id': 871}, 'base_resp': {'status_code': 0}}, request=req)
+                if url.endswith('/audio/asr/tasks'):
+                    return httpx.Response(200, json={'task_id': 't-1'}, request=req)
+                raise AssertionError(f'意外 POST: {url}')
+
+            def get(self, url, **kwargs):
+                calls.append(('GET', url, kwargs))
+                return httpx.Response(200, json=poll_payload, request=httpx.Request('GET', url))
+
+        monkeypatch.setattr(cloud_asr.httpx, 'Client', FakeClient)
+
+    def test_three_steps_and_join_results(self, monkeypatch, tmp_path):
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+        calls = []
+        self._install_client(monkeypatch, calls, {
+            'status': 'Success', 'results': [{'text': '你好'}, {'text': '世界'}]})
+
+        resp = cloud_asr._do_request(self._cfg(), str(audio), 5)
+
+        assert resp.status_code == 200
+        assert cloud_asr._extract_asr_text('unisound_async', resp.json()) == '你好世界'
+        assert [c[0] for c in calls] == ['POST', 'POST', 'GET']
+        assert calls[1][1] == f'{self.BASE}/audio/asr/tasks'
+        assert calls[1][2]['json']['file_id'] == 871
+        assert calls[2][1] == f'{self.BASE}/audio/asr/tasks/t-1'
+
+    def test_extra_json_merged_but_generated_fields_win(self, monkeypatch, tmp_path):
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+        calls = []
+        self._install_client(monkeypatch, calls, {
+            'status': 'Success', 'results': [{'text': 'ok'}]})
+        extra = '{"file_id": 1, "model": "wrong", "enable_itn": false, "hotwords": ["元宇宙"]}'
+
+        cloud_asr._do_request(self._cfg(extra), str(audio), 5)
+
+        body = calls[1][2]['json']
+        assert body['file_id'] == 871, '示例里的 file_id 不能覆盖本次上传凭证'
+        assert body['model'] == 'u2-asr'
+        assert body['enable_itn'] is False
+        assert body['hotwords'] == ['元宇宙']
+
+    def test_invalid_extra_json_is_actionable(self, monkeypatch, tmp_path):
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+        calls = []
+        self._install_client(monkeypatch, calls, {'status': 'Success', 'results': []})
+
+        with pytest.raises(CloudASRConfigError, match='额外请求体 JSON'):
+            cloud_asr._do_request(self._cfg('{oops'), str(audio), 5)
+        assert calls == [], 'JSON 非法时不应发出任何网络请求'
+
+    def test_posture_registered(self):
+        from db.asr_repo import VALID_APIS
+        assert 'unisound_async' in VALID_APIS
