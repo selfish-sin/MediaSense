@@ -99,6 +99,7 @@
   不要再各写一份 `navigator.clipboard` 逻辑。
 - **可测的格式化一律抽纯函数模块**（`utils/chatExport.js` 是范例：`buildAiText` / `buildConversationMarkdown` /
   `parseChatTime`），组件只负责取数据 + 调 `copyText()`。写在 `.vue` 里就没法单测。
+- **云知声官方请求体导入（2026-12-04）**：`utils/asrOfficialImport.js` 是 U2-ASR 官方 JSON/curl 解析的单点；只认纯 JSON、json 代码块、官方整段 curl 的 `--data` / `--data-raw` / `--data-binary`，花括号配对必须跳过 JSON 字符串里的 `}`。`AsrCloudPanel` 的「复制官方示例 JSON」复用 `copyText()`；「导入到表单」按专用规则一次落对 `api=unisound_async` / `engine=cloud` / `endpoint=https://maas-api.unisound.com/v1` / `model=u2-asr`，`file_id/model/format/sample_rate/channel` 仍由后端运行时覆盖。**不做通用 curl / 多厂商 parser**；单测见 `src/__tests__/asrOfficialImport.test.js`。
 - **时间戳坑点**：后端 SQLite `CURRENT_TIMESTAMP` 落库为 **UTC 的 "YYYY-MM-DD HH:MM:SS"（无时区标记）**，
   `new Date()` 会按本地时区解析，东八区会整整差 8 小时 → 必须补 `Z` 按 UTC 读（`parseChatTime`）。
 - **v-html 注入的 DOM 不接 Vue 事件**：markdown-it 渲染出的代码块「复制」按钮靠
