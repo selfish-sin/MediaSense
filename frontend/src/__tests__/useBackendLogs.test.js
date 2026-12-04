@@ -35,8 +35,7 @@ describe('useBackendLogs', () => {
   it('正常增量：以旧末行为锚点拼接新行，不触发全量重载', async () => {
     apiMocks.getLogs.mockResolvedValueOnce({ lines: ['l1', 'l2', 'l3', 'l4', 'l5'] })
     const { result, wrapper } = withSetup(useBackendLogs)
-    // 默认收起：不轮询；展开后 watch 触发首次 fetchLogs
-    result.showBackendLogs.value = true
+    // 默认展开：setup 后 watch 立即触发首次 fetchLogs
     await vi.waitFor(() => expect(result.backendLogs.value).toEqual(['l1', 'l2', 'l3', 'l4', 'l5']))
 
     apiMocks.getLogs.mockResolvedValueOnce({ lines: ['l3', 'l4', 'l5', 'l6', 'l7'] })
@@ -49,7 +48,6 @@ describe('useBackendLogs', () => {
   it('无新增：旧末行仍是窗口末行，保持不动', async () => {
     apiMocks.getLogs.mockResolvedValueOnce({ lines: ['a', 'b', 'c'] })
     const { result, wrapper } = withSetup(useBackendLogs)
-    result.showBackendLogs.value = true
     await vi.waitFor(() => expect(result.backendLogs.value).toEqual(['a', 'b', 'c']))
 
     apiMocks.getLogs.mockResolvedValueOnce({ lines: ['a', 'b', 'c'] })
@@ -61,7 +59,6 @@ describe('useBackendLogs', () => {
   it('日志爆发（旧末行滚出窗口）或文件被清：回退全量重载，不静默丢更新', async () => {
     apiMocks.getLogs.mockResolvedValueOnce({ lines: ['l1', 'l2', 'l3'] })
     const { result, wrapper } = withSetup(useBackendLogs)
-    result.showBackendLogs.value = true
     await vi.waitFor(() => expect(result.backendLogs.value).toEqual(['l1', 'l2', 'l3']))
 
     const full = Array.from({ length: 500 }, (_, i) => `h${i}`)
@@ -78,7 +75,6 @@ describe('useBackendLogs', () => {
   it('连续 3 次拉取失败：提示一次（不刷屏），成功后重置计数', async () => {
     apiMocks.getLogs.mockRejectedValue(new Error('network down'))
     const { result, wrapper } = withSetup(useBackendLogs)
-    result.showBackendLogs.value = true
     await vi.waitFor(() => expect(apiMocks.getLogs).toHaveBeenCalled())
 
     await result.fetchLogs()
@@ -95,24 +91,21 @@ describe('useBackendLogs', () => {
     wrapper.unmount()
   })
 
-  it('默认收起不轮询；收起停止轮询，重新展开恢复', async () => {
+  it('默认展开即拉取；收起停止轮询，重新展开恢复', async () => {
     apiMocks.getLogs.mockResolvedValue({ lines: ['x'] })
     const { result, wrapper } = withSetup(useBackendLogs)
-    // 默认收起：不发起任何拉取
-    expect(apiMocks.getLogs).not.toHaveBeenCalled()
-
-    result.showBackendLogs.value = true
+    expect(result.showBackendLogs.value).toBe(true)
     await vi.waitFor(() => expect(apiMocks.getLogs).toHaveBeenCalled())
 
     const callsBefore = apiMocks.getLogs.mock.calls.length
     result.showBackendLogs.value = false
-    expect(result.stopPolling)
-    // 再手动拉取确认面板收起不影响主动刷新能力
+    // 收起只停轮询，不剥夺「刷新」按钮的主动拉取能力
     await result.refreshLogs()
     expect(apiMocks.getLogs.mock.calls.length).toBeGreaterThan(callsBefore)
 
+    const callsAfterRefresh = apiMocks.getLogs.mock.calls.length
     result.showBackendLogs.value = true
-    await vi.waitFor(() => expect(apiMocks.getLogs.mock.calls.length).toBeGreaterThan(2))
+    await vi.waitFor(() => expect(apiMocks.getLogs.mock.calls.length).toBeGreaterThan(callsAfterRefresh))
     wrapper.unmount()
   })
 })

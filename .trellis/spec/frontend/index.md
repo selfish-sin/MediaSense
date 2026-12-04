@@ -86,7 +86,7 @@
 
 ### Composable（2026-08-27 从 HomeView 拆出）
 
-- `useBackendLogs`：日志面板——增量拉取(delta 超界回退全量重载，禁止静默丢弃)、连续失败 ≥3 次才告警一次(成功重置计数)
+- `useBackendLogs`：日志面板——增量拉取(delta 超界回退全量重载，禁止静默丢弃)、连续失败 ≥3 次才告警一次(成功重置计数)；**2026-12-04 起默认展开并立即拉取**（用户反馈「日志理应显示」），收起才停轮询；无任务时整卡由 `HomeView` 的 `hasWork` 隐藏，不在 composable 里重复判空
 - `useBatchProgress`：批量进度——默认订阅 Socket.IO `batch_progress` 事件，断线降级 10s 轮询、恢复后停表；新增批量面板字段改 summary 结构即可
 - `useFileUploadQueue`：**多选上传队列**（2026-10-20）——`addFiles/remove/retry/clear/getReadyFiles/removeByPaths`；上传并发 2、逐文件进度、单个失败不阻断其余、失败可单独重试；**上传请求不设客户端超时**（单文件允许 8GB，120s 写死超时会让 1GB 以上必失败，上限由后端 `MAX_UPLOAD_SIZE` 兜底）；**api 必须静态 import**（动态 `import()` 在并发上传时第二个请求不 settle，表现为第二个文件永远停在「上传中 0%」）；依赖注入 `upload/notify` 供单测替换
 - `useJobRestore`：路由参数回填(`?rerun=jobId` 等)，依赖通过参数注入(route/router/store 等)，不直接 import

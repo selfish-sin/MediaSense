@@ -1,6 +1,6 @@
 <script setup>
 /**
- * 系统日志面板（后端文件日志，默认收起）
+ * 系统日志面板（后端文件日志，默认展开；无任务时由 HomeView 收起整卡）
  * 2026-09-12 从 HomeView 拆出（HomeView 拆分 slice-1）：useBackendLogs 自管理
  * 增量拉取/全量回退/轮询生命周期，组件内自持即可，无需父组件传参。
  * 根元素保留 id="log-panel"（scrollLogTop 依赖）。

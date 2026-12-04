@@ -4,14 +4,16 @@ import { jobsApi } from '../utils/api'
 
 /**
  * 后端系统日志面板：增量拉取 + 超界全量回退 + 展开时定时轮询。
+ * 默认展开：有任务时用户期望直接看见后端日志，而不是只看见一张空标题卡；
+ * 无任务时由 HomeView 的 v-show="hasWork" 收起整卡，不在这里重复判断。
  * 在组件 setup 中调用即自动接管生命周期：
  * - watch 展开/收起启停轮询
  * - keep-alive 失活暂停、激活恢复
  * - 组件销毁清理定时器
  */
 export function useBackendLogs() {
-  // 默认收起：系统日志是排障用的次要面板，展开时才轮询后端文件
-  const showBackendLogs = ref(false)
+  // 默认展开：有任务时日志应当直接可见；收起是用户主动的排障后动作
+  const showBackendLogs = ref(true)
   const backendLogs = ref([])
   const autoScroll = ref(true)
   let logTimer = null
