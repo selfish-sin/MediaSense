@@ -66,6 +66,19 @@ class TestAsrRepoCrud:
         assert row['enabled'] == 1
         assert row['is_builtin'] == 0
 
+    def test_extra_json_migration_and_roundtrip(self):
+        from db.database import init_db
+
+        init_db()  # 旧库重跑：expand-only ALTER 重复不报错
+        _clear_providers()
+        assert asr_repo.add_provider(
+            key='unisound', name='U2', engine='cloud', api='unisound_async',
+            endpoint='https://maas-api.unisound.com/v1', model='u2-asr',
+            extra_json='{"enable_itn": true}')
+        assert asr_repo.get_provider('unisound')['extra_json'] == '{"enable_itn": true}'
+        assert asr_repo.update_provider('unisound', extra_json='{"hotwords": ["x"]}')
+        assert asr_repo.get_provider('unisound')['extra_json'] == '{"hotwords": ["x"]}'
+
     def test_add_duplicate_returns_false(self):
         _clear_providers()
         assert asr_repo.add_provider(key='k1', name='K1', engine='cloud', endpoint='https://a.com')
