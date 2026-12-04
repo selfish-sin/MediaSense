@@ -10,6 +10,11 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { RefreshCcw, ArrowDown, Eye, EyeOff } from 'lucide-vue-next'
 import { useAsrStore } from '../../stores/asrStore'
 import { isDialogCancel } from '../../utils/errorNotice'
+import { copyText } from '../../utils/clipboard'
+import {
+  UNISOUND_ENDPOINT, UNISOUND_MODEL, UNISOUND_OFFICIAL_JSON,
+  parseUnisoundOfficialBody,
+} from '../../utils/asrOfficialImport'
 
 const asrStore = useAsrStore()
 
@@ -22,6 +27,8 @@ const savingSettings = ref(false)
 const testing = ref(false)
 const testDialogVisible = ref(false)
 const testResult = ref(null)
+// 云知声官方 curl / JSON 原样粘贴入口（导入成功后清空，结果落到 form.extra_json）
+const officialImportText = ref('')
 
 // 默认引擎下拉：'' = 未手动指定（后端按可用性自动推荐，免费优先）
 const engineChoice = ref('')
@@ -91,7 +98,7 @@ const PROVIDER_PRESETS = [
   },
   {
     label: '云知声 U2-ASR（异步转写）', name: '云知声 U2-ASR', engine: 'cloud', api: 'unisound_async',
-    endpoint: 'https://maas-api.unisound.com/v1', model: 'u2-asr',
+    endpoint: UNISOUND_ENDPOINT, model: UNISOUND_MODEL,
     remark: '按量计费；端点填服务根地址 /v1（程序自动拼 files/upload 与 audio/asr/tasks）；密钥：https://maas.unisound.com/admin/project/api-key',
   },
 ]
@@ -143,6 +150,28 @@ function applyPreset(p) {
   form.remark = p.remark
   form.extra_json = p.extra_json || ''
   if (!form.key) form.key = deriveKey(p.model)
+}
+
+function copyOfficialJson() {
+  return copyText(UNISOUND_OFFICIAL_JSON)
+}
+
+function importOfficialJson() {
+  const result = parseUnisoundOfficialBody(officialImportText.value)
+  if (!result.ok) {
+    ElMessage.error(result.error)
+    return
+  }
+  // 只认云知声这一份官方格式：姿势/端点/模型一次落对，用户不用再判断 chat 还是别的。
+  form.api = 'unisound_async'
+  form.engine = 'cloud'
+  form.endpoint = UNISOUND_ENDPOINT
+  form.model = UNISOUND_MODEL
+  if (!form.name.trim()) form.name = '云知声 U2-ASR'
+  if (!form.key.trim()) form.key = deriveKey(UNISOUND_MODEL)
+  form.extra_json = result.json
+  officialImportText.value = ''
+  ElMessage.success('已导入官方请求体；file_id/model/format 等仍由程序生成')
 }
 
 function deriveKey(text) {
@@ -562,6 +591,18 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
           <span style="font-size: 11px; color: #909399; margin-left: 6px;">同槽位内数字越小越先用</span>
         </el-form-item>
         <el-form-item v-if="form.api === 'unisound_async'" label="额外请求体">
+          <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;">
+            <el-button size="small" text @click="copyOfficialJson">复制官方示例 JSON</el-button>
+          </div>
+          <el-input
+            v-model="officialImportText"
+            type="textarea"
+            :rows="3"
+            placeholder="从官方文档粘贴整段 curl（含 --data），或只粘贴 JSON 对象"
+          />
+          <div style="margin: 6px 0;">
+            <el-button size="small" type="primary" plain @click="importOfficialJson">导入到表单</el-button>
+          </div>
           <el-input
             v-model="form.extra_json"
             type="textarea"
@@ -569,7 +610,8 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
             placeholder='{"enable_itn": true, "enable_speaker": false, "hotwords": ["元宇宙"], "context": "可选背景"}'
           />
           <div style="font-size: 11px; color: #909399; line-height: 1.5;">
-            可粘贴官方建任务 JSON；<code>file_id / model / format / sample_rate / channel</code>
+            导入后自动设为 <code>unisound_async</code> + 官方端点/模型；
+            <code>file_id / model / format / sample_rate / channel</code>
             由程序生成并覆盖示例值，留空即只用默认参数。
           </div>
         </el-form-item>
