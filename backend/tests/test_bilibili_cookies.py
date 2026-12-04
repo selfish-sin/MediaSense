@@ -5,7 +5,10 @@ import pytest
 import json
 from unittest.mock import patch
 from pathlib import Path
+from urllib.parse import urlencode
+
 import services.bilibili_cookies as bc
+from routers.bilibili import _cookies_from_headers, _cookies_from_url, _url_shape
 
 
 @pytest.fixture(autouse=True)
@@ -126,3 +129,62 @@ class TestParseSessdataExpiry:
         status = bc.get_status()
         assert status['expires_at'] == 1800459426.0
         assert status['sessdata_expired'] is False
+
+
+class _FakeHeaders:
+    """只提供 httpx.Headers.get_list 这一段的测试替身。"""
+
+    def __init__(self, values):
+        self._values = values
+
+    def get_list(self, name):
+        assert name == 'set-cookie'
+        return self._values
+
+
+class TestQrLoginCookieExtraction:
+    """★ 2026-12-04：扫码成功但存 0 个 cookie 的回归锁。
+
+    真实日志三次 `code=0` + `从URL提取到 0 个cookie`，旧实现只解析顶层 query。
+    新实现兼容：顶层 query / fragment / 嵌套跳转 URL / Set-Cookie 响应头。
+    """
+
+    def test_flat_query(self):
+        url = ('https://passport.biligame.com/crossDomain?DedeUserID=123'
+               '&SESSDATA=tok%2C1800000000%2Cabc&bili_jct=jwt&sid=sid')
+        assert _cookies_from_url(url) == {
+            'DedeUserID': '123', 'SESSDATA': 'tok,1800000000,abc',
+            'bili_jct': 'jwt', 'sid': 'sid',
+        }
+
+    def test_nested_redirect_url(self):
+        inner = ('https://passport.biligame.com/crossDomain?'
+                 'SESSDATA=tok%2C1800000000%2Cabc&bili_jct=jwt')
+        outer = 'https://account.bilibili.com/auth?' + urlencode({'url': inner, 'from': 'web'})
+        cookies = _cookies_from_url(outer)
+        assert cookies['SESSDATA'] == 'tok,1800000000,abc'
+        assert cookies['bili_jct'] == 'jwt'
+        assert 'refresh_token' not in cookies
+
+    def test_fragment_params(self):
+        url = 'https://passport.biligame.com/crossDomain#DedeUserID=123&SESSDATA=tok'
+        assert _cookies_from_url(url) == {'DedeUserID': '123', 'SESSDATA': 'tok'}
+
+    def test_set_cookie_header_keeps_commas_in_sessdata(self):
+        headers = _FakeHeaders([
+            'SESSDATA=tok,1800000000,abc; Path=/; HttpOnly',
+            'bili_jct=jwt; Path=/',
+            'buvid3=not-a-login-cookie; Path=/',
+        ])
+        assert _cookies_from_headers(headers) == {
+            'SESSDATA': 'tok,1800000000,abc', 'bili_jct': 'jwt',
+        }
+
+    def test_url_shape_never_contains_values(self):
+        url = ('https://account.bilibili.com/auth?url=https%3A%2F%2Fpassport.biligame.com'
+               '%2FcrossDomain%3FSESSDATA%3DTOP_SECRET%26bili_jct%3DJWT_SECRET')
+        shape = _url_shape(url)
+        assert shape['host'] == 'account.bilibili.com'
+        assert 'url' in shape['query_keys']
+        assert 'TOP_SECRET' not in json.dumps(shape)
+        assert 'JWT_SECRET' not in json.dumps(shape)
