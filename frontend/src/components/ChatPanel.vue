@@ -1185,10 +1185,6 @@ watch(
   margin-top: 16px;
   display: flex;
   flex-direction: column;
-  /* 聊天卡内的背景光带太抢戏：叠一层淡主题色把透进来的光压下去，不动全局玻璃参数 */
-  background-image:
-    linear-gradient(rgba(var(--app-dim-color), 0.18), rgba(var(--app-dim-color), 0.18)),
-    linear-gradient(var(--app-glass-sheen, transparent), var(--app-glass-sheen, transparent));
 }
 
 /* ============ 单行纤细头部 ============ */
@@ -1889,15 +1885,14 @@ button.cp-search-row:hover {
 /* ============ Composer 输入舱 ============ */
 .cp-composer {
   margin: 4px 14px 14px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-input-border, var(--app-border));
   border-radius: 16px;
-  /* 贴近卡片底色，别让输入舱变成整屏最亮的一块 */
-  background: rgba(var(--app-dim-color), 0.5);
+  background: var(--app-input-bg);
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .cp-composer:focus-within {
-  border-color: rgba(var(--app-accent-1-rgb), 0.32);
-  box-shadow: 0 0 0 2px rgba(var(--app-accent-1-rgb), 0.06);
+  border-color: rgba(var(--app-accent-1-rgb), 0.55);
+  box-shadow: 0 0 0 3px rgba(var(--app-accent-1-rgb), 0.1);
 }
 .cp-composer :deep(.el-textarea__inner) {
   background: transparent;
