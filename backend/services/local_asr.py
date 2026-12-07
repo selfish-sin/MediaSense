@@ -11,13 +11,14 @@
 
 | 引擎值 | 模型 | 说明 |
 |---|---|---|
-| `firered` | FireRedASR2-AED int8（~1.5GB） | 中英最准，实测 RTF≈0.21；**语义冻结** |
+| `firered` | FireRedASR2-AED int8（~1.5GB） | 中英最准，实测 RTF≈0.21；**语义冻结**（质量档） |
+| `firered_ctc` | FireRedASR2-CTC int8（~740MB） | 同一 v2 权重的 CTC 分支，官方样例约 3x AED；精度略低，**快速档** |
 
 > 曾评估过两条 LLM 类路线（通义 Fun-ASR-Nano-2512、Qwen3-ASR ONNX），2026-09-15 实机横评后
 > **放弃**：同一段 90s 中文素材上，CPU int8 自回归解码 RTF 0.5~1.0（FireRed 仅 0.27，慢 2~4 倍），
 > 且出现成段重复循环幻觉（"those are the ones that are…"）、中英混出，调短 VAD 段长与显式
-> `language=zh` 都未能消除。结论：本地档继续只保留 FireRed，不再引入 LLM 解码类引擎。
-> 详见 task 09-15-local-asr-engine-registry 的横评记录。
+> `language=zh` 都未能消除。结论：本地档只保留 FireRed 家族的 AED（质量）+ CTC（快速），
+> 不再引入 LLM 解码类引擎。详见 task 09-15-local-asr-engine-registry 的横评记录。
 
 ## 通用契约
 
@@ -59,6 +60,7 @@ import httpx
 import numpy as np
 
 from config import (
+    FIRERED_CTC_MODEL_DIR,
     FIRERED_MODEL_DIR,
     FIRERED_PUNCT_MODEL_DIR,
     FIRERED_VAD_MODEL_PATH,
@@ -104,6 +106,11 @@ def _gh(tag: str, file: str) -> str:
 _URL_FIRERED = (
     _ms(_MS_ASR_MODELS, 'sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26.tar.bz2'),
     _gh('asr-models', 'sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26.tar.bz2'),
+)
+# v2 CTC 分支：同一 FireRedASR2-AED 权重的 CTC 导出，官方包约 740MB
+_URL_FIRERED_CTC = (
+    _ms(_MS_ASR_MODELS, 'sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25.tar.bz2'),
+    _gh('asr-models', 'sherpa-onnx-fire-red-asr2-ctc-zh_en-int8-2026-02-25.tar.bz2'),
 )
 # 标点模型走「逐文件」：镜像仓库把 model.onnx 单独发布（字节数与本地原文件一致）
 _URL_PUNCT_MODEL = (
@@ -215,6 +222,14 @@ def _firered_punct_ready() -> bool:
     return _file_ok(FIRERED_PUNCT_MODEL_DIR / 'model.onnx')
 
 
+def _firered_ctc_core_ready() -> bool:
+    """FireRedASR2-CTC 主包（model + tokens）是否已具备"""
+    return all(_file_ok(p) for p in (
+        FIRERED_CTC_MODEL_DIR / 'model.int8.onnx',
+        FIRERED_CTC_MODEL_DIR / 'tokens.txt',
+    ))
+
+
 LOCAL_ENGINES: dict = {
     'firered': LocalEngine(
         key='firered',
@@ -243,6 +258,30 @@ LOCAL_ENGINES: dict = {
                           lambda: FIRERED_VAD_MODEL_PATH, kind='file'),
         ),
         size_hint='约 1.5GB',
+    ),
+    'firered_ctc': LocalEngine(
+        key='firered_ctc',
+        name='本地 FireRedASR（快速）',
+        languages='中文 / 英文',
+        note='FireRedASR2-CTC（int8）速度优先，官方样例约 3x AED；精度略低，不支持说话人分离',
+        parts=(
+            EnginePart('model', '声学模型（CTC）', _abs(lambda: FIRERED_CTC_MODEL_DIR / 'model.int8.onnx')),
+            EnginePart('tokens', '词表', _abs(lambda: FIRERED_CTC_MODEL_DIR / 'tokens.txt')),
+            EnginePart('punct', '标点模型', _abs(lambda: FIRERED_PUNCT_MODEL_DIR / 'model.onnx')),
+            EnginePart('vad', 'VAD 模型（静音检测）', _abs(lambda: FIRERED_VAD_MODEL_PATH)),
+        ),
+        # 标点/VAD 与 firered 共用：删除快速档只能删自己的模型目录，不能连坐质量档
+        removable=(lambda: FIRERED_CTC_MODEL_DIR,),
+        archives=(
+            EngineArchive(_URL_FIRERED_CTC, 'FireRedASR2-CTC 模型（740MB）',
+                          lambda: FIRERED_CTC_MODEL_DIR, satisfied=_firered_ctc_core_ready),
+            EngineArchive(_URL_PUNCT_MODEL, '标点模型（294MB）',
+                          lambda: FIRERED_PUNCT_MODEL_DIR / 'model.onnx',
+                          kind='file', satisfied=_firered_punct_ready),
+            EngineArchive(_URL_VAD, 'VAD 模型（1.7MB）',
+                          lambda: FIRERED_VAD_MODEL_PATH, kind='file'),
+        ),
+        size_hint='约 740MB',
     ),
 }
 
@@ -685,6 +724,17 @@ def _create_recognizer(sherpa):
     )
 
 
+def _create_ctc_recognizer(sherpa):
+    """FireRedASR2-CTC（v2 CTC 分支）：单模型，无 attention decoder。"""
+    return sherpa.OfflineRecognizer.from_fire_red_asr_ctc(
+        model=str(FIRERED_CTC_MODEL_DIR / 'model.int8.onnx'),
+        tokens=str(FIRERED_CTC_MODEL_DIR / 'tokens.txt'),
+        num_threads=_NUM_THREADS,
+        decoding_method='greedy_search',
+        provider='cpu',
+    )
+
+
 def _create_vad(sherpa):
     cfg = sherpa.VadModelConfig()
     cfg.silero_vad.model = str(FIRERED_VAD_MODEL_PATH)
@@ -886,38 +936,40 @@ def transcribe_chunk_text(audio_path: str, language: Optional[str] = None) -> st
             Path(wav_tmp).unlink(missing_ok=True)
 
 
-def transcribe_audio_firered(
+def _transcribe_firered_common(
+    engine_key: str,
+    recognizer_factory: Callable,
+    label: str,
     audio_path: str,
     progress_callback: Optional[Callable] = None,
     cancel_check: Optional[Callable] = None,
     language: Optional[str] = None,
     speaker_diarization: bool = False,
 ) -> Tuple[str, str, int]:
-    """本地 FireRedASR2-AED 完整转录：模型就绪 → VAD 分段 → 逐段识别 → 标点 → 句级 SRT/TXT。
+    """FireRed 家族共用管线：就绪 → VAD → 段间并行解码 → 标点 → 句级 SRT/TXT。
 
-    与本地 Whisper/云端引擎同契约，返回 (srt_path, txt_path, seg_count)。
-    FireRedASR2 仅支持中/英（language 非 zh/en 时仅记录，模型本身自动识别）；
-    不支持说话人分离。
+    AED 与 CTC 只差 recognizer 工厂（以及各自的引擎锁/模型目录），其余行为完全一致。
+    返回值仍是与云端/Whisper 同契约的 (srt_path, txt_path, seg_count)。
     """
     if language and language not in ('zh', 'en'):
-        logger.info(f'FireRedASR2 仅支持中/英（收到 language={language}），模型按中英自动识别')
+        logger.info(f'{label} 仅支持中/英（收到 language={language}），模型按中英自动识别')
     if speaker_diarization:
-        logger.warning('FireRedASR 引擎暂不支持说话人分离，已忽略该选项')
+        logger.warning(f'{label} 引擎暂不支持说话人分离，已忽略该选项')
 
     def _report(pct: int, msg: str) -> None:
         if progress_callback:
             progress_callback(pct, msg)
 
-    with _FIRERED_LOCK:
+    with engine_lock(engine_key):
         src = Path(audio_path)
         duration = _get_audio_duration_seconds(audio_path) or 0.0
-        _report(0, f'本地转录（FireRedASR2）| 时长 {_format_duration(duration)} | 检查模型...')
+        _report(0, f'本地转录（{label}）| 时长 {_format_duration(duration)} | 检查模型...')
 
-        _ensure_model_ready(progress_callback, cancel_check)
+        _ensure_engine_ready(engine_key, progress_callback, cancel_check)
         sherpa = _load_sherpa()
         _report(_PROGRESS_MODEL_MAX, '模型加载中（首次约 4 秒）...')
         load_start = time.time()
-        recognizer = _create_recognizer(sherpa)
+        recognizer = recognizer_factory(sherpa)
         vad = _create_vad(sherpa)
         punct = _create_punct(sherpa)
         logger.info(f'FireRedASR 模型加载完成（{time.time() - load_start:.1f}s）')
@@ -953,7 +1005,7 @@ def transcribe_audio_firered(
             results: List[Tuple[float, float, str]] = []
             processed = 0.0
             executor = ThreadPoolExecutor(max_workers=max(_DECODE_WORKERS, 1),
-                                          thread_name_prefix='firered-decode')
+                                          thread_name_prefix=f'{engine_key}-decode')
             try:
                 futures = [executor.submit(_decode_segment, s, e) for s, e in speech_ranges]
                 for i, (seg_start, seg_end) in enumerate(speech_ranges):
@@ -994,12 +1046,42 @@ def transcribe_audio_firered(
         return srt_path, txt_path, seg_count
 
 
+def transcribe_audio_firered(
+    audio_path: str,
+    progress_callback: Optional[Callable] = None,
+    cancel_check: Optional[Callable] = None,
+    language: Optional[str] = None,
+    speaker_diarization: bool = False,
+) -> Tuple[str, str, int]:
+    """本地 FireRedASR2-AED（质量档）完整转录。"""
+    return _transcribe_firered_common(
+        'firered', _create_recognizer, 'FireRedASR2', audio_path,
+        progress_callback, cancel_check, language, speaker_diarization,
+    )
+
+
+def transcribe_audio_firered_ctc(
+    audio_path: str,
+    progress_callback: Optional[Callable] = None,
+    cancel_check: Optional[Callable] = None,
+    language: Optional[str] = None,
+    speaker_diarization: bool = False,
+) -> Tuple[str, str, int]:
+    """本地 FireRedASR2-CTC（快速档）完整转录：与 AED 共用 VAD/标点/写盘管线。"""
+    return _transcribe_firered_common(
+        'firered_ctc', _create_ctc_recognizer, 'FireRedASR2-CTC', audio_path,
+        progress_callback, cancel_check, language, speaker_diarization,
+    )
+
+
 def transcribe_audio_local(engine: str, audio_path: str, **kwargs) -> Tuple[str, str, int]:
     """本地引擎**统一入口**（transcriber 只调这一个）。
 
-    目前注册表里只有 `firered`（AED 管线：VAD + CT-Transformer 标点）。保留这层签名是为了
-    job options 里的引擎值是通用 key，将来加引擎时 transcriber 侧零改动。
+    注册表里现在有 `firered`（质量档 AED）与 `firered_ctc`（快速档 CTC）；保留这层签名
+    是为了 job options 里的引擎值是通用 key，加引擎时 transcriber 侧零改动。
     """
     if engine == 'firered':
         return transcribe_audio_firered(audio_path, **kwargs)
+    if engine == 'firered_ctc':
+        return transcribe_audio_firered_ctc(audio_path, **kwargs)
     raise KeyError(f'未注册的本地引擎: {engine}')

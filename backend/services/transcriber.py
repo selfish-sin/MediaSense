@@ -803,15 +803,16 @@ def write_clean_text(txt_path: str) -> Optional[str]:
 # - 'cloud'=MiMo（付费主力），'cloud_free'=XingChen Ultra（免费档，简单视频）
 # - cloud（付费）失败先落 cloud_free（免费）：云端之间互为梯队且成本只降不升；
 #   反向不成立——用户选免费档失败绝不转付费引擎
-# - 本地 ONNX 引擎（firered）只在**模型就绪**时参与兜底
+# - 本地 ONNX 引擎（firered / firered_ctc）只在**模型就绪**时参与兜底
 #   （下载只发生在用户显式选择该引擎的首次使用，绝不作为兜底的隐性副作用）
-# - 本地大模型**不进云端降级路径**：云端失败不擅自切到 1.5GB 的本地模型
-_LOCAL_ONNX_ENGINES = ('firered',)
+# - 本地大模型**不进云端降级路径**：云端失败不擅自切到本地模型
+_LOCAL_ONNX_ENGINES = ('firered', 'firered_ctc')
 
 _FALLBACK_CHAINS = {
     'cloud': ('cloud', 'cloud_free', 'firered', 'local'),
     'cloud_free': ('cloud_free', 'firered', 'local'),
     'firered': ('firered', 'local'),
+    'firered_ctc': ('firered_ctc', 'local'),
     'local': ('local',),
 }
 
@@ -819,6 +820,7 @@ _ENGINE_LABELS = {
     'cloud': '云端 MiMo',
     'cloud_free': '云端 XingChen（免费）',
     'firered': '本地 FireRedASR',
+    'firered_ctc': '本地 FireRedASR（快速）',
     'local': '本地 Whisper',
 }
 
@@ -1191,7 +1193,7 @@ async def transcribe_audio(
         raise TranscriptionCancelledError('用户取消，转录中止')
     if sio:
         from socket_handlers import emit_progress, emit_log
-        # 引擎标签单一事实源：engine_label() → _ENGINE_LABELS（四态 cloud/cloud_free/firered/local）
+        # 引擎标签单一事实源：engine_label() → _ENGINE_LABELS（cloud/cloud_free/firered/firered_ctc/local）
         label = engine_label(engine)
         if asr_provider:
             # 指定了具体 provider 时把名字也打进日志，避免"选了 Groq 却看不出跑的是谁"
