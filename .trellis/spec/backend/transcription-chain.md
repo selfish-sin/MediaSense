@@ -16,6 +16,9 @@
 > 2026-12-04 更新：云知声 `uasr` 改成 `unisound_async` 请求姿势——官方 `u2-asr` 不支持
 > OpenAI chat 兼容音频体，必须走「上传文件 → 建异步任务 → 轮询结果」三步（`extra_json`
 > 存官方建任务 JSON；生成字段 `file_id/model/format/sample_rate/channel` 永远覆盖粘贴值）。
+> 2026-12-08 更新（task `12-08-local-firered-ctc-fast-engine`）：本地档在 `firered`（AED 质量档）
+> 之外新增 `firered_ctc`（v2 CTC 快速档，仅显式选择）；两档共用 VAD/标点/写盘管线，
+> 本机实测 1.7–2.1x 加速、文本相似度 0.90/0.92（§3.2、§5.3）。
 
 ## 0. 一图总览
 
@@ -304,24 +307,30 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
   非法 JSON 在任何网络请求之前抛 `CloudASRConfigError`。轮询 `Waiting/Processing` 每秒一次，
   时间预算就是单片 `timeout`；`Success` 合成 200、`Failed` 合成 500 交现有重试/降级管线处理。
 
-### 3.2 本地引擎注册表 + FireRedASR2-AED（local_asr.py，sherpa-onnx int8/CPU，不依赖 torch）
+### 3.2 本地引擎注册表 + FireRedASR（AED/CTC，local_asr.py，sherpa-onnx int8/CPU，不依赖 torch）
 
 **注册表是本地引擎的单一事实源**（`local_asr.LOCAL_ENGINES`）：每个引擎一条声明
 （key / 显示名 / 语言 / 说明 / 文件明细 `parts` / 可删路径 `removable` / 下载包 `archives` /
 体积提示 / `fee`），**就绪判定、文件明细、磁盘占用、后台下载（含取消与进度）、删除、
 引擎级互斥锁全部按 key 自动生效**——加引擎只改注册表 + 写一个 `transcribe_audio_<key>()`，
-路由/前端/其它服务零改动。当前**只注册 `firered`**（Whisper 不在此表：它是独立模型族，
-四档明细见 §3.3，链尾语义不可改）。
+通用 API 与管理页零改动。当前注册 **`firered`（AED 质量档）** 与 **`firered_ctc`（v2 CTC 快速档）**
+（Whisper 不在此表：它是独立模型族，四档明细见 §3.3，链尾语义不可改）。
 
 - 生命周期：`engine_ready/engine_status/list_engines_status/engine_busy` +
   `start_engine_download/cancel_model_download/remove_engine`；`_ensure_engine_ready(key)`
   在用户显式选择该引擎且模型缺失时按需下载（**兜底链绝不触发下载**）。
 - 分发入口 `transcribe_audio_local(engine, ...)`：transcriber 只调这一个；未知 key 抛 KeyError。
+- 两档共用 `_transcribe_firered_common()` 管线（VAD → 段间并行解码 → `_clean_asr_text` →
+  CT-Transformer 标点 → 句级写盘），只差 recognizer 工厂与引擎锁：AED 用
+  `from_fire_red_asr(encoder, decoder, tokens)`，CTC 用 `from_fire_red_asr_ctc(model, tokens)`。
+  `transcribe_chunk_text()`（云端分片补录）**仍只走 AED**，不扩大补录面。
+- **CTC 的 `removable` 只含自己的模型目录**：标点/VAD 与 AED 共用，删快速档不能连坐质量档；
+  反过来删 AED 后 CTC 会显示缺件，点下载可补齐（共享件不重复下载）。
 - 实测横评（2026-09-15，见 §5 与 task `09-15-local-asr-engine-registry` 报告）：通义
   **Fun-ASR-Nano**（800M）与 **Qwen3-ASR**（ONNX）两条 LLM 解码路线**已放弃**——
   同一段 90s 中文素材上 RTF 0.5~1.0（FireRed 0.27，慢 2~4 倍）且出现成段重复循环幻觉、
   中英混出、原生标点不稳；调短 VAD 段上限、显式 `language=zh` 均未消除，故**不再引入
-  LLM 自回归解码类本地引擎**。本地档 = FireRed（主力）+ Whisper（兜底）。
+  LLM 自回归解码类本地引擎**。本地档 = FireRed AED（质量）+ FireRed CTC（快速）+ Whisper（兜底）。
 
 FireRedASR2-AED 内部管线：文件级校验（三件套+标点+VAD）→ 缺失则按需下载（GitHub release，
 `follow_redirects=True`，tar `filter='data'`；手动放置 `models/` 兜底）→ **引擎级锁串行**
@@ -434,6 +443,25 @@ FireRedASR 免费离线保留。XingChen 未参与 10min 全量横评（单片�
 结论：**质量最高的是本地 FireRed（免费离线，慢 4 倍）**，免费云端 XingChen 是速度/性价比最优；
 Whisper **base 是链路里最弱一环**（`asr_whisper_model` 未设置时即是它）——术语密集素材不建议走 base。
 付费 MiMo 未参与（账户欠费 402，不可用），故此表不构成"要不要充值"的证据。
+
+### 5.3 FireRed AED vs CTC 本机实测（2026-12-08）
+
+同素材、同管线（RTX 3060 Laptop 6GB / 16 核 CPU / sherpa-onnx 1.13.8 / ORT CPU），音频取模型包自带
+`test_wavs` 拼接，临时目录用完即删。完整数据见 task `12-08-local-firered-ctc-fast-engine` 的
+`research/ab-results.md`。
+
+| 素材 | 引擎 | 墙钟 | RTF | 段数 | 字数 |
+|---|---|---:|---:|---:|---:|
+| 36.66s | AED | 12.30s | 0.335 | 9 | 181 |
+| 36.66s | CTC | 6.00s | 0.164 | 9 | 173 |
+| 60.32s | AED | 11.86s | 0.197 | 18 | 294 |
+| 60.32s | CTC | 6.88s | 0.114 | 18 | 258 |
+
+- 本机全管线加速 **2.05x / 1.72x**（不是官方样例的 3x，勿对外说 3 倍）；模型加载 AED 5.3s / CTC 2.4s。
+- 文本相似度 0.904 / 0.924（`SequenceMatcher` 必须 `autojunk=False`，重复素材默认会把高频字当垃圾，
+  把 0.924 误算成 0.188）；差异是字符级误识（`MONDAY→M`、`礼拜二→礼八二`、`THE DAY→THEDAY`），
+  段数一致、无循环幻觉、无 0 秒段、无明显吞字。
+- 取舍：CTC 只做**显式选择的快速档**，AED 仍是质量档与默认本地引擎，CTC 不进云端自动回退链。
 
 ## 6. 参数与环境变量速查
 
