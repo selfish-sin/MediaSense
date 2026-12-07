@@ -1889,8 +1889,8 @@ button.cp-search-row:hover {
   max-width: 860px;
   margin: 4px auto 14px;
   border: 1px solid var(--app-input-border, var(--app-border));
-  /* 上下两端对称的全圆角，和上方 chip 的圆滑形态一致，不再是方角框 */
-  border-radius: 999px;
+  /* 上下两端对称圆角：比原始 16px 圆润，但不做全胶囊 */
+  border-radius: 24px;
   overflow: hidden;
   background: var(--app-input-bg);
   transition: border-color 0.15s, box-shadow 0.15s;
