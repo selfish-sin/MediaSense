@@ -22,7 +22,7 @@ function hexA(hex, a) {
 }
 
 /**
- * 1. 星河：深空底 + 疏密星点 + 一抹极光光带。
+ * 1. 星河：深空底 + 疏密星点，不画极光光带。
  * 最适合工具型深色界面，安静不喧宾夺主。
  */
 export function bgStarry(accent = '#38BDF8') {
@@ -41,35 +41,19 @@ export function bgStarry(accent = '#38BDF8') {
 <stop offset="55%" stop-color="#0B1120" stop-opacity="0"/>
 <stop offset="100%" stop-color="#060912"/>
 </radialGradient>
-<linearGradient id="aurora" x1="0" y1="0" x2="1" y2="1">
-<stop offset="0%" stop-color="${hexA(accent, 0.22)}"/>
-<stop offset="50%" stop-color="${hexA(accent, 0.05)}"/>
-<stop offset="100%" stop-color="#0B1120" stop-opacity="0"/>
-</linearGradient>
 </defs>
 <rect width="1440" height="900" fill="#070B16"/>
 <rect width="1440" height="900" fill="url(#g)"/>
-<path d="M-100,180 Q360,80 720,220 T1540,160 L1540,420 Q1080,520 720,360 T-100,440 Z" fill="url(#aurora)" opacity="0.6"/>
 ${stars}
 </svg>`
   return svgToDataUri(svg)
 }
 
 /**
- * 2. 极光：多层流动的青蓝光带，垂直方向。
+ * 2. 极光：只保留柔和光晕，不画青蓝光带。
  * 比「星河」更浓烈，适合想要氛围感的场景。
  */
 export function bgAurora(accent = '#38BDF8') {
-  const bands = [
-    { x: -200, w: 600, o: 0.18, dy: 0 },
-    { x: 300, w: 700, o: 0.14, dy: 120 },
-    { x: 800, w: 800, o: 0.12, dy: 60 },
-    { x: 1100, w: 600, o: 0.16, dy: 200 },
-  ]
-  const paths = bands.map((b) => {
-    const y = 200 + b.dy
-    return `<path d="M${b.x},${y} C${b.x + b.w * 0.3},${y - 160} ${b.x + b.w * 0.6},${y + 200} ${b.x + b.w},${y} L${b.x + b.w},900 L${b.x},900 Z" fill="${hexA(accent, b.o)}"/>`
-  }).join('')
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" preserveAspectRatio="xMidYMid slice">
 <defs>
 <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
@@ -78,7 +62,6 @@ export function bgAurora(accent = '#38BDF8') {
 </linearGradient>
 </defs>
 <rect width="1440" height="900" fill="url(#base)"/>
-${paths}
 <circle cx="1180" cy="160" r="90" fill="${hexA(accent, 0.10)}" filter="blur(40px)"/>
 <circle cx="260" cy="720" r="140" fill="${hexA(accent, 0.07)}" filter="blur(50px)"/>
 </svg>`
