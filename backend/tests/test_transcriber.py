@@ -500,6 +500,7 @@ class TestEngineLabel:
         ('cloud', '云端 MiMo'),
         ('cloud_free', '云端 XingChen（免费）'),
         ('firered', '本地 FireRedASR'),
+        ('firered_ctc', '本地 FireRedASR（快速）'),
         ('local', '本地 Whisper'),
     ])
     async def test_initial_log_matches_engine_labels(self, monkeypatch, engine, expected):
@@ -518,7 +519,7 @@ class TestEngineLabel:
 
 class TestEngineValuesAndChains:
     def test_engine_values_single_source(self):
-        assert set(ENGINE_VALUES) == {'cloud', 'cloud_free', 'firered', 'local'}
+        assert set(ENGINE_VALUES) == {'cloud', 'cloud_free', 'firered', 'firered_ctc', 'local'}
 
     def test_every_engine_value_has_label(self):
         for engine in ENGINE_VALUES:
@@ -528,6 +529,7 @@ class TestEngineValuesAndChains:
     def test_user_selected_local_engine_chain_is_kept_verbatim(self):
         """用户显式选的本地引擎永远在链首（显式选择才允许触发按需下载）。"""
         assert _fallback_chain('firered') == ('firered', 'local')
+        assert _fallback_chain('firered_ctc') == ('firered_ctc', 'local')
 
     def test_cloud_chain_drops_unready_local_engines(self, monkeypatch):
         """本地 ONNX 引擎未就绪 → 从兜底链剔除（下载绝不作为兜底副作用）。"""

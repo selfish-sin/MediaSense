@@ -295,13 +295,21 @@ def fake_engine(tmp_path, monkeypatch):
 
 class TestEngineRegistry:
     def test_registry_declares_expected_engines(self):
-        """本地档只有 FireRed（LLM 类引擎 2026-09-15 实机横评后放弃，见模块 docstring）"""
-        assert set(local_asr.LOCAL_ENGINE_KEYS) == {'firered'}
+        """本地档 = FireRed AED（质量）+ FireRed CTC（快速）；LLM 类 2026-09-15 已放弃"""
+        assert set(local_asr.LOCAL_ENGINE_KEYS) == {'firered', 'firered_ctc'}
         for key in local_asr.LOCAL_ENGINE_KEYS:
             spec = local_asr.LOCAL_ENGINES[key]
             assert spec.name and spec.parts and spec.removable
             assert spec.fee == '免费'          # 本地引擎一律免费（前端只显示不推断）
             assert spec.archives               # 每个引擎都要有可下载来源（否则管理页无法补模型）
+
+    def test_ctc_removal_does_not_touch_shared_punct_and_vad(self):
+        """快速档删除只清自己的模型目录，不能连坐 AED 共用的标点/VAD"""
+        removable = [p() for p in local_asr.LOCAL_ENGINES['firered_ctc'].removable]
+        assert len(removable) == 1
+        assert removable[0] == local_asr.FIRERED_CTC_MODEL_DIR
+        assert removable[0] not in (
+            local_asr.FIRERED_PUNCT_MODEL_DIR, local_asr.FIRERED_VAD_MODEL_PATH)
 
     def test_engine_lock_unknown_key_raises(self):
         with pytest.raises(KeyError):
@@ -440,6 +448,28 @@ class TestEngineDispatch:
                             lambda path, **kw: (calls.append(path), ('a.srt', 'a.txt', 1))[1])
         assert local_asr.transcribe_audio_local('firered', 'x.wav') == ('a.srt', 'a.txt', 1)
         assert calls == ['x.wav']
+
+    def test_transcribe_local_routes_ctc_to_fast_pipeline(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(local_asr, 'transcribe_audio_firered_ctc',
+                            lambda path, **kw: (calls.append(path), ('c.srt', 'c.txt', 2))[1])
+        assert local_asr.transcribe_audio_local('firered_ctc', 'x.wav') == ('c.srt', 'c.txt', 2)
+        assert calls == ['x.wav']
+
+    def test_create_ctc_recognizer_uses_ctc_factory(self):
+        called = {}
+
+        class _FakeOfflineRecognizer:
+            @staticmethod
+            def from_fire_red_asr_ctc(**kwargs):
+                called.update(kwargs)
+                return 'ctc-recognizer'
+
+        fake_sherpa = SimpleNamespace(OfflineRecognizer=_FakeOfflineRecognizer)
+        assert local_asr._create_ctc_recognizer(fake_sherpa) == 'ctc-recognizer'
+        assert called['model'].endswith('model.int8.onnx')
+        assert called['tokens'].endswith('tokens.txt')
+        assert called['provider'] == 'cpu'
 
     def test_transcribe_local_unknown_engine(self):
         with pytest.raises(KeyError):

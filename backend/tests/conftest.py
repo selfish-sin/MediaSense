@@ -87,14 +87,16 @@ def _isolate_model_dirs():
     tr.LOCAL_MODEL_DIRS.update(
         {size: root / f'whisper_{size}' for size in ('tiny', 'base', 'small', 'medium')})
 
-    # Firered 的三个路径同时改 config 与 local_asr：两个模块各自持有一份绑定
+    # FireRed 家族路径同时改 config 与 local_asr：两个模块各自持有一份绑定
     for mod in (_config, la):
         _redirect(mod, 'FIRERED_MODEL_DIR', root / 'firered')
+        _redirect(mod, 'FIRERED_CTC_MODEL_DIR', root / 'firered_ctc')
         _redirect(mod, 'FIRERED_PUNCT_MODEL_DIR', root / 'punct')
         _redirect(mod, 'FIRERED_VAD_MODEL_PATH', root / 'vad' / 'silero_vad.onnx')
     # 自检：任何仍指向真实 models/ 的路径都会在会话开始就暴露，而不是等到某个用例删文件
     for label, path in list(tr.LOCAL_MODEL_DIRS.items()) + [
             ('FIRERED_MODEL_DIR', la.FIRERED_MODEL_DIR),
+            ('FIRERED_CTC_MODEL_DIR', la.FIRERED_CTC_MODEL_DIR),
             ('FIRERED_PUNCT_MODEL_DIR', la.FIRERED_PUNCT_MODEL_DIR),
             ('FIRERED_VAD_MODEL_PATH', la.FIRERED_VAD_MODEL_PATH)] + [
             (key, spec.removable[0]()) for key, spec in la.LOCAL_ENGINES.items()]:
