@@ -10,10 +10,12 @@
  */
 import { computed } from 'vue'
 import { useSettingsStore } from '../stores/settingsStore'
+import { useAsrStore } from '../stores/asrStore'
 import { useModelStore } from '../stores/modelStore'
 import { modelDisplayName } from '../utils/modelDisplay'
 
 const settings = useSettingsStore()
+const asrStore = useAsrStore()
 const modelStore = useModelStore()
 
 const emit = defineEmits(['touch-model'])
@@ -26,11 +28,13 @@ const correctModelPlaceholder = computed(() => {
   return m ? `留空用默认：${modelDisplayName(m)}` : `留空用默认：${d}`
 })
 
-// ── 转录引擎相关的提示文案（cloud/cloud_free/firered/local） ──
+// ── 转录引擎相关的提示文案（cloud/cloud_free/firered/firered_ctc/local） ──
 // 值可能是 `engine::provider` 复合值（工作台直选具体服务商）；下方判断一律用 baseEngine，
 // 否则复合值匹配不上任何分支 → 提示文案串档、说话人开关误开放
 const baseEngine = computed(() =>
   String(settings.advancedOptions.transcribe_engine || '').split('::')[0])
+const fireredCtcReady = computed(() =>
+  (asrStore.local?.engines || []).find((e) => e.key === 'firered_ctc')?.ready === true)
 const selectedProviderKey = computed(() => {
   const v = String(settings.advancedOptions.transcribe_engine || '')
   const i = v.indexOf('::')
@@ -52,6 +56,9 @@ const engineHint = computed(() => {
   const engine = baseEngine.value
   if (engine === 'firered') {
     return settings.fireredReady ? '' : '首次使用将自动下载约 1.1GB 模型'
+  }
+  if (engine === 'firered_ctc') {
+    return fireredCtcReady.value ? '' : '首次使用将自动下载约 740MB 模型'
   }
   if (engine === 'local') return ''
   if (engine === 'cloud_free') {
@@ -78,17 +85,17 @@ const engineSlotHint = computed(() => {
 // ★ 说话人分离仅本地 Whisper 支持：其它引擎下开关**禁用**（此前仍可开，
 //   用户以为生效了其实被后端忽略——「能点但没用的开关」比隐藏更糟）
 const speakerSupported = computed(() =>
-  !['cloud', 'cloud_free', 'firered'].includes(baseEngine.value))
+  !['cloud', 'cloud_free', 'firered', 'firered_ctc'].includes(baseEngine.value))
 const speakerDiarizationDesc = computed(() => {
   const engine = baseEngine.value
   if (engine === 'cloud' || engine === 'cloud_free') return '云端引擎暂不支持；切到「本地 Whisper」后才能开'
-  if (engine === 'firered') return 'FireRedASR 暂不支持；切到「本地 Whisper」后才能开'
+  if (engine === 'firered' || engine === 'firered_ctc') return 'FireRedASR 暂不支持；切到「本地 Whisper」后才能开'
   return '区分不同发言人'
 })
 const transcribeLanguageHint = computed(() => {
   const engine = baseEngine.value
   if (engine === 'cloud' || engine === 'cloud_free') return '云端自动识别语种，此设置仅本地转录生效'
-  if (engine === 'firered') return '支持中英，自动识别'
+  if (engine === 'firered' || engine === 'firered_ctc') return '支持中英，自动识别'
   return '外文视频请改对应语言'
 })
 </script>
@@ -138,6 +145,7 @@ const transcribeLanguageHint = computed(() => {
                            :label="p.name || p.key" :value="'cloud::' + p.key" />
               </el-option-group>
               <el-option label="本地 FireRedASR" value="firered" />
+              <el-option label="本地 FireRedASR（快速）" value="firered_ctc" />
               <el-option label="本地 Whisper" value="local" />
             </el-select>
             <p v-if="engineHint" class="adv-field-hint">{{ engineHint }}</p>
