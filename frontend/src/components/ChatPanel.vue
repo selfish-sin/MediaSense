@@ -1884,7 +1884,10 @@ button.cp-search-row:hover {
 
 /* ============ Composer 输入舱 ============ */
 .cp-composer {
-  margin: 4px 14px 14px;
+  /* 与 .cp-scroll 内容区 / .cp-thread 同宽居中，别让输入舱横贯整张卡 */
+  width: calc(100% - 40px);
+  max-width: 860px;
+  margin: 4px auto 14px;
   border: 1px solid var(--app-input-border, var(--app-border));
   border-radius: 16px;
   background: var(--app-input-bg);
