@@ -43,6 +43,9 @@ const searchText = ref('')
 const resultSectionRef = ref(null)
 // ★ Socket 监听解绑函数集合（卸载时逐个调用，只移除本组件注册的 handler）
 let socketUnsubs = []
+// ★ 区分「本页点重新总结」与「在结果页旁听首页提交的任务」：
+//   两者都走同一条 ai_token 流，但完成提示的措辞不同。
+let streamStartedHere = false
 
 // 流式输出状态
 const isStreaming = ref(false)
@@ -357,6 +360,7 @@ function handleResummarize(model) {
   resetSearch()
   isStreaming.value = true
   streamingText.value = ''
+  streamStartedHere = true
 
   // 滚动到结果区
   nextTick(() => {
@@ -383,6 +387,7 @@ function handleResummarize(model) {
     }
     isStreaming.value = false
     streamingText.value = ''
+    streamStartedHere = false
     // ★ 重新加载历史版本列表
     loadSummaryHistory()
   }).catch(err => {
@@ -393,6 +398,7 @@ function handleResummarize(model) {
     ElMessage.error(`重新总结失败: ${msg}`)
     isStreaming.value = false
     streamingText.value = ''
+    streamStartedHere = false
   })
 }
 
@@ -407,36 +413,52 @@ onMounted(() => {
   // ★ 模型列表/默认模型（重新总结弹窗、思维导图等需要）
   if (!modelStore.models.length) modelStore.loadModels()
 
+  // ★ 在结果页「旁听」正在跑的任务：普通任务从首页提交，跳到本页时 isStreaming
+  //   仍是 false，旧实现把本任务的 ai_token 全过滤掉，看起来就是总结不实时。
+  //   只在看最新版时接管；正在翻历史版本时不抢用户正在读的内容。
+  const ensureStreaming = () => {
+    if (isStreaming.value || !job.value || activeVersion.value !== 0) return
+    isStreaming.value = true
+    streamingText.value = ''
+    streamingThinking.value = ''
+  }
+
   // 监听流式 token（done=true 时 token 是完整全文，必须覆盖而非追加）
   socketUnsubs.push(onAiToken((data) => {
-    if (data.job_id === ownJobId && isStreaming.value) {
-      if (data.done) {
-        const full = data.token || (Array.isArray(data.tokens) ? data.tokens.join('') : '')
-        if (full) streamingText.value = full
-      } else {
-        const pieces = Array.isArray(data.tokens)
-          ? data.tokens
-          : (data.token ? [data.token] : [])
-        if (pieces.length) streamingText.value += pieces.join('')
-      }
+    if (data.job_id !== ownJobId) return
+    ensureStreaming()
+    if (!isStreaming.value) return
+    if (data.done) {
+      const full = data.token || (Array.isArray(data.tokens) ? data.tokens.join('') : '')
+      if (full) streamingText.value = full
+    } else {
+      const pieces = Array.isArray(data.tokens)
+        ? data.tokens
+        : (data.token ? [data.token] : [])
+      if (pieces.length) streamingText.value += pieces.join('')
     }
   }))
   socketUnsubs.push(onAiThinking((data) => {
-    if (data.job_id === ownJobId && isStreaming.value) {
-      if (data.token) {
-        streamingThinking.value += data.token
-      }
+    if (data.job_id !== ownJobId) return
+    ensureStreaming()
+    if (isStreaming.value && data.token) {
+      streamingThinking.value += data.token
     }
   }))
 
   socketUnsubs.push(onAiDone((data) => {
-    if (data.job_id === ownJobId && isStreaming.value) {
-      if (data.success) {
-        ElMessage.success('重新总结完成')
-      } else {
-        ElMessage.error(`处理失败: ${data.error || ''}`)
-      }
+    if (data.job_id !== ownJobId || !isStreaming.value) return
+    if (data.success) {
+      ElMessage.success(streamStartedHere ? '重新总结完成' : '总结已完成')
+    } else {
+      ElMessage.error(`处理失败: ${data.error || ''}`)
     }
+    isStreaming.value = false
+    streamingText.value = ''
+    streamingThinking.value = ''
+    streamStartedHere = false
+    // 旁听路径没有 HTTP 回包可回填结果，终态后拉一次详情拿最终正文/模型/版本
+    loadJob()
   }))
 })
 
