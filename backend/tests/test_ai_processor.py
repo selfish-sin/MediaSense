@@ -2,6 +2,7 @@
 ai_processor 核心AI处理服务测试（可快速覆盖部分）
 """
 import asyncio
+import time
 
 import pytest
 from unittest.mock import patch, MagicMock, AsyncMock
@@ -1387,3 +1388,81 @@ class TestCorrectTranscriptParallel:
                     f'{self.LINE_A}\n{self.LINE_B}', model='glm')
 
         assert state['peak'] == 1
+
+
+# ── A6：总结侧慢流与空闲超时（2026-12-11，任务 4930f2d1 实测 600s 吐半截后失败）──
+@pytest.mark.asyncio
+class TestSummaryStreamTimeout:
+    """持续吐字的慢模型不该被硬切；卡住不动要快速失败且文案可行动。"""
+
+    @staticmethod
+    def _patch_stream(monkeypatch, stream_cls):
+        original = httpx.AsyncClient
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, stream=stream_cls()))
+        monkeypatch.setattr(httpx, 'AsyncClient',
+                            lambda **kw: original(transport=transport, **kw))
+
+    async def test_slow_live_stream_survives_short_round_cap(self, monkeypatch):
+        """每 0.04s 吐一字、累计超过单轮硬上限：仍在吐字就不该被杀。"""
+        class SlowLive(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for ch in '一二三四五六七八':
+                    await asyncio.sleep(0.04)
+                    yield f'data: {{"choices":[{{"delta":{{"content":"{ch}"}}}}]}}\n\n'.encode()
+                yield b'data: [DONE]\n\n'
+
+        self._patch_stream(monkeypatch, SlowLive)
+        content, _, _ = await _call_ai(
+            MOCK_CFG, '慢流', max_retries=0, round_timeout=1.0, idle_timeout=0.15)
+        assert content == '一二三四五六七八'
+
+    async def test_idle_stream_fails_fast_and_accounts_tokens(self, monkeypatch):
+        """连一行都不吐：空闲超时应远早于硬上限触发，usage 照实记账。"""
+        class Stall(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices": [], "usage": {"prompt_tokens": 42, "completion_tokens": 9}}\n\n'
+                await asyncio.sleep(5)
+
+        self._patch_stream(monkeypatch, Stall)
+        started = time.monotonic()
+        usage_state = {}
+        content, in_tok, out_tok = await _call_ai(
+            MOCK_CFG, '卡住', max_retries=0, round_timeout=5.0,
+            idle_timeout=0.15, usage_state=usage_state)
+        assert content.startswith('[处理失败: 超时（模型连续')
+        assert '未输出内容' in content
+        assert (in_tok, out_tok) == (42, 9)
+        assert time.monotonic() - started < 2
+
+    async def test_partial_timeout_says_result_not_kept(self, monkeypatch):
+        """已吐半截后超时：文案必须说明结果未写入，不能只给裸「超时」。"""
+        class PartialThenStall(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield 'data: {"choices":[{"delta":{"content":"半截正文"}}]}\n\n'.encode()
+                await asyncio.sleep(5)
+
+        self._patch_stream(monkeypatch, PartialThenStall)
+        content, _, _ = await _call_ai(
+            MOCK_CFG, '半截', max_retries=0, round_timeout=0.25, idle_timeout=2.0)
+        assert '已收到部分正文' in content
+        assert '未写入结果' in content
+
+    async def test_ai_process_passes_summary_round_timeout(self, monkeypatch):
+        """总结路径必须把放宽后的单轮上限传下去（追问侧 600s 保持不变）。"""
+        import services.ai_processor as ap
+
+        seen = {}
+
+        async def fake_fallback(model, prompt, **kw):
+            seen.update(kw)
+            return '结果', 1, 1, 'glm'
+
+        monkeypatch.setenv('AI_SUMMARY_ROUND_TIMEOUT_SECONDS', '1234')
+        with patch.object(ap, 'get_model_by_key', return_value=MOCK_CFG), \
+             patch.object(ap, '_call_ai_with_fallback', side_effect=fake_fallback), \
+             patch.object(ap, '_record_token_usage'):
+            out, _, _ = await ap.ai_process('短文本', model='glm')
+
+        assert out == '结果'
+        assert seen['round_timeout'] == 1234.0

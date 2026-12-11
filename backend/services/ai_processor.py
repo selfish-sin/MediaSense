@@ -33,7 +33,62 @@ logger = logging.getLogger(__name__)
 CANCEL_POLL_INTERVAL = 1.0
 
 # 单轮（一次 HTTP 流）总超时默认值，由调用方按场景下调/上调（不再硬编码在 wait_for 里）
+# ★ 这个值也是追问（chat）侧的默认口径，不要改；总结侧另有更宽的上限。
 DEFAULT_ROUND_TIMEOUT = 600.0
+
+# 总结侧单轮流硬上限（2026-12-11）：慢模型深度/分章总结在 600s 内只能吐半截，
+# 硬切后整份结果被丢弃（实测 4930f2d1：600s 吐 3944 token 后失败）。
+# 默认 1500s，低于 main.py 的整体外壳；env 可调，过小/非法回退默认。
+DEFAULT_SUMMARY_ROUND_TIMEOUT = 1500.0
+# 流式空闲超时：连续这么久没收到任何一行（含 keep-alive / reasoning）就判半死连接。
+# 与硬上限配合：持续吐字的慢模型不杀，卡住不动的快速失败。
+DEFAULT_STREAM_IDLE_TIMEOUT = 120.0
+# main.py 里 ai_process 的整体外壳（多批 + 汇总可能各用一次单轮预算）。
+DEFAULT_SUMMARY_TOTAL_TIMEOUT = 3600.0
+
+
+def _env_timeout(name: str, default: float, minimum: float,
+                 allow_disable: bool = False) -> float:
+    """读取超时类 env；非法/过小回退默认，不让配置错误打断任务。
+
+    allow_disable=True 时显式 0/负值表示关闭该检测（仅空闲检测支持）。
+    """
+    try:
+        raw = os.environ.get(name, '')
+        value = float(raw) if raw not in ('', None) else default
+    except (TypeError, ValueError):
+        return default
+    if allow_disable and value <= 0:
+        return 0.0
+    if value < minimum:
+        return default
+    return value
+
+
+def summary_round_timeout() -> float:
+    """总结侧单轮硬上限（函数内读 env，改配置无需重启）。"""
+    return _env_timeout('AI_SUMMARY_ROUND_TIMEOUT_SECONDS',
+                        DEFAULT_SUMMARY_ROUND_TIMEOUT, 30.0)
+
+
+def stream_idle_timeout() -> float:
+    """流式空闲上限（env 显式 <=0 关闭空闲检测）。"""
+    return _env_timeout('AI_STREAM_IDLE_TIMEOUT_SECONDS',
+                        DEFAULT_STREAM_IDLE_TIMEOUT, 5.0, allow_disable=True)
+
+
+def summary_total_timeout() -> float:
+    """总结整体外壳（多批/汇总共用），低于 60s 视为误配回退默认。"""
+    return _env_timeout('AI_SUMMARY_TOTAL_TIMEOUT_SECONDS',
+                        DEFAULT_SUMMARY_TOTAL_TIMEOUT, 60.0)
+
+
+class StreamIdleTimeout(TimeoutError):
+    """连接还开着但长时间不吐任何行：与整体超时区分，文案才能指向根因。"""
+
+    def __init__(self, idle_seconds: float):
+        super().__init__(f'流式空闲超过 {idle_seconds:g}s')
+        self.idle_seconds = idle_seconds
 
 
 def ai_batch_concurrency() -> int:
@@ -96,6 +151,42 @@ def _check_cancelled(job_id: str):
         from socket_handlers import check_cancelled
         if check_cancelled(job_id):
             raise TaskCancelledError(f"任务 {job_id} 已被用户取消")
+
+
+async def _iter_lines_with_idle(raw_lines, idle_seconds: float, job_id: str):
+    """逐行读流，兼顾「取消要快」和「慢模型不能被误杀」。
+
+    ★ 原实现直接用 `async for line in resp.aiter_lines()`：既没有空闲判定，
+      流一行不发时取消检查也等不到下一行。这里每次最多等 CANCEL_POLL_INTERVAL
+      就在**独立 task** 上收一行（不反复取消 `__anext__`，避免损坏流迭代器），
+      期间按时间查取消；连续 idle_seconds 没有任何行才抛 StreamIdleTimeout。
+    """
+    iterator = raw_lines.__aiter__()
+    line_task = asyncio.create_task(iterator.__anext__())
+    last_line_at = time.monotonic()
+    last_cancel_check = last_line_at
+    try:
+        while True:
+            done, _ = await asyncio.wait({line_task}, timeout=CANCEL_POLL_INTERVAL)
+            now = time.monotonic()
+            if now - last_cancel_check >= CANCEL_POLL_INTERVAL:
+                last_cancel_check = now
+                _check_cancelled(job_id)
+            if line_task in done:
+                try:
+                    line = line_task.result()
+                except StopAsyncIteration:
+                    return
+                last_line_at = time.monotonic()
+                # 取下一行的动作先挂上：消费当前行时网络等待并行进行
+                line_task = asyncio.create_task(iterator.__anext__())
+                yield line
+            elif idle_seconds > 0 and now - last_line_at >= idle_seconds:
+                raise StreamIdleTimeout(idle_seconds)
+    finally:
+        if not line_task.done():
+            line_task.cancel()
+        await asyncio.gather(line_task, return_exceptions=True)
 
 
 def _build_headers(model_cfg: Dict[str, Any]) -> Dict[str, str]:
@@ -162,11 +253,13 @@ async def _call_ai(
     bypass_cache: bool = False,
     usage_state: Optional[dict] = None,
     round_timeout: float = DEFAULT_ROUND_TIMEOUT,
+    idle_timeout: Optional[float] = None,
 ) -> Tuple[str, int, int]:
     """单次AI调用（支持流式输出+批量推送+断连重试），返回(content, input_tokens, output_tokens)
 
     max_retries: 流式断连时最大重试次数（指数退避: 2s → 4s → 8s）
     round_timeout: 单轮流的总超时（默认 600s）；多次重试各自适用本值。
+    idle_timeout: 连续多久没有任何流行就判半死连接（None=读 env，<=0 关闭）。
 
     ★ state（可选出参，2026-10-05）：调用方传入可变 dict，本函数回填
       - state['emitted']: 本次调用是否已经向前端推送过正文 token
@@ -189,6 +282,7 @@ async def _call_ai(
         state = {}
     state['emitted'] = False
     state['content'] = ''
+    idle = stream_idle_timeout() if idle_timeout is None else idle_timeout
     headers = _build_headers(model_cfg)
     payload = {
         "model": model_cfg.get('model_id', model_cfg.get('key', DEFAULT_MODEL)),
@@ -262,7 +356,7 @@ async def _call_ai(
                                 getattr(resp, 'headers', {}).get('retry-after'),
                             )
                     resp.raise_for_status()
-                    async for line in resp.aiter_lines():
+                    async for line in _iter_lines_with_idle(resp.aiter_lines(), idle, job_id):
                         # ★ 时间型取消轮询：端点连上却不吐字（半死连接）时零 token，
                         #   挂在 token 计数上的检查永远不触发，用户取消要等满重试才生效。
                         _now = time.monotonic()
@@ -351,13 +445,25 @@ async def _call_ai(
                 content_parts, in_tok, out_tok, batch_flush_count = await asyncio.wait_for(
                     _stream(), timeout=round_timeout)
                 break  # 成功
-            except asyncio.TimeoutError:
-                logger.error(f'AI调用超时（单轮总超时 {round_timeout}s）')
+            except asyncio.TimeoutError as e:
+                # ★ 已吐正文的超时：不能把半截当成功，但要说清"钱花了、结果没留"（2026-12-11）
+                partial = bool(state.get('emitted'))
+                if isinstance(e, StreamIdleTimeout):
+                    detail = f'超时（模型连续 {e.idle_seconds:g}s 未输出内容）'
+                else:
+                    detail = f'超时（单轮上限 {round_timeout:g}s）'
+                if partial:
+                    detail += ('；已收到部分正文，为避免半截文档未写入结果'
+                               '——可换更快模型或降低总结深度后重试')
+                logger.error(f'AI调用{detail if partial else f"超时（单轮总超时 {round_timeout}s）"}: {e}')
                 if sio:
                     from socket_handlers import emit_log
-                    await emit_log(sio, job_id, 'AI处理超时（已自动终止，请重试）')
+                    await emit_log(sio, job_id,
+                                   f'❌ AI{detail}' if partial else 'AI处理超时（已自动终止，请重试）')
                 # ★ 失败也返回已烧掉的 token（2026-10-13）：此前恒 0，token_usage 系统性少记
-                return '[处理失败: 超时]', *_usage_of(usage_state)
+                content = (f'[处理失败: {detail}]' if partial or isinstance(e, StreamIdleTimeout)
+                           else '[处理失败: 超时]')
+                return content, *_usage_of(usage_state)
             except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError, httpx.ReadTimeout, ConnectionError) as e:
                 # ★ 已吐字就不再重试（2026-10-05）：重试会从头再流一遍，
                 #   而第一遍的半截已经推给前端了 → 前端变成「断连前的半截 + 重试的完整」，
@@ -481,6 +587,8 @@ async def _call_ai_with_fallback(
     max_retries: int = 3,
     call_chain: Optional[list] = None,
     bypass_cache: bool = False,
+    round_timeout: float = DEFAULT_ROUND_TIMEOUT,
+    idle_timeout: Optional[float] = None,
 ) -> Tuple[str, int, int, str]:
     """流式 AI 调用 + 兜底环编排。返回 (content, in_tok, out_tok, 实际使用的模型 key)。
 
@@ -539,6 +647,7 @@ async def _call_ai_with_fallback(
                 model_cfg, prompt, timeout=timeout, sio=sio, job_id=job_id,
                 round_label=round_label, final=final, max_retries=max_retries,
                 state=state, bypass_cache=bypass_cache, usage_state=usage_state,
+                round_timeout=round_timeout, idle_timeout=idle_timeout,
             )
         except TaskCancelledError:
             # 用户取消：绝不换模型重试
@@ -964,6 +1073,7 @@ async def ai_process(
                     sio=sio, job_id=job_id, round_label=f'批次 {i+1}/{len(chunks)}',
                     final=False, call_chain=per_chunk_chain[i],
                     bypass_cache=bypass_cache,
+                    round_timeout=summary_round_timeout(),
                 )
                 if is_call_failed(content):
                     raise BatchChunkFailed(i, content, in_tok, out_tok)
@@ -1015,6 +1125,7 @@ async def ai_process(
                 preferred_model, _build_chunk_prompt(i, chunk), timeout=120.0,
                 sio=sio, job_id=job_id, round_label=f'批次 {i+1}/{len(chunks)}', final=False,
                 call_chain=call_chain, bypass_cache=bypass_cache,
+                round_timeout=summary_round_timeout(),
             )
             total_in += in_tok
             total_out += out_tok
@@ -1050,6 +1161,7 @@ async def ai_process(
             preferred_model, digest_prompt, timeout=180.0,
             sio=sio, job_id=job_id, round_label='分批汇总', final=False,
             call_chain=call_chain, bypass_cache=bypass_cache,
+            round_timeout=summary_round_timeout(),
         )
         total_in += c_in
         total_out += c_out

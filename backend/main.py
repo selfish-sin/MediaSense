@@ -1054,7 +1054,7 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
     )
     from services.downloader import prevent_sleep, allow_sleep
     from services.ai_processor import (
-        ai_process, TaskCancelledError,
+        ai_process, TaskCancelledError, summary_total_timeout,
     )
     from services.research_processor import research_process
 
@@ -1420,14 +1420,23 @@ async def _process_job_impl(job_id: str, sem: asyncio.Semaphore = None, sem_stat
                     timeout=3600.0,
                 )
             else:
-                result_text, in_tok, out_tok = await asyncio.wait_for(
-                    ai_process(
-                        text_content, summary_type=summary_type, model=model,
-                        sio=sio, job_id=job_id, summary_options=summary_options,
-                        dimensions=dimensions, ctx=ai_ctx, bypass_cache=_bypass_cache,
-                    ),
-                    timeout=1800.0,
-                )
+                try:
+                    result_text, in_tok, out_tok = await asyncio.wait_for(
+                        ai_process(
+                            text_content, summary_type=summary_type, model=model,
+                            sio=sio, job_id=job_id, summary_options=summary_options,
+                            dimensions=dimensions, ctx=ai_ctx, bypass_cache=_bypass_cache,
+                        ),
+                        # 2026-12-11：多批/汇总各自有单轮预算，整体外壳随之上调；
+                        # 半死连接由流式空闲检测快速失败，不会真等满这里。
+                        timeout=summary_total_timeout(),
+                    )
+                except asyncio.TimeoutError as e:
+                    # 裸 TimeoutError 的 str() 是空串 → 用户只看到空白失败原因
+                    raise Exception(
+                        f'AI 总结整体超时（超过 {summary_total_timeout():g}s）——'
+                        '可把文本拆小分批总结，或换更快模型后重试'
+                    ) from e
                 _chain = ai_ctx.get('call_chain') or []
                 if _chain:
                     result['ai_call_chain'] = _chain
