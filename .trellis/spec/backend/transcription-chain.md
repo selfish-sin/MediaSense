@@ -19,6 +19,9 @@
 > 2026-12-08 更新（task `12-08-local-firered-ctc-fast-engine`）：本地档在 `firered`（AED 质量档）
 > 之外新增 `firered_ctc`（v2 CTC 快速档，仅显式选择）；两档共用 VAD/标点/写盘管线，
 > 本机实测 1.7–2.1x 加速、文本相似度 0.90/0.92（§3.2、§5.3）。
+> 2026-12-13 更新（task `12-13-teleai-largefile-asr-provider`）：新增 `teleai_async` 姿势接入天翼星辰
+> `largeFileTrans`（算法 2202034，公网 file_link→提交→动态 resultUrl 拉模式轮询）。真实探活推翻文档两处：
+> 提交只有 `requestId`/`resultUrl`（无 `task_id`）、回查只需 Bearer（带 `X-APP-ID` 反 401）。详见 §3.1。
 
 ## 0. 一图总览
 
@@ -262,6 +265,7 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
 | stepfun（2026-11-17） | cloud | OpenAI multipart（**`response_format` 必填**，且不接受 `language`） | ¥0.15~0.45/h（stepaudio-2.5-asr） | 真机 60s：2.0s / 314 字，标点与术语明显好于 XingChen |
 | stepfun3（2026-11-17） | cloud | `stepfun_sse`：JSON + base64 → SSE 事件流 | **限免至 2026-11-23 11:59**，之后 ¥7.50/h（stepaudio-3-asr-max） | 真机 60s：1.7s / 317 字，术语用字最准（彩超大夫 / 采两张图），保留口语不重写 |
 | uasr（云知声，2026-12-04） | cloud | `unisound_async`：`POST files/upload`（`purpose=a2t_async_input`）→ `POST audio/asr/tasks` → `GET audio/asr/tasks/{id}` 轮询 `Success` | 按量计费 | 本机真调用 2s MP3：三步全 200；空音频无识别文本属正常 |
+| teleai（天翼星辰，2026-12-13） | cloud（显式选择） | `teleai_async`：本地分片复制到 `serve_dir/<uuid>.mp3` → 公网 `file_link` 提交 `largeFileTrans` → 用响应 `resultUrl` 拉模式轮询 → 拼 `result.sentences[].texts` | 用户套餐（25h/5QPS） | 真实探活：官方示例音频返回「北京的天气。」；文档两处错误见下 |
 
 - 旧 SenseVoiceSmall 已退役（同基建单片 46~83s 排队抖动，服务端问题无参数解）。
 - **gitee（模力方舟）已退役并清库（2026-11-17）**：该账号所有 ASR 模型返回 400「无可用代金券」，
@@ -306,6 +310,18 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
   说话人等），粘贴示例里的 `file_id/model/format/sample_rate/channel` 必须被本次上传与配置覆盖，
   非法 JSON 在任何网络请求之前抛 `CloudASRConfigError`。轮询 `Waiting/Processing` 每秒一次，
   时间预算就是单片 `timeout`；`Success` 合成 200、`Failed` 合成 500 交现有重试/降级管线处理。
+- **天翼星辰 `teleai_async`（2026-12-13）**：端点填文档给出的完整提交地址 `https://api-maas.teleai.com.cn/aipaas/voice/v1/tts/largeFileTrans`
+  鉴权 `Authorization: Bearer <key>`（提交端点即文档原值，实测可用）。
+  该接口**只收公网可下载的文件 URL、无上传接口**——`extra_json` 必填 `file_link_base`（公网基址）
+  + `serve_dir`（本机被该基址托管的目录，如本机 `http.server` + cloudflared 隧道）；程序把分片复制成
+  `serve_dir/<uuid>.mp3` 提交其公网 URL，`finally` 删副本。可选透传 `hotwords/enable_itn/enable_s2t/enable_sd/...`，
+  生成字段 `req_id/file_link/enable_callback/return_mode` 强制覆盖粘贴值。
+  **两处反文档坑（真实探活，勿按文档改回去）**：①提交响应**没有** `task_id`，只有 `requestId`（=req_id）
+  与 `resultUrl`；`resultUrl` 在另一域名 `openapi.teleagi.cn`，**必须动态取**，不能硬编码文档的
+  `/aipaas/lm/v1/asyncResult/query`（旧网关）；②回查**只带 Bearer**，文档要求的 `X-APP-ID`+签名带上反而 401。
+  成功体 `result.sentences[].texts` 拼成文本；`code` 可能是字符串（提交 `"10000"`）或 int（回查 `10000`），
+  `_teleai_code()` 统一。`992008`（结果未生成/过期）、`10801`（处理中）按未就绪轮询到 `timeout`。
+  provider 走管理页新建（不自动播种），5 QPS 由 `rate_limit_qps` 配；Key 由用户在管理页填，不入库到仓库。
 
 ### 3.2 本地引擎注册表 + FireRedASR（AED/CTC，local_asr.py，sherpa-onnx int8/CPU，不依赖 torch）
 
@@ -800,7 +816,7 @@ test_refresh_token_never_sent_as_cookie`。
 |---|---|---|
 | GET | `/api/asr/status` | 工作台单点：`cloud_configured`/`free_configured`/`firered_ready`/`recommended_engine`/`default_engine`/`local_engines`（下拉用轻量清单：key+名+就绪，不遍历磁盘） |
 | GET | `/api/asr/overview` | 管理页总览：providers（脱敏+`configured`/`runtime`/`fee`）+ **local.engines（本地引擎列表：名称/免费标识/语言/说明/体积/就绪/占用/文件明细/下载态）** + local.whisper 档位明细 + `sherpa_available` + settings |
-| POST/PUT/DELETE | `/api/asr/providers[/{key}]` | provider CRUD（内置不可删可停用；密钥脱敏展示，编辑留空/含 `****` = 不修改；`api=unisound_async` 时带 `extra_json` 官方建任务 JSON 片段） |
+| POST/PUT/DELETE | `/api/asr/providers[/{key}]` | provider CRUD（内置不可删可停用；密钥脱敏展示，编辑留空/含 `****` = 不修改；`api=unisound_async` 时带 `extra_json` 官方建任务 JSON 片段；`api=teleai_async` 时带 `extra_json` 的 `file_link_base` / `serve_dir` 公网托管配置） |
 | POST | `/api/asr/providers/{key}/test` | 真实调用一次（2s 正弦探测音频，`_PROBE_SECONDS`）；HTTP 200 + `success` 字段承载成功/失败 |
 | POST | `/api/asr/settings` | 默认引擎（空串=清除→自动推荐；`engine::provider`=指定某家服务商，须已启用且配置完整）/ Whisper 档位 / 转录设备 |
 | GET/POST | `/api/asr/local/{engine}/download` | **按引擎 key 通用**：下载状态轻量轮询 / 启动后台下载（daemon 线程 + 内存态，重启回 idle 可重试）；未注册 key → 404 并列出可选值 |
