@@ -29,7 +29,9 @@ VALID_ENGINES = ('cloud', 'cloud_free')
 # 请求姿势：chat（chat/completions + base64 音频）/ multipart（OpenAI /audio/transcriptions）
 # cloudflare = Workers AI 的 POST /accounts/{id}/ai/run/{model}（JSON + base64 音频）
 # stepfun_sse = 阶跃星辰 /v1/audio/asr/sse（JSON + base64，SSE 事件流返回）
-VALID_APIS = ('chat', 'multipart', 'cloudflare', 'stepfun_sse', 'unisound_async')
+# unisound_async = 云知声 u2-asr（上传→建任务→轮询）
+# teleai_async = 天翼星辰 largeFileTrans（公网 file_link→提交→动态 resultUrl 轮询）
+VALID_APIS = ('chat', 'multipart', 'cloudflare', 'stepfun_sse', 'unisound_async', 'teleai_async')
 
 # app_settings 键
 SETTING_DEFAULT_ENGINE = 'asr_default_engine'

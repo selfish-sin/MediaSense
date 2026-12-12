@@ -5,6 +5,7 @@
 export_chunks 用项目自带 ffmpeg 生成真实音频验证（毫秒级，不触网）。
 """
 import gc
+import json
 import logging
 import shutil
 import subprocess
@@ -1540,3 +1541,150 @@ class TestUnisoundAsyncPosture:
     def test_posture_registered(self):
         from db.asr_repo import VALID_APIS
         assert 'unisound_async' in VALID_APIS
+
+
+class TestTeleaiAsyncPosture:
+    """天翼星辰 largeFileTrans：公网 file_link 提交 → 动态 resultUrl 轮询，不触网。
+
+    真实探活的两处反文档坑也锁在这里：提交无 task_id（只有 requestId + resultUrl）、
+    回查只带 Bearer（禁 X-APP-ID）。
+    """
+
+    ENDPOINT = 'https://api-maas.teleai.com.cn/aipaas/voice/v1/tts/largeFileTrans'
+    RESULT_URL = 'https://openapi.teleagi.cn/aipaas/lm/v1/asyncResult/query'
+
+    def _cfg(self, extra):
+        return {
+            'endpoint': self.ENDPOINT, 'api_key': 'k', 'model': '2202034',
+            'api': 'teleai_async', 'provider': 'teleai', 'extra_json': extra,
+        }
+
+    def _extra(self, serve_dir, **overrides):
+        data = {'file_link_base': 'https://tunnel.example.com', 'serve_dir': str(serve_dir)}
+        data.update(overrides)
+        return json.dumps(data, ensure_ascii=False)
+
+    def _install_client(self, monkeypatch, calls, polls):
+        polls = list(polls)
+        result_url = self.RESULT_URL
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def post(self, url, **kwargs):
+                calls.append(('POST', url, kwargs))
+                return httpx.Response(200, json={
+                    'code': '10000', 'msg': '调用成功',
+                    'requestId': kwargs['json']['req_id'], 'resultUrl': result_url,
+                }, request=httpx.Request('POST', url))
+
+            def get(self, url, **kwargs):
+                calls.append(('GET', url, kwargs))
+                payload = polls.pop(0) if len(polls) > 1 else polls[0]
+                return httpx.Response(200, json=payload, request=httpx.Request('GET', url))
+
+        monkeypatch.setattr(cloud_asr.httpx, 'Client', FakeClient)
+
+    def test_submit_poll_join_and_cleanup(self, monkeypatch, tmp_path):
+        serve = tmp_path / 'served'
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+        calls = []
+        self._install_client(monkeypatch, calls, [
+            {'code': 992008, 'message': '获取信息失败'},  # 未就绪
+            {'code': 10000, 'status': 10000, 'result': {'sentences': [
+                {'texts': '你好'}, {'texts': '世界'}]}},
+        ])
+        monkeypatch.setattr(cloud_asr.time, 'sleep', lambda _s: None)
+
+        resp = cloud_asr._do_request(self._cfg(self._extra(serve)), str(audio), 5)
+
+        assert resp.status_code == 200
+        assert cloud_asr._extract_asr_text('teleai_async', resp.json()) == '你好世界'
+        assert [c[0] for c in calls] == ['POST', 'GET', 'GET']
+        assert calls[0][1] == self.ENDPOINT
+        submitted = calls[0][2]['json']
+        assert submitted['enable_callback'] is True and submitted['return_mode'] == 1
+        assert submitted['file_link'].startswith('https://tunnel.example.com/')
+        # 动态取 resultUrl、只带 Bearer、禁 X-APP-ID
+        assert calls[1][1] == self.RESULT_URL
+        assert calls[1][2]['params'] == {'requestId': submitted['req_id']}
+        assert 'X-APP-ID' not in calls[1][2]['headers']
+        assert calls[1][2]['headers']['Authorization'] == 'Bearer k'
+        # 副本已在 finally 删除
+        assert list(serve.iterdir()) == []
+
+    def test_generated_fields_override_passthrough(self, monkeypatch, tmp_path):
+        serve = tmp_path / 'served'
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+        calls = []
+        self._install_client(monkeypatch, calls, [
+            {'code': 10000, 'result': {'sentences': [{'texts': 'ok'}]}}])
+        extra = self._extra(serve, req_id='fake', file_link='https://evil/x',
+                            enable_callback=False, return_mode=0,
+                            hotwords=['元宇宙'], enable_sd=True)
+
+        cloud_asr._do_request(self._cfg(extra), str(audio), 5)
+
+        body = calls[0][2]['json']
+        assert len(body['req_id']) == 32 and body['req_id'] != 'fake'
+        assert body['file_link'].startswith('https://tunnel.example.com/')
+        assert body['enable_callback'] is True and body['return_mode'] == 1
+        assert body['hotwords'] == ['元宇宙'] and body['enable_sd'] is True
+
+    def test_missing_hosting_config_is_actionable(self, monkeypatch, tmp_path):
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+        calls = []
+        self._install_client(monkeypatch, calls, [])
+
+        with pytest.raises(CloudASRConfigError, match='file_link_base'):
+            cloud_asr._do_request(self._cfg('{}'), str(audio), 5)
+        assert calls == [], '缺托管配置时不应发出任何网络请求'
+
+    def test_invalid_json_no_request(self, monkeypatch, tmp_path):
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+        calls = []
+        self._install_client(monkeypatch, calls, [])
+
+        with pytest.raises(CloudASRConfigError, match='额外请求体 JSON'):
+            cloud_asr._do_request(self._cfg('{oops'), str(audio), 5)
+        assert calls == []
+
+    def test_missing_result_url_is_actionable(self, monkeypatch, tmp_path):
+        serve = tmp_path / 'served'
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+
+        class FakeClient:
+            def __init__(self, *a, **kw):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def post(self, url, **kwargs):
+                return httpx.Response(200, json={'code': '10000', 'requestId': 'r'},
+                                      request=httpx.Request('POST', url))
+
+        monkeypatch.setattr(cloud_asr.httpx, 'Client', FakeClient)
+        resp = cloud_asr._do_request(self._cfg(self._extra(serve)), str(audio), 5)
+        assert resp.status_code == 502
+        assert 'resultUrl' in resp.text
+        assert list(serve.iterdir()) == []
+
+    def test_posture_registered(self):
+        from db.asr_repo import VALID_APIS
+        assert 'teleai_async' in VALID_APIS

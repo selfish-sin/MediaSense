@@ -41,6 +41,7 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as _FutTimeoutError
 from pathlib import Path
@@ -200,6 +201,7 @@ _PROVIDER_LABELS = {
     'xingchen': 'XingChen-ASR',
     'groq': 'Groq-Whisper',
     'cloudflare': 'Cloudflare-Whisper',
+    'teleai': '天翼星辰-ASR',
 }
 
 # 免费槽位内置 provider → config.py 属性名与默认端点/模型（2026-11-15 扩到四家）。
@@ -320,7 +322,7 @@ def _provider_cfg(provider: str = 'mimo') -> dict:
             # 请求姿势决定请求体构造与响应解析分支（见 _do_request / _extract_asr_text）
             # 未知值一律落 chat（与改造前一致），避免脏数据把请求构造打进死分支
             'api': data.get('api') if data.get('api') in (
-                'multipart', 'cloudflare', 'stepfun_sse', 'unisound_async') else 'chat',
+                'multipart', 'cloudflare', 'stepfun_sse', 'unisound_async', 'teleai_async') else 'chat',
             'name': data.get('name') or provider,
             # 管理台粘贴的额外请求体 JSON（目前只对 unisound_async 生效）
             'extra_json': data.get('extra_json') or '',
@@ -1236,6 +1238,136 @@ def _request_unisound_async(cfg: dict, path: str, timeout: float) -> httpx.Respo
             time.sleep(1.0)
 
 
+def _teleai_code(payload: dict) -> Optional[int]:
+    """天翼星辰 code 字段可能是 int（回查 10000）也可能是字符串（提交 "10000"），统一成 int。"""
+    raw = (payload or {}).get('code')
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+# 允许从 extra_json 透传到提交请求体的可选字段；生成字段永不在此列（见下）。
+_TELEAI_PASSTHROUGH = (
+    'enable_punc', 'enable_itn', 'enable_s2t', 'enable_sd', 'enable_text_smooth',
+    'hotwords', 'sample_rate', 'num_channels',
+)
+
+
+def _request_teleai_async(cfg: dict, path: str, timeout: float) -> httpx.Response:
+    """天翼星辰 MaaS「音频文件转写（2202034）」异步转写：提交 → 拉模式轮询 → 拼句。
+
+    与 unisound_async 同属「合成 200 {'text': ...} 交现有管线」的异步姿势，但有两处**反文档**的
+    实测差异（2026-12-13 真实探活），改动前务必知道：
+
+    1. 提交响应**没有** `task_id`，只有 `requestId`（= 传入的 req_id）+ `resultUrl`；
+       `resultUrl` 指向另一个域名（`openapi.teleagi.cn`），**必须从响应动态取**，不能硬编码
+       文档里的 `/aipaas/lm/v1/asyncResult/query`（那是天翼云旧网关路径）。
+    2. 回查**只需 `Authorization: Bearer <key>`**；文档要求 `X-APP-ID` + 签名，实测带上
+       `X-APP-ID` 反而 401「appId 与 header appId 不一致」。此处严格只用 Bearer。
+
+    该接口只收公网可下载的文件 URL，没有上传接口。调用方须在 `extra_json` 配好：
+    - `file_link_base`：公网可访问基址（cloudflared 隧道 / 对象存储桶域名）；
+    - `serve_dir`：本机被该基址托管的目录。
+    本函数把分片复制成 `serve_dir/<uuid>.mp3`（避免原始标题外泄），提交其公网 URL，
+    轮询结束（含异常）在 finally 删除副本。缺参/非法 JSON 在任何网络请求前抛可行动错误。
+    """
+    raw_extra = (cfg.get('extra_json') or '').strip()
+    extra = {}
+    if raw_extra:
+        try:
+            parsed = json.loads(raw_extra)
+        except json.JSONDecodeError as e:
+            raise CloudASRConfigError(
+                f'天翼星辰「额外请求体 JSON」不是合法 JSON（第 {e.lineno} 行第 {e.colno} 列）：{e.msg}'
+                '——请在「模型管理 → ASR 模型」中修正') from e
+        if not isinstance(parsed, dict):
+            raise CloudASRConfigError('天翼星辰「额外请求体 JSON」必须是 JSON 对象 {...}')
+        extra = parsed
+
+    base = str(extra.get('file_link_base') or '').strip().rstrip('/')
+    serve_dir = str(extra.get('serve_dir') or '').strip()
+    if not base or not serve_dir:
+        raise CloudASRConfigError(
+            '天翼星辰 provider 缺少公网托管配置：请在「模型管理 → ASR 模型」的「额外请求体」里填 '
+            '{"file_link_base": "https://你的公网基址", "serve_dir": "本机被托管的目录"}'
+            '（该接口只收公网 file_link，不提供上传；本机可用 http.server + cloudflared 隧道）')
+    if not base.startswith(('http://', 'https://')):
+        raise CloudASRConfigError(
+            f'天翼星辰 file_link_base 必须是 http:// 或 https:// 开头的公网地址（当前 {base!r}）')
+
+    serve_path = Path(serve_dir)
+    try:
+        serve_path.mkdir(parents=True, exist_ok=True)
+        copy_name = f'{uuid.uuid4().hex}.mp3'
+        copy_path = serve_path / copy_name
+        shutil.copyfile(path, copy_path)
+    except OSError as e:
+        raise CloudASRConfigError(
+            f'天翼星辰无法把分片复制到托管目录 {serve_dir!r}：{e}') from e
+
+    headers = {'Authorization': f"Bearer {cfg['api_key']}", 'Content-Type': 'application/json'}
+    req_id = uuid.uuid4().hex[:32]
+    file_link = f'{base}/{copy_name}'
+    # 生成字段永远后置覆盖：extra_json 里同名值不许冒充本次 req_id / file_link。
+    body = {k: extra[k] for k in _TELEAI_PASSTHROUGH if k in extra}
+    body.update({
+        'req_id': req_id,
+        'file_link': file_link,
+        'enable_callback': True,
+        'return_mode': 1,
+    })
+
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            submitted = client.post(cfg['endpoint'], headers=headers, json=body)
+            if submitted.status_code != 200:
+                return submitted
+            try:
+                submit_body = submitted.json() or {}
+            except ValueError:
+                return httpx.Response(502, text='天翼星辰提交响应非 JSON',
+                                      request=submitted.request)
+            if _teleai_code(submit_body) != 10000:
+                return httpx.Response(502, json=submit_body, request=submitted.request)
+
+            request_id = submit_body.get('requestId') or req_id
+            result_url = (submit_body.get('resultUrl') or '').strip()
+            if not result_url:
+                return httpx.Response(
+                    502,
+                    json={'message': '天翼星辰提交响应缺少 resultUrl，无法回查', 'body': submit_body},
+                    request=submitted.request,
+                )
+
+            deadline = time.monotonic() + max(timeout, 1.0)
+            while True:
+                polled = client.get(result_url, headers=headers, params={'requestId': request_id})
+                if polled.status_code != 200:
+                    return polled
+                try:
+                    data = polled.json() or {}
+                except ValueError:
+                    return httpx.Response(502, text='天翼星辰回查响应非 JSON',
+                                          request=polled.request)
+                code = _teleai_code(data)
+                if code == 10000 and isinstance(data.get('result'), dict):
+                    sentences = data['result'].get('sentences') or []
+                    text = ''.join((item.get('texts') or '') for item in sentences
+                                   if isinstance(item, dict))
+                    return httpx.Response(200, json={'text': text}, request=polled.request)
+                # 992008=结果未生成/已过期，10801=任务处理中：都按「未就绪」继续等，直到超时。
+                if code in (992008, 10801) or data.get('status') == 10801:
+                    if time.monotonic() >= deadline:
+                        raise httpx.TimeoutException('天翼星辰异步转写轮询超时',
+                                                     request=httpx.Request('GET', result_url))
+                    time.sleep(1.0)
+                    continue
+                return httpx.Response(502, json=data, request=polled.request)
+    finally:
+        copy_path.unlink(missing_ok=True)
+
+
 def _do_request(cfg: dict, path: str, timeout: float) -> httpx.Response:
     """单次云端 ASR 调用（独立函数便于测试 monkeypatch），按 provider 分派请求姿势。"""
     api = cfg.get('api')
@@ -1247,6 +1379,8 @@ def _do_request(cfg: dict, path: str, timeout: float) -> httpx.Response:
         return _request_stepfun_sse(cfg, path, timeout)
     if api == 'unisound_async':
         return _request_unisound_async(cfg, path, timeout)
+    if api == 'teleai_async':
+        return _request_teleai_async(cfg, path, timeout)
     return _request_chat(cfg, path, timeout)
 
 
@@ -1333,8 +1467,8 @@ def _extract_asr_text(api: str, payload: dict) -> str:
         if not isinstance(result, dict):
             return ''
         return result.get('text', '') or ''
-    if api == 'unisound_async':
-        # 三步链路已在 _request_unisound_async 里合成 {'text': ...}，这里只取值
+    if api in ('unisound_async', 'teleai_async'):
+        # 异步链路已在 _request_*_async 里合成 {'text': ...}，这里只取值
         return (payload or {}).get('text', '') or ''
     choices = (payload or {}).get('choices') or []
     if not choices:
