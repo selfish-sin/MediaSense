@@ -70,6 +70,7 @@ const API_POSTURES = [
   { label: 'cloudflare（Workers AI：JSON + base64）', value: 'cloudflare' },
   { label: 'stepfun_sse（自建 SSE 事件流接口）', value: 'stepfun_sse' },
   { label: 'unisound_async（云知声 U2-ASR：上传→异步任务→轮询）', value: 'unisound_async' },
+  { label: 'teleai_async（天翼星辰 largeFileTrans：公网 file_link→提交→回查）', value: 'teleai_async' },
 ]
 
 // 快捷模板：只放"用现有两种请求姿势真的能跑通"的服务商，避免给用户假配置
@@ -100,6 +101,12 @@ const PROVIDER_PRESETS = [
     label: '云知声 U2-ASR（异步转写）', name: '云知声 U2-ASR', engine: 'cloud', api: 'unisound_async',
     endpoint: UNISOUND_ENDPOINT, model: UNISOUND_MODEL,
     remark: '按量计费；端点填服务根地址 /v1（程序自动拼 files/upload 与 audio/asr/tasks）；密钥：https://maas.unisound.com/admin/project/api-key',
+  },
+  {
+    label: '天翼星辰 largeFileTrans（异步转写）', name: '天翼星辰 ASR', engine: 'cloud', api: 'teleai_async',
+    endpoint: 'https://api-maas.teleai.com.cn/aipaas/voice/v1/tts/largeFileTrans', model: '2202034',
+    remark: '算法 2202034；只收公网 file_link，需在「额外请求体」填 file_link_base 与 serve_dir（本机 http.server + cloudflared 隧道）；回查地址由提交响应动态给出；5 QPS 填到下方 QPS 限流',
+    extra_json: '{\n  "file_link_base": "https://你的公网基址",\n  "serve_dir": "D:/projects/youtube_tool_v2/backend/data/asr_public"\n}',
   },
 ]
 
@@ -613,6 +620,20 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
             导入后自动设为 <code>unisound_async</code> + 官方端点/模型；
             <code>file_id / model / format / sample_rate / channel</code>
             由程序生成并覆盖示例值，留空即只用默认参数。
+          </div>
+        </el-form-item>
+        <el-form-item v-if="form.api === 'teleai_async'" label="额外请求体">
+          <el-input
+            v-model="form.extra_json"
+            type="textarea"
+            :rows="5"
+            placeholder='{"file_link_base": "https://你的公网基址", "serve_dir": "本机被托管的目录"}'
+          />
+          <div style="font-size: 11px; color: #909399; line-height: 1.5;">
+            <code>file_link_base</code>＝公网可访问基址（本机 http.server + cloudflared 隧道 / 对象存储桶域名）；
+            <code>serve_dir</code>＝该基址映射的本机目录。程序把分片复制成随机文件名放到该目录、转写完即删。
+            可选透传 <code>hotwords / enable_itn / enable_s2t / enable_sd</code> 等；
+            <code>req_id / file_link / enable_callback / return_mode</code> 由程序强制覆盖。回查地址由提交响应动态给出，不用填。
           </div>
         </el-form-item>
         <el-form-item label="备注">
