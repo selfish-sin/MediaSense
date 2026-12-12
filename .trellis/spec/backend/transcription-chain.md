@@ -321,7 +321,11 @@ provider，运行时取「该槽位 enabled 且 sort_order 最小」者：单点
   `/aipaas/lm/v1/asyncResult/query`（旧网关）；②回查**只带 Bearer**，文档要求的 `X-APP-ID`+签名带上反而 401。
   成功体 `result.sentences[].texts` 拼成文本；`code` 可能是字符串（提交 `"10000"`）或 int（回查 `10000`），
   `_teleai_code()` 统一。`992008`（结果未生成/过期）、`10801`（处理中）按未就绪轮询到 `timeout`。
-  provider 走管理页新建（不自动播种），5 QPS 由 `rate_limit_qps` 配；Key 由用户在管理页填，不入库到仓库。
+  provider 走管理页新建（不自动播种），Key 由用户在管理页填，不入库到仓库。
+  **多账号轮询（2026-12-13）**：`api_key` 可按逗号/分号/换行/空白分隔填多个 key，
+  `_teleai_pick_key()` 用进程级计数器 + 锁按**任务**轮询取一个（单 key 行为不变），
+  同一任务提交与回查共用该 key；不做逐 key 分桶、不做失效切换（保持简单）。两个 5 QPS 账号
+  则把管理页 `rate_limit_qps` 填 10（provider 级令牌桶统一控总速率，轮询使两 key 均摊）。
 
 ### 3.2 本地引擎注册表 + FireRedASR（AED/CTC，local_asr.py，sherpa-onnx int8/CPU，不依赖 torch）
 
