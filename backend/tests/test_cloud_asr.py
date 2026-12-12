@@ -1688,3 +1688,37 @@ class TestTeleaiAsyncPosture:
     def test_posture_registered(self):
         from db.asr_repo import VALID_APIS
         assert 'teleai_async' in VALID_APIS
+
+    def test_two_keys_rotate_and_submit_poll_share_key(self, monkeypatch, tmp_path):
+        """多账号：每个任务轮询取一个 key；同一任务的提交与回查用同一 key。"""
+        serve = tmp_path / 'served'
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+        calls = []
+        self._install_client(monkeypatch, calls, [
+            {'code': 10000, 'result': {'sentences': [{'texts': 'ok'}]}}])
+        cfg = self._cfg(self._extra(serve))
+        cfg['api_key'] = 'key-A, key-B'
+
+        monkeypatch.setattr(cloud_asr, '_teleai_key_seq', 0)
+        cloud_asr._do_request(cfg, str(audio), 5)
+        cloud_asr._do_request(cfg, str(audio), 5)
+
+        # 每任务两次调用（POST 提交 + GET 回查）共享同一 key；两个任务分别用 A、B
+        assert [c[2]['headers']['Authorization'] for c in calls[:2]] == ['Bearer key-A'] * 2
+        assert [c[2]['headers']['Authorization'] for c in calls[2:4]] == ['Bearer key-B'] * 2
+
+    def test_single_key_unchanged(self, monkeypatch, tmp_path):
+        """单 key（含前后空白）行为与改造前一致。"""
+        serve = tmp_path / 'served'
+        audio = tmp_path / 'a.mp3'
+        audio.write_bytes(b'ID3')
+        calls = []
+        self._install_client(monkeypatch, calls, [
+            {'code': 10000, 'result': {'sentences': [{'texts': 'ok'}]}}])
+        cfg = self._cfg(self._extra(serve))
+        cfg['api_key'] = '  key-only  '
+
+        cloud_asr._do_request(cfg, str(audio), 5)
+
+        assert all(c[2]['headers']['Authorization'] == 'Bearer key-only' for c in calls)

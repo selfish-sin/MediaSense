@@ -564,6 +564,10 @@ onUnmounted(() => window.removeEventListener('resize', updateCompact))
           <p v-if="dialogMode === 'edit'" class="adv-field-hint">
             编辑时留空表示不修改原密钥；含星号的密钥无效，需重新粘贴真实密钥
           </p>
+          <p v-if="form.api === 'teleai_async'" class="adv-field-hint">
+            天翼星辰支持多账号：多个 Key 用逗号 / 分号 / 换行分隔，每个转写任务轮询取一个；
+            QPS 上限填两账号之和（如两个 5 QPS 账号填 10）
+          </p>
         </el-form-item>
         <!-- 限流与重试（2026-10-21）：MiMo 16 路叠打实测 568 次 429，参数改为可按 provider 管理 -->
         <el-divider content-position="left">限流与重试（留空或 0 = 用默认）</el-divider>

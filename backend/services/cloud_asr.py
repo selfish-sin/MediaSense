@@ -1253,6 +1253,27 @@ _TELEAI_PASSTHROUGH = (
     'hotwords', 'sample_rate', 'num_channels',
 )
 
+# 多账号轮询：api_key 可按逗号/分号/换行/空白分隔填多个 key，每个**任务**取一个。
+# 并发分片下必须线程安全；计数器进程级单调即可，取模落到当前 key 列表。
+_teleai_key_seq = 0
+_teleai_key_lock = threading.Lock()
+
+
+def _teleai_pick_key(cfg: dict) -> str:
+    """从 cfg['api_key'] 里按轮询选一个 key（单 key 时行为不变）。
+
+    分隔支持逗号、分号、换行与空白；空片段忽略。空配置返回空串，交给上层
+    `transcribe_file` 的「未配置」检查抛可行动错误，不在本函数吞掉。
+    """
+    keys = [k for k in re.split(r'[,;\s]+', str(cfg.get('api_key') or '')) if k]
+    if not keys:
+        return ''
+    global _teleai_key_seq
+    with _teleai_key_lock:
+        idx = _teleai_key_seq % len(keys)
+        _teleai_key_seq += 1
+    return keys[idx]
+
 
 def _request_teleai_async(cfg: dict, path: str, timeout: float) -> httpx.Response:
     """天翼星辰 MaaS「音频文件转写（2202034）」异步转写：提交 → 拉模式轮询 → 拼句。
@@ -1271,6 +1292,8 @@ def _request_teleai_async(cfg: dict, path: str, timeout: float) -> httpx.Respons
     - `serve_dir`：本机被该基址托管的目录。
     本函数把分片复制成 `serve_dir/<uuid>.mp3`（避免原始标题外泄），提交其公网 URL，
     轮询结束（含异常）在 finally 删除副本。缺参/非法 JSON 在任何网络请求前抛可行动错误。
+    `api_key` 支持多个 key（逗号/分号/换行/空白分隔）：每个任务由 `_teleai_pick_key` 轮询选一个，
+    同一任务的提交与回查用同一个 key；QPS 由管理页的 provider 级令牌桶统一控制。
     """
     raw_extra = (cfg.get('extra_json') or '').strip()
     extra = {}
@@ -1306,7 +1329,7 @@ def _request_teleai_async(cfg: dict, path: str, timeout: float) -> httpx.Respons
         raise CloudASRConfigError(
             f'天翼星辰无法把分片复制到托管目录 {serve_dir!r}：{e}') from e
 
-    headers = {'Authorization': f"Bearer {cfg['api_key']}", 'Content-Type': 'application/json'}
+    headers = {'Authorization': f"Bearer {_teleai_pick_key(cfg)}", 'Content-Type': 'application/json'}
     req_id = uuid.uuid4().hex[:32]
     file_link = f'{base}/{copy_name}'
     # 生成字段永远后置覆盖：extra_json 里同名值不许冒充本次 req_id / file_link。
