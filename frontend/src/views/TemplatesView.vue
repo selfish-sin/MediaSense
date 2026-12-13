@@ -74,29 +74,30 @@ async function saveRecipe() {
     ElMessage.warning('请填写配方名称')
     return
   }
-  // 内置配方不可覆盖：保存即「另存为」新的本地(usr_)配方；自定义配方则就地更新
-  let key = editingRecipeKey.value
-  if (!key || !key.startsWith('usr_')) {
-    key = settings.genRecipeKey(editingRecipeName.value)
-  }
-  settings.saveUserRecipe({
+  // 已有 key 就地保存（内置配方写覆盖层，不新增配方）；新建才生成 usr_ key
+  const key = editingRecipeKey.value || settings.genRecipeKey(editingRecipeName.value)
+  settings.saveRecipe({
     key,
     name: editingRecipeName.value.trim(),
     desc: editingRecipeDesc.value.trim(),
     dimensions: { ...recipeDraft.value },
   })
   editingRecipeKey.value = key
-  ElMessage.success('配方已保存到本地（「我的配方」）')
+  ElMessage.success(key.startsWith('usr_') ? '配方已保存到「我的配方」' : '内置配方已更新（key 不变）')
 }
 
 function deleteRecipe() {
-  if (!editingRecipeKey.value || !editingRecipeKey.value.startsWith('usr_')) {
-    ElMessage.warning('内置配方不可删除，可基于它「新建」')
+  const key = editingRecipeKey.value
+  if (!key) {
+    ElMessage.warning('请先选择要删除的配方')
     return
   }
-  ElMessageBox.confirm(`确认删除自定义配方「${editingRecipeName.value}」？`, '删除配方', { type: 'warning' })
+  const isBuiltin = !key.startsWith('usr_')
+  const label = isBuiltin ? '内置配方' : '自定义配方'
+  const tip = isBuiltin ? '删除后可在「恢复内置」中找回。' : ''
+  ElMessageBox.confirm(`确认删除${label}「${editingRecipeName.value}」？${tip}`, '删除配方', { type: 'warning' })
     .then(() => {
-      settings.deleteUserRecipe(editingRecipeKey.value)
+      settings.deleteRecipe(key)
       newRecipe()
       ElMessage.success('已删除')
     })
@@ -105,8 +106,29 @@ function deleteRecipe() {
     })
 }
 
-function isCustomRecipe() {
-  return !!editingRecipeKey.value && editingRecipeKey.value.startsWith('usr_')
+const selectedRecipeIndex = computed(() =>
+  settings.recipes.findIndex((r) => r.key === editingRecipeKey.value),
+)
+const canMoveUp = computed(() => selectedRecipeIndex.value > 0)
+const canMoveDown = computed(() =>
+  selectedRecipeIndex.value >= 0 && selectedRecipeIndex.value < settings.recipes.length - 1,
+)
+
+function moveSelectedRecipe(delta) {
+  if (!editingRecipeKey.value) return
+  settings.moveRecipe(editingRecipeKey.value, delta)
+}
+
+function resetBuiltins() {
+  ElMessageBox.confirm('恢复所有内置配方的默认名称、维度与删除状态？自定义配方不受影响。', '恢复内置配方', { type: 'warning' })
+    .then(() => {
+      settings.resetBuiltinRecipes()
+      newRecipe()
+      ElMessage.success('已恢复内置配方')
+    })
+    .catch((err) => {
+      if (!isDialogCancel(err)) ElMessage.error('恢复失败: ' + (err?.message || err))
+    })
 }
 
 // ============ 维度树 ============
@@ -548,8 +570,11 @@ async function applyLib(item) {
                 </el-option>
               </el-select>
               <el-button @click="newRecipe">新建</el-button>
+              <el-button :disabled="!canMoveUp" @click="moveSelectedRecipe(-1)">上移</el-button>
+              <el-button :disabled="!canMoveDown" @click="moveSelectedRecipe(1)">下移</el-button>
               <el-button type="primary" :loading="saving" @click="saveRecipe">保存</el-button>
-              <el-button type="danger" :disabled="!isCustomRecipe()" @click="deleteRecipe">删除</el-button>
+              <el-button type="danger" :disabled="!editingRecipeKey" @click="deleteRecipe">删除</el-button>
+              <el-button plain @click="resetBuiltins">恢复内置</el-button>
             </div>
           </div>
           <div class="recipe-editor-fields">
@@ -560,7 +585,7 @@ async function applyLib(item) {
             <DimensionSelector v-model="recipeDraft" :show-recipes="false" compact :show-preview="false" :show-custom-add="false" />
           </div>
           <div class="recipe-editor-tip">
-            在下方各维度选择模块，点击「保存」即可作为「我的配方」保存到本地（浏览器）；内置配方仅可查看，可基于它「新建」。
+            选中内置配方可直接改名/改维度，保存即就地更新（不新增配方）；内置与自定义配方都可删除，可用「上移 / 下移」调整工作台配方条顺序。删除内置后可用「恢复内置」找回；这些设置存在本浏览器。
             保存后回到视频处理页的「维度预设」顶部，点对应卡片即可一键应用。
           </div>
         </div>
@@ -878,6 +903,8 @@ async function applyLib(item) {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+  row-gap: 8px;
   flex: 1;
   min-width: 0;
 }

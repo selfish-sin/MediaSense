@@ -193,6 +193,91 @@ describe('settingsStore 本地自定义配方清理', () => {
   })
 })
 
+describe('settingsStore 配方管理（内置可改/可删/可排序）', () => {
+  const DIMS = {
+    mode: { modules: [{ key: 'general' }, { key: 'tcm' }] },
+    output: { modules: [{ key: 'summary' }, { key: 'chapters' }, { key: 'case_review' }] },
+  }
+  const BUILTINS = [
+    { key: 'general_summary', name: '通用总结', desc: '', dimensions: { mode: 'general', output: 'summary' } },
+    { key: 'tcm_lecture', name: '中医讲堂', desc: '', dimensions: { mode: 'tcm', output: 'chapters' } },
+    { key: 'close_reading', name: '原片精读', desc: '', dimensions: { mode: 'general', output: 'summary' } },
+  ]
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    localStorage.clear()
+    vi.clearAllMocks()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    summaryApi.deepConfig.mockResolvedValue({ dimensions: DIMS, recipes: BUILTINS, defaults: {} })
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('编辑内置配方就地更新：key 不变、数量不变、不新增 usr_ 配方', async () => {
+    const store = useSettingsStore()
+    await store.loadDeepConfig()
+    store.saveRecipe({
+      key: 'general_summary',
+      name: '我的通用',
+      desc: '改过的',
+      dimensions: { mode: 'tcm', output: 'chapters' },
+    })
+
+    expect(store.recipes).toHaveLength(3)
+    expect(store.userRecipes).toHaveLength(0)
+    const recipe = store.recipes.find((r) => r.key === 'general_summary')
+    expect(recipe.name).toBe('我的通用')
+    expect(recipe.dimensions).toEqual({ mode: 'tcm', output: 'chapters' })
+    const saved = JSON.parse(localStorage.getItem('yt_tool_builtin_recipe_overrides'))
+    expect(saved.general_summary.name).toBe('我的通用')
+  })
+
+  it('删除内置后可从列表消失，恢复内置后回到原排序位置', async () => {
+    const store = useSettingsStore()
+    await store.loadDeepConfig()
+    store.moveRecipe('close_reading', -1)          // general, close, tcm
+    store.deleteRecipe('tcm_lecture')
+    expect(store.recipes.map((r) => r.key)).toEqual(['general_summary', 'close_reading'])
+
+    store.resetBuiltinRecipes()
+    expect(store.recipes.map((r) => r.key))
+      .toEqual(['general_summary', 'close_reading', 'tcm_lecture'])
+  })
+
+  it('上移/下移改变顺序并写回 localStorage', async () => {
+    const store = useSettingsStore()
+    await store.loadDeepConfig()
+    expect(store.recipes.map((r) => r.key))
+      .toEqual(['general_summary', 'tcm_lecture', 'close_reading'])
+
+    store.moveRecipe('close_reading', -1)
+    expect(store.recipes.map((r) => r.key))
+      .toEqual(['general_summary', 'close_reading', 'tcm_lecture'])
+    expect(JSON.parse(localStorage.getItem('yt_tool_recipe_order')))
+      .toEqual(['general_summary', 'close_reading', 'tcm_lecture'])
+
+    store.moveRecipe('general_summary', -1)       // 到顶后再上移：no-op
+    expect(store.recipes[0].key).toBe('general_summary')
+  })
+
+  it('内置覆盖里的失效档位在加载时清理并写回', async () => {
+    localStorage.setItem('yt_tool_builtin_recipe_overrides', JSON.stringify({
+      general_summary: { name: '改', desc: '', dimensions: { output: 'qa', mode: 'tcm' } },
+    }))
+    const store = useSettingsStore()
+    await store.loadDeepConfig()
+
+    const recipe = store.recipes.find((r) => r.key === 'general_summary')
+    // 覆盖里的 qa 被移除后，回落到内置基础值 output=summary
+    expect(recipe.dimensions).toEqual({ mode: 'tcm', output: 'summary' })
+    expect(JSON.parse(localStorage.getItem('yt_tool_builtin_recipe_overrides'))
+      .general_summary.dimensions).toEqual({ mode: 'tcm' })
+  })
+})
+
 describe('settingsStore 配置加载失败可见（U6）', () => {
   let consoleSpy
 

@@ -7,19 +7,56 @@ export const useSettingsStore = defineStore('settings', () => {
   const promptDimensions = ref({})      // 9 维度的模块定义（从后端加载，含 DB 覆盖）
   // 后端给的默认维度档位：只作为「恢复默认配置」的落点（loadDeepConfig 每次刷新）
   const backendDefaults = ref({})
-  // ★ 预设配方 = 后端 RECIPES + 前端本地自定义配方（localStorage 持久化，不改后端）
-  const backendRecipes = ref([])        // 后端返回的内置配方（只读）
+  // ★ 预设配方 = 后端 RECIPES + 前端本地自定义配方 + 内置配方的本地覆盖/删除/排序
+  const backendRecipes = ref([])        // 后端返回的内置配方（原始值）
   const USER_RECIPES_KEY = 'yt_tool_user_recipes'
-  function loadUserRecipes() {
+  const BUILTIN_OVERRIDES_KEY = 'yt_tool_builtin_recipe_overrides'
+  const DELETED_RECIPES_KEY = 'yt_tool_deleted_recipes'
+  const RECIPE_ORDER_KEY = 'yt_tool_recipe_order'
+
+  function loadJson(key, fallback) {
     try {
-      const raw = localStorage.getItem(USER_RECIPES_KEY)
-      return raw ? JSON.parse(raw) : []
-    } catch { return [] }
+      const raw = localStorage.getItem(key)
+      if (!raw) return fallback
+      const parsed = JSON.parse(raw)
+      return parsed ?? fallback
+    } catch { return fallback }
+  }
+  function persistJson(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)) } catch { /* 忽略：隐私模式/quota 下降级为不持久化 */ }
+  }
+  function normalizeKeyList(value) {
+    if (!Array.isArray(value)) return []
+    return [...new Set(value.filter((k) => typeof k === 'string' && k))]
+  }
+  function normalizeOverrides(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const out = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (!item || typeof item !== 'object') continue
+      out[key] = {
+        name: typeof item.name === 'string' ? item.name : '',
+        desc: typeof item.desc === 'string' ? item.desc : '',
+        dimensions: item.dimensions && typeof item.dimensions === 'object' ? { ...item.dimensions } : {},
+      }
+    }
+    return out
+  }
+  function loadUserRecipes() {
+    const value = loadJson(USER_RECIPES_KEY, [])
+    return Array.isArray(value) ? value : []
   }
   function persistUserRecipes() {
-    try { localStorage.setItem(USER_RECIPES_KEY, JSON.stringify(userRecipes.value)) } catch { /* 忽略：隐私模式/quota 下降级为不持久化 */ }
+    persistJson(USER_RECIPES_KEY, userRecipes.value)
   }
   const userRecipes = ref(loadUserRecipes())  // 前端自定义配方
+  // 内置配方的就地修改（key → {name, desc, dimensions}）、删除标记、显示顺序
+  const builtinOverrides = ref(normalizeOverrides(loadJson(BUILTIN_OVERRIDES_KEY, {})))
+  const deletedRecipes = ref(normalizeKeyList(loadJson(DELETED_RECIPES_KEY, [])))
+  const recipeOrder = ref(normalizeKeyList(loadJson(RECIPE_ORDER_KEY, [])))
+  function persistBuiltinOverrides() { persistJson(BUILTIN_OVERRIDES_KEY, builtinOverrides.value) }
+  function persistDeletedRecipes() { persistJson(DELETED_RECIPES_KEY, deletedRecipes.value) }
+  function persistRecipeOrder() { persistJson(RECIPE_ORDER_KEY, recipeOrder.value) }
 
   // ★ 2026-10-18：后端按使用率缩减档位后，本地自定义配方可能还引用已删除的 module_key。
   //   加载维度时清掉失效键（配方本身保留），否则应用配方会静默回退到默认档、用户看不出差别。
@@ -43,17 +80,58 @@ export const useSettingsStore = defineStore('settings', () => {
       persistUserRecipes()
     }
   }
+  // 内置配方的本地覆盖同样清理失效档位（2026-12-13 配方可改后新增）
+  function sanitizeBuiltinOverrides(dims) {
+    if (!dims || !Object.keys(builtinOverrides.value).length) return
+    let changed = false
+    const next = {}
+    for (const [key, override] of Object.entries(builtinOverrides.value)) {
+      const cleaned = {}
+      for (const [dimKey, modKey] of Object.entries(override.dimensions || {})) {
+        const mods = dims[dimKey]?.modules || []
+        if (mods.some((m) => m.key === modKey)) cleaned[dimKey] = modKey
+        else {
+          changed = true
+          console.warn(`[配方] 内置 ${key} 的 ${dimKey}=${modKey} 已下线，已从覆盖中移除`)
+        }
+      }
+      next[key] = { ...override, dimensions: cleaned }
+    }
+    if (changed) {
+      builtinOverrides.value = next
+      persistBuiltinOverrides()
+    }
+  }
   // 合并后的全部配方（供 DimensionSelector 应用条 / TemplatesView 编辑器使用）
   // 去重：避免内置配方被「另存为」前意外生成同 key 副本导致列表出现重复项
   const recipes = computed(() => {
     const seen = new Set()
-    const out = []
+    const merged = []
     for (const r of [...backendRecipes.value, ...userRecipes.value]) {
-      if (seen.has(r.key)) continue
+      if (!r?.key || seen.has(r.key)) continue
       seen.add(r.key)
-      out.push(r)
+      if (deletedRecipes.value.includes(r.key)) continue
+      const override = builtinOverrides.value[r.key]
+      if (override) {
+        merged.push({
+          ...r,
+          name: override.name || r.name,
+          desc: override.desc || r.desc,
+          dimensions: { ...(r.dimensions || {}), ...(override.dimensions || {}) },
+        })
+      } else {
+        merged.push(r)
+      }
     }
-    return out
+    const order = new Map(recipeOrder.value.map((key, i) => [key, i]))
+    return merged
+      .map((recipe, index) => ({ recipe, index }))
+      .sort((a, b) => {
+        const ai = order.has(a.recipe.key) ? order.get(a.recipe.key) : Number.MAX_SAFE_INTEGER
+        const bi = order.has(b.recipe.key) ? order.get(b.recipe.key) : Number.MAX_SAFE_INTEGER
+        return ai - bi || a.index - b.index
+      })
+      .map(({ recipe }) => recipe)
   })
   // 当前选择的 8 个维度值（key → module_key）；键集/顺序与 utils/recipes.js 的 DIMENSION_KEYS 一致
   // 注：这只是首屏占位，loadDeepConfig() 会用后端 defaults 整体覆盖
@@ -255,6 +333,7 @@ export const useSettingsStore = defineStore('settings', () => {
       promptDimensions.value = res.dimensions || {}
       backendRecipes.value = res.recipes || []
       sanitizeUserRecipes(promptDimensions.value)
+      sanitizeBuiltinOverrides(promptDimensions.value)
       if (res.defaults) {
         backendDefaults.value = { ...res.defaults }
         selectedDimensions.value = { ...res.defaults }
@@ -375,22 +454,64 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  // ============ 前端自定义配方（localStorage 持久化，无需后端） ============
-  // 保存/更新一个自定义配方（recipe: {key, name, desc, dimensions}）
-  function saveUserRecipe(recipe) {
-    const idx = userRecipes.value.findIndex(r => r.key === recipe.key)
-    if (idx >= 0) {
-      userRecipes.value[idx] = recipe
-    } else {
-      userRecipes.value.push(recipe)
+  // ============ 配方管理（内置就地改/删/排序 + 自定义配方） ============
+  // 保存：usr_ 走自定义列表；内置配方写入 overrides（key 不变，不新增配方）
+  function saveRecipe(recipe) {
+    if (!recipe?.key) return
+    if (recipe.key.startsWith('usr_')) {
+      const idx = userRecipes.value.findIndex((r) => r.key === recipe.key)
+      if (idx >= 0) {
+        userRecipes.value[idx] = recipe
+      } else {
+        userRecipes.value.push(recipe)
+      }
+      persistUserRecipes()
+      return
     }
-    persistUserRecipes()
+    builtinOverrides.value = {
+      ...builtinOverrides.value,
+      [recipe.key]: {
+        name: recipe.name || '',
+        desc: recipe.desc || '',
+        dimensions: { ...(recipe.dimensions || {}) },
+      },
+    }
+    persistBuiltinOverrides()
+  }
+  function saveUserRecipe(recipe) { saveRecipe(recipe) } // 兼容旧调用
+
+  // 删除：自定义直接移除；内置写入删除标记（可用「恢复内置」找回）
+  function deleteRecipe(key) {
+    if (!key) return
+    if (key.startsWith('usr_')) {
+      userRecipes.value = userRecipes.value.filter((r) => r.key !== key)
+      persistUserRecipes()
+      return
+    }
+    if (!deletedRecipes.value.includes(key)) {
+      deletedRecipes.value = [...deletedRecipes.value, key]
+      persistDeletedRecipes()
+    }
+  }
+  function deleteUserRecipe(key) { deleteRecipe(key) } // 兼容旧调用
+
+  // 恢复内置：清掉覆盖与删除标记；保留 recipeOrder，恢复项回到原排序位置
+  function resetBuiltinRecipes() {
+    builtinOverrides.value = {}
+    deletedRecipes.value = []
+    persistBuiltinOverrides()
+    persistDeletedRecipes()
   }
 
-  // 删除自定义配方（后端内置配方不可删）
-  function deleteUserRecipe(key) {
-    userRecipes.value = userRecipes.value.filter(r => r.key !== key)
-    persistUserRecipes()
+  // 排序：按当前显示顺序与相邻项交换；越界 no-op
+  function moveRecipe(key, delta) {
+    const keys = recipes.value.map((r) => r.key)
+    const i = keys.indexOf(key)
+    const j = i + delta
+    if (i < 0 || j < 0 || j >= keys.length) return
+    ;[keys[i], keys[j]] = [keys[j], keys[i]]
+    recipeOrder.value = keys
+    persistRecipeOrder()
   }
 
   // 生成唯一配方 key
@@ -423,9 +544,16 @@ export const useSettingsStore = defineStore('settings', () => {
     buildCustomPrompt,
     applyRecipe,
     reloadDimensions,
+    saveRecipe,
+    deleteRecipe,
+    resetBuiltinRecipes,
+    moveRecipe,
     saveUserRecipe,
     deleteUserRecipe,
     genRecipeKey,
+    builtinOverrides,
+    deletedRecipes,
+    recipeOrder,
     // 兼容旧字段
     summaryTypes,
     summaryOptions,
