@@ -376,7 +376,7 @@ class TestReadingRecipes:
         assert "【分析立场】" not in prompt
 
     def test_case_review_recipe(self):
-        """🩺 医案思维复盘：先辨材料 + 病程节点 + 判断转折 + 约束；不写辨证分章、不生成方案"""
+        """🩺 医案思维复盘：以矛盾/转折为骨架，先框架、再过程、最后补有出处的基础知识"""
         r = next(x for x in RECIPES if x["key"] == "tcm_case_review")
         assert r["name"] == "🩺 医案思维复盘"
         assert r["dimensions"]["output"] == "case_review"
@@ -384,20 +384,40 @@ class TestReadingRecipes:
             assert r["dimensions"][dim] == "none", dim
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "医案素材")
-        for kw in ("你是整理中医临床讲授的编辑", "【先辨材料】",
-                   "## 这一案的关键", "## 病程与判断", "## 讲者事后的复盘", "## 未确定之处",
-                   "最难同时满足的条件（若有）", "信息是逐渐出现的",
-                   "排除了哪些可能", "结果出现后如果讲者回头修正了前面的理解",
-                   "不能合成一个人", "患者自述、旁人所见与此前处置分开写",
-                   "方名、剂量、单位、煎服法原样保留"):
+        for kw in ("陪初学者读医案的临床带教编辑", "【读案前】",
+                   "## 这一案难在哪里", "这一案的诊治框架",
+                   "## 判断是怎样一步步改的", "## 可以迁移的辨证框架",
+                   "## 需要补的基础知识", "【格式】",
+                   "识证 → 审机 → 立法 → 用方 → 转方",
+                   "现在进行时", "整理者补", "本片未给出出处",
+                   "以方测证", "效不更方", "误治是一等材料"):
             assert kw in prompt, kw
-        # 修掉旧稿两处自相矛盾：不再要求「第一句说明」，不再写死「哪两个条件」
-        assert "第一句说明" not in prompt
-        assert "哪两个条件" not in prompt
-        # 不复用中医讲堂的辨证分章与辨析栏目
-        assert "## 辨证" not in prompt
+        # 基础知识必须放在最后
+        assert (prompt.index("## 需要补的基础知识")
+                > prompt.index("## 可以迁移的辨证框架")
+                > prompt.index("## 判断是怎样一步步改的"))
+        # 自带纪律：不再叠 2k 字公共块，也不出现旧稿四块与自相矛盾
+        assert "【输出纪律】" not in prompt
+        assert "【分析立场】" not in prompt
+        for old in ("## 这一案的关键", "## 病程与判断", "## 讲者事后的复盘",
+                    "第一句说明", "哪两个条件"):
+            assert old not in prompt, old
+        assert "## 整体评价" not in prompt
         assert "## 医理辨析" not in prompt
         assert "中医特化·认知模式" not in prompt
+
+    def test_case_review_standalone_only_when_other_dims_empty(self):
+        """自带纪律只在其余维度全空/none 时启用；改任一维度就回常规拼装，不留死控件。"""
+        base = {"role": "none", "mode": "general", "rules": "none",
+                "content_type": "general", "depth": "none", "output": "case_review",
+                "word_count": "none", "speech_fix": "none"}
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            standalone = build_modular_prompt(base, "素材")
+            changed = build_modular_prompt({**base, "role": "editor"}, "素材")
+        assert "【输出纪律】" not in standalone
+        assert "【格式】" in standalone
+        assert "【输出纪律】" in changed
+        assert "你是视频内容编辑" in changed or "内容编辑" in changed
 
     def test_tcm_guided_trial_recipe(self):
         """🌿 中医讲堂（试读）：先辨讲法，再写理解改变与判断过程；不设字数章数"""

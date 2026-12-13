@@ -85,9 +85,10 @@ def test_reading_forms_have_container_and_optional_titles():
     assert '## 前后照应' in close['optional']
 
     case = output_batch_plan({'output': 'case_review', 'rules': 'descriptive'})
-    assert case['container'] == '## 病程与判断'
-    assert case['titles'] == ['## 这一案的关键', '## 讲者事后的复盘', '## 未确定之处']
-    assert '## 讲者事后的复盘' in case['optional']
+    assert case['container'] == '## 判断是怎样一步步改的'
+    assert case['titles'] == [
+        '## 这一案难在哪里', '## 可以迁移的辨证框架', '## 需要补的基础知识']
+    assert case['optional'] == set()
 
 
 def test_trial_reading_forms_have_container_and_optional_titles():
@@ -136,6 +137,23 @@ def test_assembly_keeps_container_and_skips_missing_optional():
 
 def test_assembly_keeps_placeholder_for_required_section():
     assembled = _assemble_batched(
-        '### 1. 甲段', '', ['## 这一案的关键'], optional_titles=set())
-    assert '## 这一案的关键' in assembled
+        '### 1. 甲段', '', ['## 这一案难在哪里'], optional_titles=set())
+    assert '## 这一案难在哪里' in assembled
     assert '（本栏目未生成）' in assembled
+
+
+def test_case_review_assembly_puts_framework_first_and_knowledge_last():
+    """医案：首个全篇栏目（含诊治框架）在病程前，可迁移框架与基础知识在病程后。"""
+    whole = ('## 这一案难在哪里\n困难\n\n这一案的诊治框架：流程\n\n'
+             '## 可以迁移的辨证框架\n框架\n\n## 需要补的基础知识\n知识')
+    assembled = _assemble_batched(
+        '### 1. 一诊\n正文', whole,
+        ['## 这一案难在哪里', '## 可以迁移的辨证框架', '## 需要补的基础知识'],
+        container='## 判断是怎样一步步改的')
+    assert (assembled.index('## 这一案难在哪里')
+            < assembled.index('这一案的诊治框架')
+            < assembled.index('## 判断是怎样一步步改的')
+            < assembled.index('### 1. 一诊')
+            < assembled.index('## 可以迁移的辨证框架')
+            < assembled.index('## 需要补的基础知识'))
+    assert '（本栏目未生成）' not in assembled
