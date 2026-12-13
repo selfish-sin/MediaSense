@@ -87,7 +87,7 @@ def test_reading_forms_have_container_and_optional_titles():
     case = output_batch_plan({'output': 'case_review', 'rules': 'descriptive'})
     assert case['container'] == '## 按时间还原诊治过程'
     assert case['titles'] == [
-        '## 这一案的诊治框架', '## 可以带走的辨证思路', '## 需要补的基础知识']
+        '## 这一案的实践框架', '## 这一案的形式原理', '## 需要补的基础知识']
     assert case['optional'] == set()
 
 
@@ -143,16 +143,16 @@ def test_assembly_keeps_placeholder_for_required_section():
 
 
 def test_case_review_assembly_puts_framework_first_and_knowledge_last():
-    """医案：框架在病程前，可带走思路与基础知识在病程后。"""
-    whole = ('## 这一案的诊治框架\n框架\n\n'
-             '## 可以带走的辨证思路\n思路\n\n## 需要补的基础知识\n知识')
+    """医案：实践框架在病程前，形式原理与基础知识在病程后。"""
+    whole = ('## 这一案的实践框架\n框架\n\n'
+             '## 这一案的形式原理\n原理\n\n## 需要补的基础知识\n知识')
     assembled = _assemble_batched(
         '### 1. 一诊\n正文', whole,
-        ['## 这一案的诊治框架', '## 可以带走的辨证思路', '## 需要补的基础知识'],
+        ['## 这一案的实践框架', '## 这一案的形式原理', '## 需要补的基础知识'],
         container='## 按时间还原诊治过程')
-    assert (assembled.index('## 这一案的诊治框架')
+    assert (assembled.index('## 这一案的实践框架')
             < assembled.index('## 按时间还原诊治过程')
             < assembled.index('### 1. 一诊')
-            < assembled.index('## 可以带走的辨证思路')
+            < assembled.index('## 这一案的形式原理')
             < assembled.index('## 需要补的基础知识'))
     assert '（本栏目未生成）' not in assembled
