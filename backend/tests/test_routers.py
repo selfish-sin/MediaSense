@@ -1081,9 +1081,9 @@ class TestSummaryRouter:
         # 改名生效（维度 key 不变，历史数据仍兼容）
         assert dims["rules"]["label"] == "分析立场"
         assert dims["output"]["label"] == "输出形态"
-        # 口误纠错维度：单模块 + 默认启用
+        # 口误纠错维度：默认启用；2026-12-13 新增 none（显式不注入）档
         sf = resp.json()["dimensions"]["speech_fix"]
-        assert [m["key"] for m in sf["modules"]] == ["balanced"]
+        assert [m["key"] for m in sf["modules"]] == ["balanced", "none"]
         assert sf["default"] == "balanced"
 
     def test_get_recipes(self, client):
