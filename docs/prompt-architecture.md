@@ -17,11 +17,11 @@
 | 3 | `mode` | 认知模式 | 4 | `general` | 最高层认知框架：通用（空）/社科深度特化/中医特化/现实研判 |
 | 4 | `rules` | 分析立场 | 7 | `standard` | 忠实提炼 / 只描述不评述 / 深度分析 / 批判审视 / 理论审视 / 肯定为主 / 不注入 |
 | 5 | `depth` | 深度 | 4 | `standard` | 分析粒度（快速浏览/标准总结/深度拆解/不注入） |
-| 6 | `output` | 输出形态 | 12 | `summary` | 结构与骨架（见 §5） |
+| 6 | `output` | 输出形态 | 14 | `summary` | 结构与骨架（见 §5） |
 | 7 | `word_count` | 篇幅 | 6 | `auto` | 语义档（随深度/精简/标准/详尽/不限/不注入），数字只在后台作软参考；旧数字档保留兼容、选择器不再露出 |
 | 8 | `speech_fix` | 口误与转写纠错 | 2 | `balanced` | 转录误写与口误的判定纪律；`none`＝不注入 |
 
-**`none`（不注入）档（2026-12-13）**：`role` / `rules` / `depth` / `word_count` / `speech_fix` 各自末尾有一个空模板的 `none`，配方可显式跳过该维度（拼装时整段不写）。`mode` / `content_type` 的 `general` 本来就是空模板，不再重复设 `none`；`output` 不设 `none`（无固定结构用 `freeform`，且公共纪律只在 output 段非空时注入）。`word_count=auto` 遇到 `depth=none` 时按 `none` 处理，避免篇幅描述引用一个不存在的深度档。`word_count=none` 时公共块「取舍」里的「篇幅按『篇幅』档给出的区间或底线分配…」整句换成不设档位的版本（其余档位逐字不变）。
+**`none`（不注入）档（2026-12-13）**：`role` / `rules` / `depth` / `word_count` / `speech_fix` 各自末尾有一个空模板的 `none`，配方可显式跳过该维度（拼装时整段不写）。`mode` / `content_type` 的 `general` 本来就是空模板，不再重复设 `none`；`output` 不设 `none`（无固定结构用 `freeform`，且公共纪律只在 output 段非空时注入）。`word_count=auto` 遇到 `depth=none` 时按 `none` 处理，避免篇幅描述引用一个不存在的深度档。`word_count=none` 时公共块「取舍」里的「篇幅按『篇幅』档给出的区间或底线分配…」整句换成不设档位的版本（其余档位逐字不变）。四条阅读配方把 role/rules/speech_fix 也设为 `none`，规则内嵌形态（见 §6）。
 
 `tone`（语气）已于 2026-10-17 删除：5 档各只有一句措辞描述，与 `role` 的文风、`rules` 的判断尺度重叠。历史任务与旧自定义配方里的 `tone` 键会被静默忽略（不报错、不影响拼装）；`prompts.TONE_DESCS` 只保留给旧 `summary_type` 提示词路径。
 
@@ -77,7 +77,7 @@
 
 ## 5. 输出形态对照
 
-★ = 配方在用（"常用"集合，改结构时优先照顾）；其余三个无配方引用（`bullets`/`steps`/`freeform`）。`dialogue`/`qa`/`timeline`/`comparison` 四个形态已于 2026-10-18 随低频档位一并删除（`git show 4a86c09`）。**2026-12-13 按 `prompt_builder.py` 实测核对：形态 12 个、配方 9 个、content_type 3 个、speech_fix 2 个。**
+★ = 配方在用（"常用"集合，改结构时优先照顾）；其余三个无配方引用（`bullets`/`steps`/`freeform`）。`dialogue`/`qa`/`timeline`/`comparison` 四个形态已于 2026-10-18 随低频档位一并删除（`git show 4a86c09`）。**2026-12-13 按 `prompt_builder.py` 实测核对：形态 14 个、配方 11 个、content_type 3 个、speech_fix 2 个。**
 
 | key | 名称 | 骨架 | 定位符 |
 |---|---|---|---|
@@ -86,8 +86,10 @@
 | ★ `study_chapters` | 理论深度 · 深度分章 | 整体综述 / 大章 → 小节（原文复述·本节要点·论证链·概念变化）/ 本部分小结 / 思想史对话 / 张力 / 立论评估 | 同上 |
 | ★ `tcm_chapters` | 中医讲堂 · 辨证分章 | 整体综述 / 大章 → 小节（原文复述·本节要点·辨证链·引文出处）/ 本部分小结 / 术语与流派对照 / 医理辨析 | 同上 |
 | ★ `briefing_report` | 现实研判 · 研判报告 | 整体综述（含形势判断）/ 大章 → 小节（原文复述·本节要点·归属与依据）/ 本部分小结 / 关键变量与情景 / 风险与观察点 / 整体评价 | 同上 |
-| ★ `close_reading` | 原片精读 | 这段内容在追问什么 / 跟着原片展开（`###` 按实际先后）/ 前后照应（可选） | 小节标题 + 原片时间 |
-| ★ `case_review` | 医案 · 判断复盘 | 这一案的关键 / 病程与判断（`###` 按病程节点）/ 讲者事后的复盘（可选）/ 未确定之处 | 小节标题 + 原片时间 |
+| ★ `close_reading` | 原片精读 | 这段内容在追问什么 / 跟着原片展开（`###` 按实际先后）/ 前后照应（可选）；正文自带【边界】【保真】 | 小节标题 + 原片时间 |
+| ★ `case_review` | 医案 · 判断复盘 | 这一案的关键 / 病程与判断（`###` 按病程节点）/ 讲者事后的复盘（可选）/ 未确定之处；正文自带【先辨材料】 | 小节标题 + 原片时间 |
+| ★ `tcm_guided` | 中医讲授 · 思路还原（试读） | 这一讲改变了哪一步理解 / 讲者是怎样走到这一步的（条文·医案·方证·比喻分写法）/ 医理辨析（可选）；正文自带【先辨讲法】【资料与声音】 | 小节标题 + 原片时间 |
+| ★ `theory_guided` | 理论精读 · 问题转换（试读） | 问题怎样改变了 / 论证如何展开（概念·例证·论证·访谈）/ 哪些地方接在一起（可选）/ 最有解释力的一步与它的边界；正文自带【核对】 | 小节标题 + 原片时间 |
 | `bullets` | 要点列表 | 一句概括 + 关键要点 + 值得记住的一句话 | 公共块 |
 | ★ `process_ledger` | 过程盘点表 | 发生了什么 / 过程盘点（讲了什么·凭什么这么说·用到的材料·产出变化）/ 未能确定 | 环节标题（时段） |
 | ★ `viewpoints` | 观点梳理 | 核心主张 / 逐观点（讲了什么·凭什么这么说·值得取·用时留意）/ 内容线索 / 一句话收获 | 公共块 |
@@ -96,7 +98,7 @@
 
 **两级结构约定（2026-10-22）**：四个分章形态统一用 `## 第一部分 [MM:SS]-[MM:SS] 标题` + `### 1.1 小节标题`。大章按论证功能切（3–6 个），小节是全片 8–15 个论证单元；每节必写 `**原文复述**`（按讲者讲话顺序还原，150–400 字，不少于 80 字）与 `**本节要点**`（3–6 条 × 每条 2–4 句），大章末写 `**本部分小结**`（100–200 字）。「核心观点」已删除——它和小节要点语义重叠，只会让同一层意思写两遍。
 
-## 6. 配方矩阵（9 个预设，2026-12-13）
+## 6. 配方矩阵（11 个预设，2026-12-13）
 
 | key | 名称 | role | mode | rules | output | depth | word_count |
 |---|---|---|---|---|---|---|---|
@@ -107,10 +109,14 @@
 | `process_inventory` | 📋 过程盘点（不评价） | recorder | general | descriptive | process_ledger | standard | normal |
 | `insight_digest` | 💡 观点提炼（正面为主） | appreciator | general | affirmative | viewpoints | standard | normal |
 | `reality_briefing` | 🎯 现实研判 | analyst | reality | deep | briefing_report | deep | auto |
-| `close_reading` | 📖 原片精读 | editor | general | descriptive | close_reading | none | none |
-| `tcm_case_review` | 🩺 医案思维复盘 | editor | general | descriptive | case_review | none | none |
+| `close_reading` | 📖 原片精读 | none | general | none | close_reading | none | none |
+| `tcm_case_review` | 🩺 医案思维复盘 | none | general | none | case_review | none | none |
+| `tcm_guided` | 🌿 中医讲堂精编（试读） | none | general | none | tcm_guided | none | none |
+| `theory_guided` | 🧠 理论深度研究（试读） | none | general | none | theory_guided | none | none |
 
-2026-10-18 已删 `quick_watch` / `news_brief` / `tutorial_steps` / `talk_digest` 四个低频配方（历史 ≤1 次）；2026-10-22 起 `word_count` 全部走语义档（`auto` 跟随 depth）。2026-12-13 新增两条阅读配方：`close_reading`（原片精读）与 `tcm_case_review`（医案思维复盘），都用 `none` 去掉 `deep/auto` 的扩写压力。
+四条阅读配方（`close_reading` / `tcm_case_review` / `tcm_guided` / `theory_guided`）的 `role/rules/speech_fix/depth/word_count` 全部为 `none`：人设、边界、保真与资料纪律都内嵌在形态正文里。这样不会叠加 `rules=descriptive` 第 5 条「可写暗示与隐含前提」（与精读「不补隐含前提」冲突），也不会叠加 `speech_fix=balanced`（它会按学科术语改写转述，与「引号只给可逐字找回的原话」冲突）。
+
+2026-10-18 已删 `quick_watch` / `news_brief` / `tutorial_steps` / `talk_digest` 四个低频配方（历史 ≤1 次）；2026-10-22 起 `word_count` 全部走语义档（`auto` 跟随 depth）。2026-12-13 新增四条阅读配方：`close_reading`（原片精读）与 `tcm_case_review`（医案思维复盘）是第一版，`tcm_guided` / `theory_guided` 是按外部评审试读版新增的独立试验配方——**原版 `tcm_lecture` / `deep_research` 一字未动，新旧并列供同素材对照**。
 
 内置配方现在显式写全 8 个维度键（跳过用 `none`），保证 `matchRecipeKey` 精确命中；历史/用户配方仍可只定义部分键，前端只比较定义过的维度，所以新增维度不会让老配方失效。
 
@@ -139,6 +145,7 @@
 10. **整段覆盖会连新纪律一起顶掉**：公共块覆盖是「整段替换」而不是逐条合并——2026-10-22 新增的「复述」「必写栏目豁免」「标题区间覆盖」只在默认文本里。若某条纪律已进过覆盖文本，改默认文本不会回流，需要把那段覆盖同步刷新（或在模板页「恢复默认」后再改）。
 11. **分批全篇栏目不要从模板正则解析（2026-12-13）**：`ai_processor` 旧实现把模板里所有 `## ` 行当全篇栏目，chapters 的示例大章 `## 第一部分 [MM:SS]…` 也被算进去，装配出「…（本栏目未生成）」而任务仍标 complete。现在唯一事实源是 `prompt_builder.OUTPUT_BATCH_SPEC`（`whole`/`container`/`numbering`，evaluation 类栏目在禁评立场下自动剔除）。**新增分章形态必须同时登记**，否则长素材会走普通分批（每批各写一份全篇栏目）。
 12. **跳过篇幅档要同时改公共块那句（2026-12-13）**：公共块「取舍」里有「篇幅按『篇幅』档给出的区间或底线分配…」，`word_count=none` 时它指向一个没有被注入的 【篇幅】 段。`_output_discipline(word_count="none")` 按 `_WORD_COUNT_DISCIPLINE` 常量整句替换为不设档位的版本：**只在 none 档替换，其余档位逐字不变**；用户覆盖文本里没这句时替换是空操作（不补字，避免覆盖被篡改）。以后改公共块那句，必须同步该常量，否则替换静默失效。
+13. **阅读配方的规则在形态里，不要再叠 rules/speech_fix（2026-12-13）**：`close_reading` / `case_review` / `tcm_guided` / `theory_guided` 把边界、保真、资料纪律写进了形态正文。若再配 `rules=descriptive`，它的第 5 条「可以点出暗示与未明说的前提」会直接抵消精读的「不补隐含前提」；若再配 `speech_fix=balanced`，它会按学科术语改写转述，与「引号只给可逐字找回的原话」冲突。新增同类阅读配方时照此办理：`role/rules/speech_fix = none`，标签只用公共块允许的 `[作者主张]/[辨析者按]/[推断]/[存疑]/[补注]`，不另造 `[讲者观点]/[听辨待核]`。
 
 ## 9. 怎么观察、怎么验证
 
@@ -158,3 +165,4 @@
 - 2026-10-22（第七批，用户「分章盲目平铺、章内复述只有一句话」）：四个分章形态改**两级结构**——大章 3–6 个（`## 第一部分`，按论证功能切）+ 小节 8–15 个（`### 1.1`），素材不足 3 分钟不单独成章；「原文复述/本章要点/核心观点」从列表项改为独立栏目，复述给粒度下限（150–400 字 / 不少于 80 字）与「按讲话顺序还原」的写法，要点每条 2–4 句；**删「核心观点」**，由大章级「本部分小结」承担；公共块新增「复述」条、「定位」补标题区间覆盖、「取舍」补必写栏目豁免与分章正文占一半；`depth=deep` 的「可以较详细展开」改「要展开到能独立读懂」；篇幅维度由数字档改语义档（`auto`/`brief`/`normal`/`full`/`unlimited`），默认 `auto`，配方同步。
 - 2026-10-17（第六批，复查结论，用户「按推荐全做」）：①公共块「取舍」补裁决半句——所选立场/角色明令不褒贬时，形态自带的评价类栏目（如 chapters「整体评价」）整节不写，解决 `rules=descriptive` / `role=recorder` 配 chapters 的硬冲突；②公共块「记号」补「同一层关系不要只靠公式表达」（txt/docx/pdf 会降级）与「金额照常写不转义」；③`mode=reality` 第 8 条由「除原文复述外不另设每章固定栏目」改为「形态要求的每章栏目照写，此外不另设」——它引用的 chapters 骨架本来就写死了原文复述/本章要点/核心观点，原措辞让这条纪律在唯一引用它的 `reality_briefing` 配方里自我架空。回归：`TestCrossDimensionArbitration`。
 - 2026-12-13（阅读配方 + 可跳过维度，用户「加一个医案阅读相关 / 配方可以不选某维度」）：新增 `none`（不注入）档（role/rules/depth/word_count/speech_fix）、`editor` 角色、`close_reading` / `case_review` 两个输出形态与 `close_reading` / `tcm_case_review` 两条配方；`word_count=auto` + `depth=none` 按不注入处理；`word_count=none` 时公共块篇幅句换为不设档位版本（其余档位逐字不变）；分批装配改显式 `OUTPUT_BATCH_SPEC`（全篇栏目/容器/编号/可选/评价类），修掉示例大章标题被当全篇栏目的占位符缺陷。回归：`TestReadingRecipes`、`test_batch_digest` 的 plan/assembly 用例、`test_ai_processor` 的合批用例。
+- 2026-12-13（试读版，用户「按评审报告改」）：按外部评审报告重写 `close_reading`（加【边界】【保真】，禁止补隐含前提与「启示/应用/延伸」）与 `case_review`（先辨材料、按信息出现顺序写、补排除项与结果反推、删「第一句说明」）；新增 `tcm_guided` / `theory_guided` 两个试读形态与同名配方，保留原版 `tcm_lecture` / `deep_research` 不动；四条阅读配方统一 `role/rules/speech_fix/depth/word_count=none`，规则内嵌形态；`OUTPUT_BATCH_SPEC` 补两条试读形态；标签适配公共块（`[讲者观点]`→`[作者主张]`、`[听辨待核]`→`[存疑]`）。回归：`TestReadingRecipes`（四条）与 `test_batch_digest` 的试读形态用例。

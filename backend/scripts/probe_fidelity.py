@@ -53,12 +53,13 @@ from services.transcript_fidelity import (  # noqa: E402  （路径设置必须�
 )
 
 # 文档计数断言：与 docs/prompt-architecture.md、CONTEXT.md 同步（6.1 用）
-# 2026-12-13：新增 editor 角色、5 个 none 跳过档、2 个阅读形态与 2 条阅读配方
+# 2026-12-13：新增 editor 角色、5 个 none 跳过档、4 个阅读形态（原片精读/医案/中医试读/理论试读）
+# 与 4 条阅读配方；既有 7 配方不动 → 配方合计 11
 EXPECTED_COUNTS = {
     'role': 8, 'content_type': 3, 'mode': 4, 'rules': 7,
-    'depth': 4, 'output': 12, 'word_count': 6, 'speech_fix': 2,
+    'depth': 4, 'output': 14, 'word_count': 6, 'speech_fix': 2,
 }
-EXPECTED_RECIPES = 9
+EXPECTED_RECIPES = 11
 
 # 构造对的人工事实：哪些「应该采用」、哪些「必须拒绝」
 ACCEPTABLE_CLASSES = ('typo_only', 'merge_two_lines', 'split_line', 'rewrap_only')
