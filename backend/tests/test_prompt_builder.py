@@ -323,6 +323,24 @@ class TestReadingRecipes:
                 {"depth": "none", "word_count": "auto"}, "素材")
         assert "篇幅跟随「深度」档" not in prompt
 
+    def test_word_count_none_removes_dangling_quota_clause(self):
+        """word_count=none：纪律里「篇幅按『篇幅』档…」不能指向没有注入的段"""
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            reading = build_modular_prompt(
+                {"role": "editor", "rules": "descriptive", "output": "close_reading",
+                 "depth": "none", "word_count": "none", "speech_fix": "balanced"},
+                "素材")
+            standard = build_modular_prompt(
+                {"role": "tcm", "mode": "tcm", "rules": "deep", "output": "tcm_chapters",
+                 "content_type": "lecture", "depth": "deep", "word_count": "auto",
+                 "speech_fix": "balanced"},
+                "素材")
+        assert "篇幅按「篇幅」档" not in reading
+        assert "篇幅不设档位与字数约束" in reading
+        # 其余档位逐字保留原句（既有配方与既有形态正文零改动）
+        assert "篇幅按「篇幅」档给出的区间或底线分配" in standard
+        assert "篇幅不设档位与字数约束" not in standard
+
     def test_close_reading_recipe(self):
         """📖 原片精读：编辑人设 + 只描述 + 原片推进骨架；无评价栏、无扩写字数压力"""
         r = next(x for x in RECIPES if x["key"] == "close_reading")
@@ -1254,6 +1272,15 @@ class TestOutputDisciplineOverride:
                    return_value={DISCIPLINE_DIM_KEY: {DISCIPLINE_MOD_KEY: "自定义纪律"}}):
             dims = get_dimensions_with_overrides()
         assert DISCIPLINE_DIM_KEY not in dims
+
+    def test_override_without_quota_clause_tolerates_word_count_none(self):
+        """覆盖文本没写默认那句时，none 档的整句替换是空操作，不能报错或补字"""
+        custom = "自定义纪律：只用短句。"
+        with patch("services.prompt_builder._load_module_overrides",
+                   return_value={DISCIPLINE_DIM_KEY: {DISCIPLINE_MOD_KEY: custom}}):
+            prompt = build_modular_prompt({"output": "summary", "word_count": "none"}, "素材")
+        assert custom in prompt
+        assert "篇幅按「篇幅」档" not in prompt
 
 
 class TestSectionTitleMatchesDimensionLabel:

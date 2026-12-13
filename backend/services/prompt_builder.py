@@ -1222,12 +1222,28 @@ _OUTPUT_DISCIPLINE_DEFAULT = """【输出纪律】
 - 取舍：模板列出的栏目命中才写，没有内容就省略，不设栏目配额、不为凑数成节；但模板明确要求必写的栏目（如分章类的「原文复述」「本节要点」）按各栏粒度写足，不受「命中才写」约束。篇幅按「篇幅」档给出的区间或底线分配：先按模板的结构单元（大章、小节、条目）估每个单元该写多少再落笔，不把所有单元都压成一句话；分章类形态的正文（不含整体综述与结尾评价）不少于全文一半；标了「不少于」的档位在素材信息量够时按底线写足，素材不够就按素材写，不为够到数字注水。结构与要点完整优先于字数，不靠排比或重复注水。栏目与所选分析立场或角色冲突时以立场优先：所选立场明令不褒贬、不下价值判断时（「不评述」那类立场与记录员人设），形态自带的评价类栏目（如章节分析的「整体评价」）整节不写，不换个说法补回来。"""
 
 
+# 2026-12-13：word_count=none 时纪律里「篇幅按『篇幅』档…」会指向一个不存在的档位。
+# 只在 none 档做整句替换；其余档位与用户覆盖文本一律原样输出（既有配方正文零改动）。
+_WORD_COUNT_DISCIPLINE = (
+    "篇幅按「篇幅」档给出的区间或底线分配：先按模板的结构单元（大章、小节、条目）估每个单元该写多少再落笔，"
+    "不把所有单元都压成一句话；分章类形态的正文（不含整体综述与结尾评价）不少于全文一半；"
+    "标了「不少于」的档位在素材信息量够时按底线写足，素材不够就按素材写，不为够到数字注水。"
+    "结构与要点完整优先于字数，不靠排比或重复注水。"
+)
+_WORD_COUNT_DISCIPLINE_NONE = (
+    "篇幅不设档位与字数约束，按素材信息量与模板结构本身决定长短："
+    "先按模板的结构单元（大章、小节、条目）估每个单元该写多少再落笔，"
+    "不把所有单元都压成一句话；结构与要点完整优先，不靠排比或重复注水。"
+)
+
+
 def output_discipline_default() -> str:
     """公共输出纪律的代码默认文本（供前端「恢复默认」与预览比对）。"""
     return _OUTPUT_DISCIPLINE_DEFAULT
 
 
-def _output_discipline(overrides: Optional[Dict[str, Dict[str, str]]] = None) -> str:
+def _output_discipline(overrides: Optional[Dict[str, Dict[str, str]]] = None,
+                       word_count: str = "") -> str:
     """
     输出表现纪律（2026-10-17）：所有输出形态共用，只定义一次。
 
@@ -1239,15 +1255,21 @@ def _output_discipline(overrides: Optional[Dict[str, Dict[str, str]]] = None) ->
     覆盖：模板中心可整段改写（存 DISCIPLINE_DIM_KEY/DISCIPLINE_MOD_KEY 一行）。
     别处有「按【输出纪律】执行」这类交叉引用，用户覆盖时漏写标题就自动补一行，
     否则引用会指向一段不存在的段落。
+
+    word_count="none"（2026-12-13）：把「篇幅按『篇幅』档…」整句换成不设档位的说法，
+    避免指向一个没有注入的 【篇幅】 段。用户覆盖里没写这句时替换为空操作。
     """
     text = ""
     if overrides:
         text = (overrides.get(DISCIPLINE_DIM_KEY) or {}).get(DISCIPLINE_MOD_KEY) or ""
     if not text.strip():
-        return _OUTPUT_DISCIPLINE_DEFAULT
-    text = text.strip()
-    if "【输出纪律】" not in text:
-        text = "【输出纪律】\n" + text
+        text = _OUTPUT_DISCIPLINE_DEFAULT
+    else:
+        text = text.strip()
+        if "【输出纪律】" not in text:
+            text = "【输出纪律】\n" + text
+    if str(word_count).strip() == "none":
+        text = text.replace(_WORD_COUNT_DISCIPLINE, _WORD_COUNT_DISCIPLINE_NONE)
     return text
 
 
@@ -1314,10 +1336,15 @@ def build_modular_prompt(dimensions: Dict[str, str], content: str,
     if depth_tpl:
         sections.append(depth_tpl)
 
+    # 5.5 有效篇幅档（2026-12-13）：深度档被跳过时，「跟随深度」会指向不存在的档位
+    wc_key = dims["word_count"]
+    if wc_key == "auto" and dims.get("depth") == "none":
+        wc_key = "none"
+
     # 6. 输出形态（跨形态公共纪律先注入一次，再接该形态自己的骨架）
     output_tpl = _get_module_template("output", dims["output"], overrides)
     if output_tpl:
-        sections.append(_output_discipline(overrides))
+        sections.append(_output_discipline(overrides, word_count=wc_key))
         sections.append(output_tpl)
 
     # 7. 维度级自定义指令（如果有）
@@ -1325,10 +1352,6 @@ def build_modular_prompt(dimensions: Dict[str, str], content: str,
         sections.append(f"【自定义指引】\n{custom_prompt.strip()}")
 
     # 8. 字数 + 输出语言（语气维度已于 2026-10-17 删除，表达风格由 role 承担）
-    wc_key = dims["word_count"]
-    if wc_key == "auto" and dims.get("depth") == "none":
-        # 2026-12-13：深度档被跳过时，「跟随深度」的描述会指向一个不存在的档位
-        wc_key = "none"
     word_count_desc = _get_word_count_desc(wc_key)
     lang_desc = _output_language_discipline()
     option_block = ""
