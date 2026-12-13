@@ -198,7 +198,8 @@ class TestCallAiCache:
 
         async def fake_wait_for(coro, timeout=None):
             coro.close()  # 不真正执行 _stream（会打 HTTP），直接给一次"成功流"的产出
-            return ['流式结果'], 11, 22, 1
+            # 2026-12-13：_stream 多回一个结束状态（finish_reason/[DONE] 检查）
+            return ['流式结果'], 11, 22, 1, {'reason': 'stop', 'done': True}
 
         monkeypatch.setattr(asyncio, 'wait_for', fake_wait_for)
         content, i, o = await ap._call_ai(cfg, prompt)

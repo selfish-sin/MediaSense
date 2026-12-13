@@ -14,6 +14,7 @@ from services.ai_processor import (
     _build_headers,
     _record_token_usage,
     _call_ai,
+    is_call_failed,
     generate_tags,
     generate_mindmap,
     correct_transcript,
@@ -587,6 +588,72 @@ class TestCallAiEmptyChoicesChunk:
         with patch("httpx.AsyncClient", return_value=mock_client):
             content, _, _ = await _call_ai(self._mock_cfg(), "测试提示词")
         assert content == "后续内容"
+
+
+# ── 2026-12-13 评审 P1-1：截断 / 无结束标志不能被当成功写缓存 ──
+@pytest.mark.asyncio
+class TestCallAiFinishReason:
+    """半句话（finish_reason=length 或 EOF）此前会被当成功返回并写缓存。"""
+
+    def _mock_cfg(self):
+        return MOCK_CFG
+
+    @staticmethod
+    def _client(lines):
+        async def fake_aiter_lines():
+            for line in lines:
+                yield line
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.aiter_lines = fake_aiter_lines
+        stream_cm = MagicMock()
+        stream_cm.__aenter__ = AsyncMock(return_value=mock_resp)
+        mock_client = AsyncMock()
+        mock_client.__aenter__.return_value = mock_client
+        mock_client.stream = MagicMock(return_value=stream_cm)
+        return mock_client
+
+    async def test_length_is_failure_and_not_cached(self):
+        lines = [
+            'data: {"choices": [{"delta": {"content": "写到一半"}}]}',
+            'data: {"choices": [{"delta": {}, "finish_reason": "length"}]}',
+            'data: [DONE]',
+        ]
+        put = MagicMock()
+        with patch("httpx.AsyncClient", return_value=self._client(lines)), \
+             patch("services.ai_processor.ai_cache.cache_get", return_value=None), \
+             patch("services.ai_processor.ai_cache.cache_put", put):
+            content, _, _ = await _call_ai(self._mock_cfg(), "截断测试提示词")
+        assert is_call_failed(content)
+        assert "截断" in content and "length" in content
+        assert put.call_count == 0, "截断结果不得写成功缓存"
+
+    async def test_eof_without_end_marker_keeps_content_but_no_cache(self):
+        lines = ['data: {"choices": [{"delta": {"content": "完整正文"}}]}']  # 无 [DONE]、无 finish_reason
+        put = MagicMock()
+        with patch("httpx.AsyncClient", return_value=self._client(lines)), \
+             patch("services.ai_processor.ai_cache.cache_get", return_value=None), \
+             patch("services.ai_processor.ai_cache.cache_put", put):
+            content, _, _ = await _call_ai(self._mock_cfg(), "无结束标志提示词")
+        assert content == "完整正文"
+        assert not is_call_failed(content)
+        assert put.call_count == 0, "结束标志不可核的结果不写缓存"
+
+    async def test_normal_stop_is_cached(self):
+        lines = [
+            'data: {"choices": [{"delta": {"content": "正常结果"}}]}',
+            'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}',
+            'data: [DONE]',
+        ]
+        put = MagicMock()
+        with patch("httpx.AsyncClient", return_value=self._client(lines)), \
+             patch("services.ai_processor.ai_cache.cache_get", return_value=None), \
+             patch("services.ai_processor.ai_cache.cache_put", put):
+            content, _, _ = await _call_ai(self._mock_cfg(), "正常结束提示词")
+        assert content == "正常结果"
+        assert put.call_count == 1
 
 
 # ── 流式 4xx/5xx 错误透出真实原因（回归：403 被 ResponseNotRead 掩盖）──

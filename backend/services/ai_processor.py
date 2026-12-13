@@ -340,6 +340,9 @@ async def _call_ai(
             thinking_buffer = []
             last_flush_time = time.monotonic()
             batch_flush_count = 0
+            # ★ 流结束状态（2026-12-13）：此前完全不看 finish_reason / [DONE]，
+            #   半句话（finish_reason=length 或 EOF）也被当成功写缓存（评审 P1-1）。
+            finish = {'reason': None, 'done': False}
 
             async with httpx.AsyncClient(timeout=timeout, verify=_client_verify(model_cfg)) as client:
                 async with client.stream("POST", model_cfg['endpoint'], headers=headers, json=payload) as resp:
@@ -367,6 +370,7 @@ async def _call_ai(
                             continue
                         data_str = line[6:]
                         if data_str.strip() == "[DONE]":
+                            finish['done'] = True
                             break
                         try:
                             chunk = json.loads(data_str)
@@ -374,6 +378,9 @@ async def _call_ai(
                             #   dict.get(key, default) 只在 key 缺失时返回默认值，choices=[] 时会越界
                             choices = chunk.get('choices') or []
                             delta = choices[0].get('delta', {}) if choices else {}
+                            # 结束原因只在最后一片有值；length=被输出上限截断
+                            if choices and choices[0].get('finish_reason'):
+                                finish['reason'] = choices[0]['finish_reason']
                             text_piece = delta.get('content', '')
                             reasoning_piece = delta.get('reasoning_content', '')
                             if reasoning_piece:
@@ -434,7 +441,7 @@ async def _call_ai(
                 from socket_handlers import emit_ai_thinking
                 await emit_ai_thinking(sio, job_id, ''.join(thinking_buffer), done=True)
                 thinking_buffer = []
-            return content_parts, in_tok, out_tok, batch_flush_count
+            return content_parts, in_tok, out_tok, batch_flush_count, finish
 
         # ★ 流式调用 + 断连重试（指数退避: 2s → 4s → 8s）
         for retry in range(max_retries + 1):
@@ -442,7 +449,7 @@ async def _call_ai(
             #   退避 sleep 期间用户点取消也不该白等。
             _check_cancelled(job_id)
             try:
-                content_parts, in_tok, out_tok, batch_flush_count = await asyncio.wait_for(
+                content_parts, in_tok, out_tok, batch_flush_count, finish = await asyncio.wait_for(
                     _stream(), timeout=round_timeout)
                 break  # 成功
             except asyncio.TimeoutError as e:
@@ -515,8 +522,32 @@ async def _call_ai(
         if state is not None:
             state['content'] = content
 
-        # ★ 成功结果入缓存池（2026-10-06）：空/失败不入池，下次重试仍是真重试
-        if cache_key and content.strip():
+        # ★ 截断与结束标志检查（2026-12-13，评审 P1-1）：
+        #   此前不看 finish_reason / [DONE]，半句话也会当成功返回并写缓存。
+        #   - finish_reason=length：确定的截断，按失败收口（保留已收到的字数说明），不写缓存；
+        #   - 既无 [DONE] 也无 finish_reason：供应商协议可能本来就不发，正文保留但标「待核」，
+        #     并且不写缓存（下次仍是真调用，避免把可疑结果当权威复用）。
+        finish_reason = (finish or {}).get('reason')
+        if finish_reason in ('length', 'max_tokens'):
+            detail = (f'输出被截断（finish_reason={finish_reason}，已收到 {len(content)} 字但未写入结果）；'
+                      '可在模型管理页调大 max_tokens，或改用更低篇幅/更快模型后重试')
+            logger.error(f'[{job_id}] AI{detail}')
+            if sio:
+                from socket_handlers import emit_log
+                await emit_log(sio, job_id, f'❌ AI{detail}')
+            return f'[处理失败: {detail}]', *_usage_of(usage_state)
+
+        unterminated = not (finish or {}).get('done') and not finish_reason
+        if unterminated:
+            logger.warning(f'[{job_id}] AI 流结束但未收到 [DONE]/finish_reason，按待核处理（不写缓存）')
+            if sio:
+                from socket_handlers import emit_log
+                await emit_log(
+                    sio, job_id,
+                    '⚠ AI 流结束但未收到结束标志（部分供应商协议如此）；正文已保留，本次不写缓存')
+
+        # ★ 成功结果入缓存池（2026-10-06）：空/失败/待核不入池，下次重试仍是真重试
+        if cache_key and content.strip() and not unterminated:
             ai_cache.cache_put(
                 cache_key, 'llm',
                 model_cfg.get('model_id', model_cfg.get('key', '')),
