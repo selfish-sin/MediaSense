@@ -98,6 +98,9 @@ class TestRecipes:
             # 与既有配方并列，不改动任何旧配方
             "close_reading",
             "tcm_case_review",
+            # 2026-12-13 试读版（外部评审 02/03）：保留原版中医讲堂与理论深度，另给两条独立配方
+            "tcm_guided",
+            "theory_guided",
         ]
 
     def test_general_summary_recipe_is_app_default(self):
@@ -131,9 +134,15 @@ class TestRecipes:
             assert "language" not in r["dimensions"], r["key"]
 
     def test_recipes_pin_speech_fix_balanced(self):
-        """内置配方统一钉口误纠错=按上下文纠错：口误残留是常态问题，配方应用即启用"""
+        """常规配方统一钉口误纠错=按上下文纠错：口误残留是常态问题，配方应用即启用。
+
+        2026-12-13 例外：四条阅读配方把「保真/资料与声音」内嵌形态（含保留原字与 [存疑]），
+        不能再叠 balanced（它会按学科术语改写转述），故显式 none。
+        """
+        reading = {"close_reading", "tcm_case_review", "tcm_guided", "theory_guided"}
         for r in RECIPES:
-            assert r["dimensions"].get("speech_fix") == "balanced", r["key"]
+            expect = "none" if r["key"] in reading else "balanced"
+            assert r["dimensions"].get("speech_fix") == expect, r["key"]
 
     def test_process_inventory_recipe(self):
         """过程盘点预设：记录员人设 + 描述性规则 + 过程盘点结构；不挂任何评价型模块"""
@@ -342,51 +351,95 @@ class TestReadingRecipes:
         assert "篇幅不设档位与字数约束" not in standard
 
     def test_close_reading_recipe(self):
-        """📖 原片精读：编辑人设 + 只描述 + 原片推进骨架；无评价栏、无扩写字数压力"""
+        """📖 原片精读：边界/保真内嵌形态；无评价栏、无扩写下限、不补隐含前提"""
         r = next(x for x in RECIPES if x["key"] == "close_reading")
         assert r["name"] == "📖 原片精读"
-        assert r["dimensions"]["role"] == "editor"
-        assert r["dimensions"]["rules"] == "descriptive"
+        for dim in ("role", "rules", "speech_fix", "depth", "word_count"):
+            assert r["dimensions"][dim] == "none", dim
         assert r["dimensions"]["output"] == "close_reading"
-        assert r["dimensions"]["depth"] == "none"
-        assert r["dimensions"]["word_count"] == "none"
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "访谈素材")
-        assert "内容编辑" in prompt
-        for kw in ("## 这段内容在追问什么", "## 跟着原片展开", "## 前后照应",
-                   "遇到转折就放慢", "只知道先后就只写先后", "不用后说法覆盖前说法"):
+        assert "你是视频内容编辑" in prompt
+        for kw in ("【边界】", "【保真】",
+                   "不补背景、术语定义、典籍原句、人名、举例、潜在动机或隐含前提",
+                   "不另起「给我们的启示」「现实应用」「延伸思考」",
+                   "## 这段内容在追问什么", "## 跟着原片展开", "## 前后照应",
+                   "遇到转折就放慢", "只知道先后就只写先后", "不用后说法覆盖前说法",
+                   "只有转录、看不到图像时", "不输出检查过程"):
             assert kw in prompt, kw
-        # 不能带评价栏与扩写下限
+        # 不能带评价栏与扩写下限（公共块里的「应讲而未讲」是禁止清单，不是要求）
         assert "## 整体评价" not in prompt
-        assert "应讲而未讲" not in prompt
+        assert "应讲而未讲的关键环节" not in prompt
         assert "不少于 12000 字" not in prompt
-        # 公共纪律仍注入（引述/定位统一口径，不复制进形态）
+        # 公共纪律仍注入（引述/定位统一口径），但不注入分析立场
         assert "【输出纪律】" in prompt
-        assert "逐字引用原话加引号" in prompt
+        assert "【分析立场】" not in prompt
 
     def test_case_review_recipe(self):
-        """🩺 医案思维复盘：病程节点 + 判断转折 + 约束；不写辨证分章、不生成方案"""
+        """🩺 医案思维复盘：先辨材料 + 病程节点 + 判断转折 + 约束；不写辨证分章、不生成方案"""
         r = next(x for x in RECIPES if x["key"] == "tcm_case_review")
         assert r["name"] == "🩺 医案思维复盘"
         assert r["dimensions"]["output"] == "case_review"
-        assert r["dimensions"]["rules"] == "descriptive"
-        for dim in ("depth", "word_count"):
+        for dim in ("role", "rules", "speech_fix", "depth", "word_count"):
             assert r["dimensions"][dim] == "none", dim
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "医案素材")
-        for kw in ("## 这一案的关键", "## 病程与判断", "## 讲者事后的复盘", "## 未确定之处",
-                   "患者自述、旁人所见与此前处置分开写", "先后出现不等于因果",
-                   "不整理成建议", "方名、剂量、单位、煎服法原样保留",
-                   "材料不是个案"):
+        for kw in ("你是整理中医临床讲授的编辑", "【先辨材料】",
+                   "## 这一案的关键", "## 病程与判断", "## 讲者事后的复盘", "## 未确定之处",
+                   "最难同时满足的条件（若有）", "信息是逐渐出现的",
+                   "排除了哪些可能", "结果出现后如果讲者回头修正了前面的理解",
+                   "不能合成一个人", "患者自述、旁人所见与此前处置分开写",
+                   "方名、剂量、单位、煎服法原样保留"):
             assert kw in prompt, kw
-        # 不复用中医讲堂的辨证分章与辨析栏目（公共纪律的标签说明里会提到栏位名，按标题断言）
-        assert "辨证链" not in prompt
+        # 修掉旧稿两处自相矛盾：不再要求「第一句说明」，不再写死「哪两个条件」
+        assert "第一句说明" not in prompt
+        assert "哪两个条件" not in prompt
+        # 不复用中医讲堂的辨证分章与辨析栏目
+        assert "## 辨证" not in prompt
         assert "## 医理辨析" not in prompt
         assert "中医特化·认知模式" not in prompt
 
+    def test_tcm_guided_trial_recipe(self):
+        """🌿 中医讲堂（试读）：先辨讲法，再写理解改变与判断过程；不设字数章数"""
+        r = next(x for x in RECIPES if x["key"] == "tcm_guided")
+        assert r["name"] == "🌿 中医讲堂精编（试读）"
+        for dim in ("role", "rules", "speech_fix", "depth", "word_count"):
+            assert r["dimensions"][dim] == "none", dim
+        assert r["dimensions"]["output"] == "tcm_guided"
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            prompt = build_modular_prompt(r["dimensions"], "讲座素材")
+        for kw in ("你是整理中医讲授的学术编辑", "【先辨讲法，再决定结构】",
+                   "不输出分类过程", "## 这一讲改变了哪一步理解",
+                   "## 讲者是怎样走到这一步的", "## 医理辨析",
+                   "不设最低字数、章数或结论数",
+                   "只有输入另附可核对的文献时"):
+            assert kw in prompt, kw
+        assert "不少于 12000 字" not in prompt
+        assert "## 辨证分章" not in prompt
+        # 公共纪律不允许另造标签：试读版的 [讲者观点]/[听辨待核] 已换成 [作者主张]/[存疑]
+        assert "[讲者观点]" not in prompt
+        assert "[听辨待核]" not in prompt
+
+    def test_theory_guided_trial_recipe(self):
+        """🧠 理论深度（试读）：先还原问题转换与例证作用，再谈解释力边界"""
+        r = next(x for x in RECIPES if x["key"] == "theory_guided")
+        assert r["name"] == "🧠 理论深度研究（试读）"
+        for dim in ("role", "rules", "speech_fix", "depth", "word_count"):
+            assert r["dimensions"][dim] == "none", dim
+        assert r["dimensions"]["output"] == "theory_guided"
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            prompt = build_modular_prompt(r["dimensions"], "理论素材")
+        for kw in ("你是理论文本精读者", "## 问题怎样改变了", "## 论证如何展开",
+                   "## 哪些地方接在一起", "## 最有解释力的一步与它的边界",
+                   "不能只说「证据不足」", "不预设字数章数"):
+            assert kw in prompt, kw
+        assert "## 整体评价" not in prompt
+        assert "## 张力" not in prompt
+        assert "[听辨待核]" not in prompt
+
     def test_reading_recipes_keep_all_dimension_keys(self):
         """配方必须显式写全 8 维（跳过用 none），matchRecipeKey 才能精确命中"""
-        for key in ("close_reading", "tcm_case_review"):
+        for key in ("close_reading", "tcm_case_review", "tcm_guided", "theory_guided"):
             r = next(x for x in RECIPES if x["key"] == key)
             assert set(r["dimensions"]) == set(PROMPT_DIMENSIONS), key
 

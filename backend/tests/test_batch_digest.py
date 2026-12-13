@@ -90,6 +90,33 @@ def test_reading_forms_have_container_and_optional_titles():
     assert '## 讲者事后的复盘' in case['optional']
 
 
+def test_trial_reading_forms_have_container_and_optional_titles():
+    """2026-12-13 试读版：中医讲授/理论精读同样声明容器与全篇栏目，长素材不走逐批散装。"""
+    tcm = output_batch_plan({'output': 'tcm_guided'})
+    assert tcm['container'] == '## 讲者是怎样走到这一步的'
+    assert tcm['numbering'] == 'ordinal'
+    assert tcm['titles'] == ['## 这一讲改变了哪一步理解', '## 医理辨析']
+    assert '## 医理辨析' in tcm['optional']
+
+    theory = output_batch_plan({'output': 'theory_guided'})
+    assert theory['container'] == '## 论证如何展开'
+    assert theory['titles'] == [
+        '## 问题怎样改变了', '## 哪些地方接在一起', '## 最有解释力的一步与它的边界']
+    assert '## 哪些地方接在一起' in theory['optional']
+
+
+def test_declared_titles_exist_in_templates():
+    """防漂移：合批声明里的标题必须真的在形态正文里，否则汇总结果对不上。"""
+    from services.prompt_builder import _get_module_template
+    for output in ('close_reading', 'case_review', 'tcm_guided', 'theory_guided'):
+        tpl = _get_module_template('output', output)
+        plan = output_batch_plan({'output': output})
+        for title in plan['titles']:
+            assert title in tpl, f'{output}: {title} 不在模板里'
+        if plan['container']:
+            assert plan['container'] in tpl, f'{output}: 容器 {plan["container"]} 不在模板里'
+
+
 def test_non_chapter_form_has_no_plan():
     assert output_batch_plan({'output': 'summary'}) is None
     assert output_batch_plan({'output': 'bullets'}) is None
