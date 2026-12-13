@@ -376,7 +376,7 @@ class TestReadingRecipes:
         assert "【分析立场】" not in prompt
 
     def test_case_review_recipe(self):
-        """🩺 医案思维复盘：实践框架 → 按时间还原 → 形式原理 → 基础知识"""
+        """🩺 医案思维复盘：难在哪里 → 按问题分段还原 → 凭什么敢定敢改 → 基础知识"""
         r = next(x for x in RECIPES if x["key"] == "tcm_case_review")
         assert r["name"] == "🩺 医案思维复盘"
         assert r["dimensions"]["output"] == "case_review"
@@ -384,23 +384,27 @@ class TestReadingRecipes:
             assert r["dimensions"][dim] == "none", dim
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "医案素材")
-        for kw in ("陪初学者读医案的临床带教编辑", "实践形式", "【怎么读】",
-                   "## 这一案的实践框架", "## 按时间还原诊治过程",
-                   "## 这一案的形式原理", "## 需要补的基础知识", "【格式】",
-                   "入口", "分流", "定权", "承诺", "验证",
-                   "初学者怎么练", "不要把自信写成性格",
-                   "禁止把证型推断", "自检", "句中尽量不出现证型名、方名、药名",
+        for kw in ("把医生诊疗思路拆开给初学者看的临床带教", "【怎么读】",
+                   "## 这一案难在哪里", "## 分段还原诊治过程",
+                   "初学者容易怎么想", "思维方法①",
+                   "不要记的是什么结论、要学的是哪个动作",
+                   "## 他凭什么敢定，又凭什么敢改", "## 需要补的基础知识", "【格式】",
+                   "不按一诊二诊流水账切", "为什么守方或改方",
+                   "不写单症状对单证型的对照表", "同一判断只在一处说透",
                    "整理者补", "本片未给出出处"):
             assert kw in prompt, kw
-        # 基础知识最后；形式原理在病程之后
+        # 把握来源与基础知识在病程之后
         assert (prompt.index("## 需要补的基础知识")
-                > prompt.index("## 这一案的形式原理")
-                > prompt.index("## 按时间还原诊治过程"))
-        # 自带纪律；不再回到证型总结/知识性要点
+                > prompt.index("## 他凭什么敢定，又凭什么敢改")
+                > prompt.index("## 分段还原诊治过程"))
+        # 自带纪律；不再回到证型总结、抽象栏目或知识性要点
         assert "【输出纪律】" not in prompt
         assert "【分析立场】" not in prompt
-        for old in ("## 这一案的诊治框架", "## 可以带走的辨证思路",
-                    "现在进行时", "效不更方", "湿热辨轻重", "舌红少苔", "关节变形要补肾"):
+        for old in ("## 这一案的诊治框架", "## 这一案的实践框架", "## 这一案的形式原理",
+                    "## 这一案的整体思路", "## 哪些结论还不能跟着走",
+                    "- 入口：", "- 分流：", "- 定权：",
+                    "初学者怎么练", "自检", "名字剥离", "现在进行时",
+                    "效不更方", "湿热辨轻重", "舌红少苔", "关节变形要补肾"):
             assert old not in prompt, old
         assert "## 整体评价" not in prompt
         assert "## 医理辨析" not in prompt

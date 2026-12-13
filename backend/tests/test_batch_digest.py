@@ -48,6 +48,20 @@ def test_prompt_contains_tail_and_titles():
     assert len(prompt) < len(text) + 6000
 
 
+def test_digest_prompt_marks_optional_sections():
+    """可省略栏目（如精读「前后照应」）没有内容就整节不写，不留「未发现」占位。"""
+    titles = ['## 这段内容在追问什么', '## 前后照应']
+    prompt = _build_batch_digest_prompt(
+        {'output': 'close_reading'}, '### 1. 一诊\n正文', titles,
+        optional_titles={'## 前后照应'})
+    assert '「前后照应」可省略' in prompt
+    assert '不要用「未发现……」占位' in prompt
+
+    plain = _build_batch_digest_prompt({'output': 'chapters'}, '### 1. 甲\n正文',
+                                       ['## 整体综述'])
+    assert '可省略' not in plain
+
+
 def test_assemble_marks_missing_sections():
     assembled = _assemble_batched('### 第一章\n正文', '## 整体综述\n综述正文', ['## 整体综述', '## 关键评价'])
     assert '（本栏目未生成）' in assembled
@@ -85,9 +99,9 @@ def test_reading_forms_have_container_and_optional_titles():
     assert '## 前后照应' in close['optional']
 
     case = output_batch_plan({'output': 'case_review', 'rules': 'descriptive'})
-    assert case['container'] == '## 按时间还原诊治过程'
+    assert case['container'] == '## 分段还原诊治过程'
     assert case['titles'] == [
-        '## 这一案的实践框架', '## 这一案的形式原理', '## 需要补的基础知识']
+        '## 这一案难在哪里', '## 他凭什么敢定，又凭什么敢改', '## 需要补的基础知识']
     assert case['optional'] == set()
 
 
@@ -142,17 +156,17 @@ def test_assembly_keeps_placeholder_for_required_section():
     assert '（本栏目未生成）' in assembled
 
 
-def test_case_review_assembly_puts_framework_first_and_knowledge_last():
-    """医案：实践框架在病程前，形式原理与基础知识在病程后。"""
-    whole = ('## 这一案的实践框架\n框架\n\n'
-             '## 这一案的形式原理\n原理\n\n## 需要补的基础知识\n知识')
+def test_case_review_assembly_puts_difficulty_first_and_confidence_last():
+    """医案：难处在病程前，把握来源与基础知识在病程后。"""
+    whole = ('## 这一案难在哪里\n难处\n\n'
+             '## 他凭什么敢定，又凭什么敢改\n把握\n\n## 需要补的基础知识\n知识')
     assembled = _assemble_batched(
         '### 1. 一诊\n正文', whole,
-        ['## 这一案的实践框架', '## 这一案的形式原理', '## 需要补的基础知识'],
-        container='## 按时间还原诊治过程')
-    assert (assembled.index('## 这一案的实践框架')
-            < assembled.index('## 按时间还原诊治过程')
+        ['## 这一案难在哪里', '## 他凭什么敢定，又凭什么敢改', '## 需要补的基础知识'],
+        container='## 分段还原诊治过程')
+    assert (assembled.index('## 这一案难在哪里')
+            < assembled.index('## 分段还原诊治过程')
             < assembled.index('### 1. 一诊')
-            < assembled.index('## 这一案的形式原理')
+            < assembled.index('## 他凭什么敢定，又凭什么敢改')
             < assembled.index('## 需要补的基础知识'))
     assert '（本栏目未生成）' not in assembled

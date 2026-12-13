@@ -859,17 +859,23 @@ def _digest_sample(merged: str, limit: int = _BATCH_DIGEST_LIMIT) -> str:
 
 
 def _build_batch_digest_prompt(dimensions: Dict[str, str], merged: str,
-                               whole_titles: list, custom_prompt: str = "") -> str:
+                               whole_titles: list, custom_prompt: str = "",
+                               optional_titles=()) -> str:
     """合批汇总：只补全篇栏目，不重写章节。"""
     from services.prompt_builder import build_modular_prompt
     titles = '、'.join(t.lstrip('# ') for t in whole_titles)
+    optional = [t.lstrip('# ') for t in (optional_titles or ())]
+    optional_note = (
+        f"\n- 其中「{'」「'.join(optional)}」可省略：没有可写内容就整节不写，"
+        "不要用「未发现……」占位。" if optional else ""
+    )
     digest = _digest_sample(merged)
     instruction = f"""【分批汇总】
 全文较长，已按部分整理出下面的章节正文。现在只缺全篇栏目，请**只写这些栏目**：{titles}。
 
 要求：
 - 不要重写、复述或改写章节正文；不要输出任何 `### ` 开头的行。
-- 栏目顺序照模板；只依据下面的章节正文，没有依据的地方如实写「未发现……」，不编造。
+- 栏目顺序照模板；只依据下面的章节正文，没有依据的地方如实写「未发现……」，不编造。{optional_note}
 - 直接输出栏目正文，不写开头说明、结尾套话。
 
 【已整理的章节正文】
@@ -1208,6 +1214,7 @@ async def ai_process(
         digest_prompt = _build_batch_digest_prompt(
             dimensions, merged_chapters, batch_plan["titles"],
             custom_prompt=custom_prompt or (opts or {}).get("custom_prompt", ""),
+            optional_titles=batch_plan["optional"],
         )
         whole_text, c_in, c_out, _used = await _call_ai_with_fallback(
             preferred_model, digest_prompt, timeout=180.0,
