@@ -728,13 +728,14 @@ def _inject_content(template: str, body: str) -> str:
     return f'{template}\n\n【待处理内容】\n{body}'
 
 
-# ============ 分批合批（2026-10-18） ============
+# ============ 分批合批（2026-10-18，2026-12-13 改显式声明） ============
 # 病根：长文本硬切后**每一批都用同一份模板**（只加「[第 i/N 部分]」前缀），于是
 # N 批 = N 份「整体综述」+ N 份「整体评价」，章节编号每批从「第一章」重来。
 # 修法（只作用于分章类形态）：分批阶段只写章节正文（### 级），全篇栏目（## 级）
 # 等章节齐了再单独生成一次，然后按模板顺序装配（综述在前、评价在后）。
-# 只认分章形态：bullets/qa/timeline 这类整篇结构按批独立输出本来就有意义，不动。
-_BATCH_CHAPTER_OUTPUTS = ("chapters", "study_chapters", "tcm_chapters", "briefing_report")
+# 2026-12-13：全篇栏目不再从模板的 `## ` 行解析（旧实现把示例大章标题也算进去，
+# 装配出「## 第一部分 …（本栏目未生成）」）；改为 prompt_builder.OUTPUT_BATCH_SPEC
+# 显式声明，可选栏目与禁评立场也在那一份里裁决。
 _BATCH_DIGEST_LIMIT = 40000
 
 _CN_DIGITS = "零一二三四五六七八九"
@@ -755,14 +756,14 @@ def _cn_num(n: int) -> str:
     return _CN_DIGITS[tens] + "十" + (_CN_DIGITS[ones] if ones else "")
 
 
-def _output_whole_titles(dimensions: Optional[Dict[str, str]]) -> list:
-    """该输出形态里 ## 级（全篇）栏目标题，按模板顺序；非分章形态返回 []。"""
-    output_key = (dimensions or {}).get("output", "")
-    if output_key not in _BATCH_CHAPTER_OUTPUTS:
-        return []
-    from services.prompt_builder import _get_module_template
-    tpl = _get_module_template("output", output_key)
-    return [ln.strip() for ln in tpl.splitlines() if ln.startswith("## ")]
+def _output_batch_plan(dimensions: Optional[Dict[str, str]]) -> Optional[dict]:
+    """该维度组合的分批装配计划；非分章形态返回 None。
+
+    2026-12-13：改为读 prompt_builder.OUTPUT_BATCH_SPEC 的显式声明。
+    旧实现从模板抓所有 `## ` 行，把示例大章标题也当全篇栏目（已实测复现占位符）。
+    """
+    from services.prompt_builder import output_batch_plan
+    return output_batch_plan(dimensions)
 
 
 def _batch_chapter_directive(idx: int, total: int, whole_titles: list) -> str:
@@ -770,19 +771,23 @@ def _batch_chapter_directive(idx: int, total: int, whole_titles: list) -> str:
     return f"""
 
 【分批约束（第 {idx}/{total} 批）】
-本次只处理全文的这一部分：只写这一部分的分章正文，用 `### ` 开头写章节标题，**不要加「第X章」序号**（合并时统一编号）。
-不要输出任何 `## ` 开头的全篇栏目（{titles}），也不要在开头或结尾写说明、总结、下一步预告。
+本次只处理全文的这一部分：只写这一部分的分章正文，用 `### ` 开头写章节标题，**不要自己加序号**（合并时统一编号）。
+不要输出任何 `## ` 开头的行（全篇栏目由合并阶段统一生成：{titles}），也不要在开头或结尾写说明、总结、下一步预告。
 只写这一部分实际出现的内容，不推测、不补写其他部分。"""
 
 
-def _renumber_chapters(text: str) -> str:
-    """把各批的 ### 章节按出现顺序重新编号为「第一章／第二章…」，去掉模型自带的序号。"""
+def _renumber_chapters(text: str, numbering: str = "chapter") -> str:
+    """把各批的 ### 章节按出现顺序统一编号，去掉模型自带的序号。
+
+    numbering：chapter=「第一章」；ordinal=「1.」（阅读类形态用它，避免把病程节点叫成章）。
+    """
     out, idx = [], 0
     for ln in text.splitlines():
         if ln.startswith("### "):
             idx += 1
             title = _CHAPTER_ORDINAL_RE.sub("", ln[4:].strip()).strip()
-            out.append(f"### 第{_cn_num(idx)}章 {title}".rstrip())
+            prefix = f"{idx}." if numbering == "ordinal" else f"第{_cn_num(idx)}章"
+            out.append(f"### {prefix} {title}".rstrip())
         else:
             out.append(ln)
     return '\n'.join(out)
@@ -843,18 +848,34 @@ def _build_batch_digest_prompt(dimensions: Dict[str, str], merged: str,
     )
 
 
-def _assemble_batched(merged_chapters: str, whole_text: str, whole_titles: list) -> str:
-    """按模板顺序装配：首个 ## 栏目（整体综述）在前，章节正文居中，其余栏目随后。"""
+def _assemble_batched(merged_chapters: str, whole_text: str, whole_titles: list,
+                      container: str = "", optional_titles=()) -> str:
+    """按声明顺序装配：首个 ## 栏目在前，章节正文居中，其余栏目随后。
+
+    container：章节正文的容器标题（如「## 跟着原片展开」），空串=不插。
+    optional_titles：可省略的栏目——缺失时静默跳过，不写「（本栏目未生成）」；
+    必写栏目缺失才保留占位提示（用户看得到、可重试补齐）。
+    """
     got = _split_h2_sections(whole_text)
+    optional = set(optional_titles or ())
     parts = []
     first = whole_titles[0] if whole_titles else ""
     if first:
         body = got.get(first, "").strip()
-        parts.append(f"{first}\n{body}" if body else f"{first}\n（本栏目未生成）")
-    parts.append(merged_chapters)
+        if body:
+            parts.append(f"{first}\n{body}")
+        elif first not in optional:
+            parts.append(f"{first}\n（本栏目未生成）")
+    if container and merged_chapters.strip():
+        parts.append(f"{container}\n{merged_chapters}")
+    else:
+        parts.append(merged_chapters)
     for t in whole_titles[1:]:
         body = got.get(t, "").strip()
-        parts.append(f"{t}\n{body}" if body else f"{t}\n（本栏目未生成）")
+        if body:
+            parts.append(f"{t}\n{body}")
+        elif t not in optional:
+            parts.append(f"{t}\n（本栏目未生成）")
     return '\n\n'.join(p for p in parts if p.strip())
 
 
@@ -994,10 +1015,10 @@ async def ai_process(
     # ★ 分批合批（2026-10-18）：只有分章类形态启用——全篇栏目（综述/评价等）
     #   由一次汇总调用生成，避免每批各写一份。用户编辑过整篇提示词时不介入
     #   （栏目结构不可知，贸然拆批会改坏他自己的模板）。
-    batch_whole = []
+    batch_plan = None
     if (len(chunks) > 1 and use_modular
             and not edited_prompt and not (opts or {}).get("full_override")):
-        batch_whole = _output_whole_titles(dimensions)
+        batch_plan = _output_batch_plan(dimensions)
 
     def _build_chunk_prompt(i: int, chunk: str) -> str:
         """第 i 批的完整提示词（纯函数：串行/并行两条路径共用，杜绝再次漂移）。"""
@@ -1022,8 +1043,8 @@ async def ai_process(
         else:
             p = _inject_content(prompt_template, chunk_body)
         # 分章形态：本批只写章节正文，全篇栏目留给合批阶段（否则 N 批 N 份综述）
-        if batch_whole:
-            p += _batch_chapter_directive(i + 1, len(chunks), batch_whole)
+        if batch_plan:
+            p += _batch_chapter_directive(i + 1, len(chunks), batch_plan["titles"])
         return p
 
     def _batch_failed_message(i: int, content: str) -> str:
@@ -1145,16 +1166,16 @@ async def ai_process(
             results[i] = content
 
     # 合并结果
-    if batch_whole:
-        # ★ 分章形态：各批只产章节 → 统一编号 → 一次汇总补全篇栏目 → 按模板顺序装配。
+    if batch_plan:
+        # ★ 分章形态：各批只产章节 → 统一编号 → 一次汇总补全篇栏目 → 按声明顺序装配。
         #   修掉「N 批 = N 份整体综述 + N 份整体评价、章节每批从第一章重来」。
-        merged_chapters = _renumber_chapters('\n\n'.join(results))
+        merged_chapters = _renumber_chapters('\n\n'.join(results), batch_plan["numbering"])
         _check_cancelled(job_id)
         if sio:
             from socket_handlers import emit_progress
             await emit_progress(sio, job_id, 'ai', 92, '正在汇总全篇综述与评价...')
         digest_prompt = _build_batch_digest_prompt(
-            dimensions, merged_chapters, batch_whole,
+            dimensions, merged_chapters, batch_plan["titles"],
             custom_prompt=custom_prompt or (opts or {}).get("custom_prompt", ""),
         )
         whole_text, c_in, c_out, _used = await _call_ai_with_fallback(
@@ -1173,12 +1194,16 @@ async def ai_process(
             if sio:
                 from socket_handlers import emit_log
                 await emit_log(sio, job_id, f'⚠️ 分批汇总失败：{reason}（章节正文已保留）')
-            missing = '、'.join(t.lstrip('# ') for t in batch_whole)
+            missing = '、'.join(t.lstrip('# ') for t in batch_plan["titles"])
             full_result = (f'{merged_chapters}\n\n---\n\n'
                            f'> ⚠️ 全篇栏目（{missing}）生成失败：{reason}。'
                            f'章节正文已保留，可重试本任务补齐。')
         else:
-            full_result = _assemble_batched(merged_chapters, whole_text, batch_whole)
+            full_result = _assemble_batched(
+                merged_chapters, whole_text, batch_plan["titles"],
+                container=batch_plan["container"],
+                optional_titles=batch_plan["optional"],
+            )
     elif len(chunks) > 1:
         full_result = f'# 分批处理结果\n\n已分 {len(chunks)} 批处理：\n\n---\n\n' + '\n\n---\n\n'.join(results)
     else:

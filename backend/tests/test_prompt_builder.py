@@ -94,6 +94,10 @@ class TestRecipes:
             "reality_briefing",    # 2026-10-11 用户明确需求：现实研判（智库式）
             # 2026-10-18 用户批准缩减：quick_watch / news_brief / tutorial_steps /
             # talk_digest 四个低频配方删除（历史 ≤1 次，且都只是通用组合的变体）
+            # 2026-12-13 用户明确需求：两种阅读配方（不评价的精读 / 医案判断复盘），
+            # 与既有配方并列，不改动任何旧配方
+            "close_reading",
+            "tcm_case_review",
         ]
 
     def test_general_summary_recipe_is_app_default(self):
@@ -277,6 +281,96 @@ class TestRecipes:
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt({"mode": "tcm"}, "content")
             assert "【中医特化·认知模式】" in prompt
+
+
+class TestReadingRecipes:
+    """2026-12-13：两种阅读配方 + 「不注入」维度。
+
+    用户要求：配方可以不选某一维度的某个东西；精读要跟住原片转折、不评价、不外补；
+    医案复盘只还原判断过程，不生成新诊疗方案。
+    """
+
+    def test_none_modules_exist_and_are_empty(self):
+        for dim in ("role", "rules", "depth", "word_count", "speech_fix"):
+            keys = [m["key"] for m in PROMPT_DIMENSIONS[dim]["modules"]]
+            assert "none" in keys, dim
+            if dim != "word_count":            # word_count 不是模板维度
+                assert _get_module_template(dim, "none") == "", dim
+        assert _get_word_count_desc("none") == ""
+
+    def test_none_dimensions_skip_sections(self):
+        """跳过档位必须让整段消失，而不是留下空标题"""
+        dims = {
+            "role": "none", "mode": "general", "rules": "none",
+            "content_type": "general", "depth": "none", "output": "freeform",
+            "word_count": "none", "speech_fix": "none",
+        }
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            prompt = build_modular_prompt(dims, "素材")
+        for title in ("【分析立场】", "【深度】", "【口误与转写纠错】"):
+            assert title not in prompt, title
+        # 篇幅段没有拼进来（公共纪律里的「篇幅」二字不算篇幅档描述）
+        assert "篇幅跟随「深度」档" not in prompt
+        assert "3000–5000" not in prompt
+        # 输出形态与语言纪律仍在
+        assert "【输出形态】" in prompt
+        assert "输出语言" in prompt
+
+    def test_auto_word_count_without_depth_is_silent(self):
+        """depth=none + word_count=auto：不能引用一个不存在的深度档"""
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            prompt = build_modular_prompt(
+                {"depth": "none", "word_count": "auto"}, "素材")
+        assert "篇幅跟随「深度」档" not in prompt
+
+    def test_close_reading_recipe(self):
+        """📖 原片精读：编辑人设 + 只描述 + 原片推进骨架；无评价栏、无扩写字数压力"""
+        r = next(x for x in RECIPES if x["key"] == "close_reading")
+        assert r["name"] == "📖 原片精读"
+        assert r["dimensions"]["role"] == "editor"
+        assert r["dimensions"]["rules"] == "descriptive"
+        assert r["dimensions"]["output"] == "close_reading"
+        assert r["dimensions"]["depth"] == "none"
+        assert r["dimensions"]["word_count"] == "none"
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            prompt = build_modular_prompt(r["dimensions"], "访谈素材")
+        assert "内容编辑" in prompt
+        for kw in ("## 这段内容在追问什么", "## 跟着原片展开", "## 前后照应",
+                   "遇到转折就放慢", "只知道先后就只写先后", "不用后说法覆盖前说法"):
+            assert kw in prompt, kw
+        # 不能带评价栏与扩写下限
+        assert "## 整体评价" not in prompt
+        assert "应讲而未讲" not in prompt
+        assert "不少于 12000 字" not in prompt
+        # 公共纪律仍注入（引述/定位统一口径，不复制进形态）
+        assert "【输出纪律】" in prompt
+        assert "逐字引用原话加引号" in prompt
+
+    def test_case_review_recipe(self):
+        """🩺 医案思维复盘：病程节点 + 判断转折 + 约束；不写辨证分章、不生成方案"""
+        r = next(x for x in RECIPES if x["key"] == "tcm_case_review")
+        assert r["name"] == "🩺 医案思维复盘"
+        assert r["dimensions"]["output"] == "case_review"
+        assert r["dimensions"]["rules"] == "descriptive"
+        for dim in ("depth", "word_count"):
+            assert r["dimensions"][dim] == "none", dim
+        with patch("services.prompt_builder._load_module_overrides", return_value={}):
+            prompt = build_modular_prompt(r["dimensions"], "医案素材")
+        for kw in ("## 这一案的关键", "## 病程与判断", "## 讲者事后的复盘", "## 未确定之处",
+                   "患者自述、旁人所见与此前处置分开写", "先后出现不等于因果",
+                   "不整理成建议", "方名、剂量、单位、煎服法原样保留",
+                   "材料不是个案"):
+            assert kw in prompt, kw
+        # 不复用中医讲堂的辨证分章与辨析栏目（公共纪律的标签说明里会提到栏位名，按标题断言）
+        assert "辨证链" not in prompt
+        assert "## 医理辨析" not in prompt
+        assert "中医特化·认知模式" not in prompt
+
+    def test_reading_recipes_keep_all_dimension_keys(self):
+        """配方必须显式写全 8 维（跳过用 none），matchRecipeKey 才能精确命中"""
+        for key in ("close_reading", "tcm_case_review"):
+            r = next(x for x in RECIPES if x["key"] == key)
+            assert set(r["dimensions"]) == set(PROMPT_DIMENSIONS), key
 
 
 class TestModuleTemplate:
@@ -576,10 +670,12 @@ class TestPromptTextRestored:
             # 2026-10-18 用户批准缩减：删 tech/journalist/creative、7 个内容类型档、
             # qa/timeline/comparison/dialogue、depth=research（都无配方引用且 0 使用）；
             # steps/freeform 是用户点名保留的成块/自定义档
-            "role": {"general", "appreciator", "recorder", "academic", "tcm", "analyst"},
+            "role": {"general", "appreciator", "recorder", "editor", "academic", "tcm", "analyst"},
             "content_type": {"general", "lecture", "academic_study"},
             "output": {"summary", "bullets", "chapters",
                        "study_chapters", "tcm_chapters", "briefing_report",
+                       # 2026-12-13 阅读类配方
+                       "close_reading", "case_review",
                        "process_ledger", "viewpoints", "steps", "freeform"},
             "mode": {"general", "social_science", "tcm", "reality"},
         }
@@ -941,12 +1037,14 @@ class TestOutputDiscipline:
             assert "不足 3 分钟" in tpl, key
 
     def test_word_count_is_semantic_tiers(self):
-        """篇幅维度不再露数字：五档语义 + 旧数字档仅作兼容"""
+        """篇幅维度不再露数字：五档语义 + 旧数字档仅作兼容
+        2026-12-13：新增 `none`（不注入）档，阅读类配方用它去掉篇幅压力。"""
         keys = [m["key"] for m in PROMPT_DIMENSIONS["word_count"]["modules"]]
-        assert keys == ["auto", "brief", "normal", "full", "unlimited"]
+        assert keys == ["auto", "brief", "normal", "full", "unlimited", "none"]
         assert "500 字" in _get_word_count_desc("brief")
         assert "3000–5000" in _get_word_count_desc("normal")
         assert "12000" in _get_word_count_desc("full")
+        assert _get_word_count_desc("none") == ""
         # 历史任务/旧自定义配方里的数字档映射到语义档，重跑走新规则
         assert "不少于 12000" in _get_word_count_desc("10000")
 

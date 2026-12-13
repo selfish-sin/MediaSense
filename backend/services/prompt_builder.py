@@ -5,7 +5,7 @@ MediaSense - 模块化提示词构建引擎
 支持 DB 覆盖（prompt_module_overrides 表）和完全自定义（full_override）
 """
 import logging
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,14 @@ _DIMENSION_DEFS = {
                 "template": "你是一位忠实记录员。你的唯一职责是把视频里实际发生和说出的一切，按原有顺序清楚地记下来，像做会议记录那样准确、不加修饰。你不评判讲得好不好、说得对不对、值不值得听，也不补充视频之外的任何知识、资料或看法——凡是视频里没有出现过的内容，你一概不写（对视频内部依据、前提的推断性还原不属于外部补充，按所选分析立场授权的方式标明即可）。你要做的是把「他说了什么、为什么这么说」如实摊开，让没看过视频的人照着能复述出来。",
             },
             {
+                # 2026-12-13：阅读类配方（原片精读 / 医案复盘）共用。人设只留身份与文风，
+                # 「不评价 / 不补外部知识」由 rules=descriptive 承担，避免两处各写一版。
+                "key": "editor",
+                "name": "内容编辑",
+                "desc": "按原片推进整理成可读长文：跟住转折，不替讲者总结",
+                "template": "你是一位把讲座、访谈、医案与演示整理成可读长文的内容编辑。你按原片自身的推进方式组织文字，让没看过视频的人也能跟住每一次转折；你的文字具体、克制，停在材料说到的位置，不替讲者总结人生道理，也不把整理者的判断混进叙述。",
+            },
+            {
                 "key": "academic",
                 "name": "学术研究员",
                 "desc": "严谨论证，挖掘思想脉络",
@@ -59,6 +67,13 @@ _DIMENSION_DEFS = {
                 "desc": "为需要做判断的人提供辅助研判：给出现状、走向、风险与依据",
                 # 2026-10-17：人设只留视角与姿态，「不写学术综述/不做事实核查/单独标明」由 mode=reality 承担
                 "template": "你是一位长期跟踪现实的研判分析师，为需要做判断的人提供辅助研判。你读任何材料都先问三件事：它站在什么视角说话、这个视角看不见什么、当下的实际情况与走向是什么。你给出有依据的判断，不替讲者把话拔高，也不回避他视角里的盲区。",
+            },
+            {
+                # 2026-12-13：配方可显式跳过该维度（模板为空 → 整段不拼）。
+                "key": "none",
+                "name": "不注入",
+                "desc": "不设人设：提示词直接从认知模式/立场/形态开始",
+                "template": "",
             },
         ],
     },
@@ -142,6 +157,14 @@ _DIMENSION_DEFS = {
 5. 两条互不吞掉：认可要说到位，含糊敷衍比不提更糟；提醒要说得准，只针对内容本身的边界与用法，不评价讲者本人、不推测其动机、水平或立场。
 6. 只写视频里有的：不给视频之外的事实、资料、来源作补充与核查，不把外部消息、数据、文献挂进来；延伸只在讲者自己已经铺出来的方向上顺势说半句。
 7. 如实标注，不强作解人：不确定处按【输出纪律】的标注约定处理，标完继续往下梳理，不停下来反复质疑、也不替讲者圆场。""",
+            },
+            {
+                # 2026-12-13：配方可显式跳过该维度。阅读类配方把写法约束放进输出形态，
+                # 不再叠加「分析立场」这一层判断口径。
+                "key": "none",
+                "name": "不注入",
+                "desc": "不注入分析立场（写法约束由输出形态自行携带时用）",
+                "template": "",
             },
         ],
     },
@@ -420,6 +443,53 @@ _DIMENSION_DEFS = {
 
 每一条要落到具体章节，代表研判者立场，与作者立场明确区分；前面各章已写过的内容不再重述。""",},
             {
+                # 2026-12-13：用户要求「原片精读」——与『过程盘点』分工不同：
+                # 盘点回答「做了哪些环节」，精读回答「这次转折是怎样发生的」。
+                # 结构只留三块，不设评价、不设字数/章数配额，避免把阅读稿写成评估报告。
+                "key": "close_reading",
+                "name": "原片精读",
+                "desc": "按原片先后还原每次转折、例子与限定，写成长文；不评价、不补外部知识、不另起启示",
+                "template": """【输出形态】
+只输出下面三块；短片可只写前两块。
+
+## 这段内容在追问什么
+用几句话交代起点、讨论对象与最后停在哪里。若是操作或创作，交代起初要做成什么、最后做到哪一步。不列目录，不预告结构。
+
+## 跟着原片展开
+按实际先后分节，每节用 ### 加能指明内容的标题与原片时间范围（无时间轴用顺序号），以连贯段落写。
+遇到转折就放慢：先把当时那种理解或做法写到读者能看懂，再写遇到的具体情形，接着写讲者改了哪个说法、保留了什么、为什么接到下一步。原因只有材料明说才写，只知道先后就只写先后；若回头改口，前后两次都留，不用后说法覆盖前说法。
+讲概念，写清同一个词在两处各指什么；讲故事，保留人物、动作、选择与结果；做演示，保留试过的版本、被放弃的细节与最后保留的要求；多人对谈，写清谁问、谁答、答到了哪里。只使用符合本片的写法。
+保留会改变理解的例子、比喻、条件、否定、程度、数字、停顿后的修正和未答的问题；口头填充、纯重复与寒暄可以删。短片只讲一个问题，写成一段也可以；长片不能只详写开头和结尾。
+
+## 前后照应
+只在两处相隔较远、对读能看清变化时写：给出两处定位，在同一段里并列「起先说的是……，到这里说的是……」。不得推演出第三个判断；正文已经讲清就省略本节。"""},
+            {
+                # 2026-12-13：医案专用复盘。与 tcm_chapters 的分工：后者按医理环节整理并辨析，
+                # 本形态只还原「判断怎样形成、改变了什么、受什么约束」，不生成新诊疗方案。
+                "key": "case_review",
+                "name": "医案 · 判断复盘",
+                "desc": "按就诊—判断—转折—处置还原医案：分清谁在说、判断为何改变、受什么约束；不生成新诊疗方案",
+                "template": """【输出形态】
+只输出下面四块。材料不是个案（纯条文讲解、方证比较、歌诀记诵）时，第一句说明，并按讲授整理，不套用本案结构，也不补造病情与结果。
+
+## 这一案的关键
+一段话：这一案最难同时满足的是哪两个条件，或哪条线索使讲者改变判断。没有可指认的转折，就写这一案在解决什么，不硬造。
+
+## 病程与判断
+按实际先后分节，每节用 ### 加能指明内容的标题与时间范围（无时间轴用顺序号）。下列节点有才写、可合并，不按固定栏位凑数：
+- 情况怎样出现：患者自述、旁人所见与此前处置分开写，只说材料交代了的；先后出现不等于因果。
+- 最初怎样判断：谁作了什么判断、依据是什么；患者、前医、同道与讲者本人分开，不合并成「医生认为」。
+- 哪一步改变了判断：写出转折前后的两种判断，以及新线索（复诊反应、误治后的变化、被忽略的细节）怎样使它改变；旧判断只被修正一部分时，保留被修正的那部分。
+- 受什么约束：治疗上不能同时满足的条件、被排除的可能、试过又放弃或坚持的做法。讲者的反问、假设与为难是过程记录，不整理成建议。
+- 实际做了什么、结果如何：只写讲者说出的处置与观察到的结果；疗效、疗程与随访写到材料给出的程度，推测标[推断]，不补未说的转归。
+没有方药的小节不设方药栏；方名、剂量、单位、煎服法原样保留，不换算、不补全。
+
+## 讲者事后的复盘
+讲者对本例的回顾、经验总结、保留意见与未解之处；与前面的病程记录分开，不替讲者升级为普遍结论。材料没有就省略本节。
+
+## 未确定之处
+转录存疑、信息缺失、结局未交代的部分，逐条写清缺什么；没有就写「无」。"""},
+            {
                 "key": "process_ledger",
                 "name": "过程盘点表",
                 "desc": "按发生顺序盘点，讲了什么/为什么这么说/推进到哪，不设评价栏",
@@ -571,6 +641,13 @@ _DIMENSION_DEFS = {
 - 只在引用原话处标注时间戳，方便回看，不逐句加
 - 适合需要反复研读的场景""",
             },
+            {
+                # 2026-12-13：阅读类配方不预设粒度——详略由素材本身的关节点决定。
+                "key": "none",
+                "name": "不注入",
+                "desc": "不注入分析粒度约束：详略由素材决定，不加「不遗漏」压力",
+                "template": "",
+            },
         ],
     },
 
@@ -587,6 +664,7 @@ _DIMENSION_DEFS = {
             {"key": "normal", "name": "标准", "desc": "3000–5000 字，覆盖主要论点与关键例子"},
             {"key": "full", "name": "详尽", "desc": "不少于 12000 字，有信息量的内容都要落到"},
             {"key": "unlimited", "name": "不限", "desc": "不设参考，按内容需要自由发挥"},
+            {"key": "none", "name": "不注入", "desc": "不写任何篇幅约束（阅读类配方用，篇幅由素材决定）"},
         ],
     },
 
@@ -690,6 +768,13 @@ _DIMENSION_DEFS = {
 - 纠错以「学科术语体系 + 上下文语境」共同判定：缺一不改；还原须是该学科的通行写法且与上下文语义一致，不按日常用语习惯“通顺化”，也不用另一学科的说法替换；
 - 把握不足的一律保留原文，不猜、不补、不整句重写，不把错误原字复制进总结；
 - 直接引用的原话与经典条文逐字保留，本纪律只作用于你自己的转述文字。""",
+            },
+            {
+                # 2026-12-13：配方可显式跳过（由输出形态自行规定保真口径时）。
+                "key": "none",
+                "name": "不注入",
+                "desc": "不注入口误纠错纪律（转录存疑处由形态自行标注）",
+                "template": "",
             },
         ],
     },
@@ -824,7 +909,137 @@ RECIPES = [
             "speech_fix": "balanced",
         },
     },
+{
+        # 2026-12-13 用户明确要求：加「原片精读」——不评价、不外补，但要有细节与前后发展。
+        # 用 none 跳过 mode/content_type/depth/word_count：不再注入「不遗漏/≥12000 字」的扩写信号，
+        # 详略由原片本身的关节点决定（评审：让真正决定理解的地方极细，普通处不重复）。
+        "key": "close_reading",
+        "name": "📖 原片精读",
+        "desc": "不评价、不补外部知识：按原片先后还原每次转折、例子与限定，写成长文；适合讲座、访谈与创作过程",
+        "dimensions": {
+            "role": "editor",
+            "mode": "general",
+            "rules": "descriptive",
+            "output": "close_reading",
+            "content_type": "general",
+            "depth": "none",
+            "word_count": "none",
+            "speech_fix": "balanced",
+        },
+    },
+{
+        # 2026-12-13 用户提出「加一个医案阅读相关」：只还原临床判断过程，不写辨证分章和评价。
+        # 材料类型不匹配时由形态首句要求改按讲授整理，不硬造病情与转归。
+        "key": "tcm_case_review",
+        "name": "🩺 医案思维复盘",
+        "desc": "中医医案专用：按就诊—判断—转折—处置还原讲者的思考过程，分清谁在说、依据是什么；不生成新诊疗方案",
+        "dimensions": {
+            "role": "editor",
+            "mode": "general",
+            "rules": "descriptive",
+            "output": "case_review",
+            "content_type": "general",
+            "depth": "none",
+            "word_count": "none",
+            "speech_fix": "balanced",
+        },
+    },
 ]
+
+
+# ============ 分批合批声明（2026-12-13） ============
+# 病根：旧实现（ai_processor._output_whole_titles）把模板里**所有** `## ` 行都当全篇栏目，
+# chapters 的示例大章「## 第一部分 [MM:SS]-[MM:SS] 大章标题」也被算进去 → 合批装配时
+# 写出「## 第一部分 …（本栏目未生成）」，任务仍标 complete（评审已离线复现）。
+# 现在显式声明每种分章形态的：
+#   whole:     全篇栏目 (标题, 是否必写, 类别)；类别 evaluation 在禁评立场/记录员人设下整节不写
+#   container: 章节正文的容器标题（装配时插在章节前；空=不插）
+#   numbering: 章节统一编号风格（chapter=第一章 / ordinal=1.）
+# 分批指令、摘要取样与最终装配共用这一份，模板里的示例标题不再参与解析。
+OUTPUT_BATCH_SPEC: Dict[str, Dict[str, Any]] = {
+    "chapters": {
+        "container": "",
+        "numbering": "chapter",
+        "whole": [
+            ("## 整体综述", True, ""),
+            ("## 整体评价", True, "evaluation"),
+        ],
+    },
+    "study_chapters": {
+        "container": "",
+        "numbering": "chapter",
+        "whole": [
+            ("## 整体综述", True, ""),
+            ("## 思想史对话", True, ""),
+            ("## 张力", True, ""),
+            ("## 立论评估", True, "evaluation"),
+        ],
+    },
+    "tcm_chapters": {
+        "container": "",
+        "numbering": "chapter",
+        "whole": [
+            ("## 整体综述", True, ""),
+            ("## 术语与流派对照", False, ""),
+            ("## 医理辨析", True, "evaluation"),
+        ],
+    },
+    "briefing_report": {
+        "container": "",
+        "numbering": "chapter",
+        "whole": [
+            ("## 整体综述", True, ""),
+            ("## 关键变量与情景", True, ""),
+            ("## 风险与观察点", True, ""),
+            ("## 整体评价", True, "evaluation"),
+        ],
+    },
+    "close_reading": {
+        "container": "## 跟着原片展开",
+        "numbering": "ordinal",
+        "whole": [
+            ("## 这段内容在追问什么", True, ""),
+            ("## 前后照应", False, ""),
+        ],
+    },
+    "case_review": {
+        "container": "## 病程与判断",
+        "numbering": "ordinal",
+        "whole": [
+            ("## 这一案的关键", True, ""),
+            ("## 讲者事后的复盘", False, ""),
+            ("## 未确定之处", True, ""),
+        ],
+    },
+}
+
+# 禁评立场 / 记录员人设：形态自带的评价类栏目整节不写（与公共块『取舍』同一条裁决）
+_NO_EVAL_RULES = ("descriptive",)
+_NO_EVAL_ROLES = ("recorder",)
+
+
+def output_batch_plan(dimensions: Optional[Dict[str, str]]) -> Optional[Dict[str, Any]]:
+    """该维度组合的分批装配计划；非分章形态返回 None。
+
+    返回 {titles, optional, container, numbering}：
+      titles    需要一次汇总生成的全篇栏目标题（按模板顺序）
+      optional  可省略的标题集合（缺失不写「未生成」占位）
+      container 章节正文容器标题（装配时插入；空串=不插）
+      numbering 章节编号风格（chapter/ordinal）
+    """
+    dims = dimensions or {}
+    spec = OUTPUT_BATCH_SPEC.get(dims.get("output", ""))
+    if not spec:
+        return None
+    no_eval = dims.get("rules") in _NO_EVAL_RULES or dims.get("role") in _NO_EVAL_ROLES
+    kept = [(t, required) for t, required, kind in spec["whole"]
+            if not (kind == "evaluation" and no_eval)]
+    return {
+        "titles": [t for t, _ in kept],
+        "optional": {t for t, required in kept if not required},
+        "container": spec["container"],
+        "numbering": spec["numbering"],
+    }
 
 
 # ============ 维度默认值（用于初始化） ============
@@ -1045,6 +1260,7 @@ def build_modular_prompt(dimensions: Dict[str, str], content: str,
     dimensions: {role, content_type, mode, rules, depth, output, word_count, speech_fix}
                 （历史任务里可能残留 language / tone 键，已忽略：语言固定简体中文、
                  表达风格由 role 承担）
+                （2026-12-13：role/rules/depth/word_count/speech_fix 支持 `none`＝整段不注入）
     content: 待总结的转录文本
     custom_prompt: 用户维度级自定义指令（作为额外指引追加）
     full_override: 完全自定义提示词（非空时直接覆盖一切维度拼装，仅注入 content）
@@ -1109,7 +1325,11 @@ def build_modular_prompt(dimensions: Dict[str, str], content: str,
         sections.append(f"【自定义指引】\n{custom_prompt.strip()}")
 
     # 8. 字数 + 输出语言（语气维度已于 2026-10-17 删除，表达风格由 role 承担）
-    word_count_desc = _get_word_count_desc(dims["word_count"])
+    wc_key = dims["word_count"]
+    if wc_key == "auto" and dims.get("depth") == "none":
+        # 2026-12-13：深度档被跳过时，「跟随深度」的描述会指向一个不存在的档位
+        wc_key = "none"
+    word_count_desc = _get_word_count_desc(wc_key)
     lang_desc = _output_language_discipline()
     option_block = ""
     if word_count_desc:

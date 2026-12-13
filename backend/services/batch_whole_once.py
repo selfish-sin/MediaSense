@@ -14,7 +14,7 @@ from typing import Dict, Iterable, List, Optional
 from services.prompt_builder import PROMPT_DIMENSIONS, _get_module_template, _load_module_overrides
 from services.quality_flags import flag
 
-# 与分章形态互斥：分章已有自己的跨批装配路径（_BATCH_CHAPTER_OUTPUTS）
+# 与分章形态互斥：分章已有自己的跨批装配路径（prompt_builder.OUTPUT_BATCH_SPEC）
 CHAPTER_FORMS = ('chapters', 'study_chapters', 'tcm_chapters', 'briefing_report')
 
 

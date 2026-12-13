@@ -1080,7 +1080,26 @@ class TestAiProcessBatchMerge:
         assert '### 第一章 [00:00] 甲段' in out
         assert '### 第二章' in out                   # 两批的章节连续编号
         assert out.index('## 整体综述') < out.index('### 第一章') < out.index('## 整体评价')
+        # 2026-12-13 回归：示例大章标题不再被当成全篇栏目（此前会产出
+        # 「## 第一部分 [MM:SS]…（本栏目未生成）」而任务仍标 complete）
+        assert '## 第一部分' not in out
+        assert '本栏目未生成' not in out
         assert (in_tok, out_tok) == (25, 25)          # 汇总那次也记账
+
+    async def test_close_reading_batches_with_container(self):
+        """阅读形态：各批只写 ### 节点，汇总一次全篇栏目，装配时补容器标题。"""
+        out, prompts, _, _ = await self._run(
+            '## 这段内容在追问什么\n起点正文',
+            dimensions={'word_count': '3000', 'output': 'close_reading',
+                        'rules': 'descriptive'})
+        assert len(prompts) == 3
+        assert sum('【分批约束' in p for p in prompts) == 2
+        assert '## 跟着原片展开' in out
+        assert '### 1. [00:00] 甲段' in out
+        assert '## 这段内容在追问什么' in out
+        assert out.index('## 这段内容在追问什么') < out.index('## 跟着原片展开')
+        # 「前后照应」是可选栏目，没写也不报缺
+        assert '本栏目未生成' not in out
 
     async def test_non_chapter_output_keeps_per_batch_behavior(self):
         """反防：非分章形态（summary/bullets 等）不介入，仍是逐批独立输出。"""

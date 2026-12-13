@@ -50,8 +50,8 @@ REGISTERED_CONFLICTS: List[Dict[str, Any]] = [
     },
 ]
 
-# 篇幅档的有效决策（auto 跟随 depth）
-_AUTO_BY_DEPTH = {'quick': 'brief', 'standard': 'normal', 'deep': 'full'}
+# 篇幅档的有效决策（auto 跟随 depth；depth=none 时不产生篇幅约束）
+_AUTO_BY_DEPTH = {'quick': 'brief', 'standard': 'normal', 'deep': 'full', 'none': 'none'}
 
 # 「full 档 + 素材过短」的注水预警阈值（与 full 档自身「素材不足 8000 字」一致）
 INFLATION_CHARS = 8000
@@ -104,7 +104,8 @@ def _check_dimensions(dimensions: Dict[str, str],
     # mode=general / content_type=general 这类「本来就是空模板」的档位不算缺口。
     for dim_key in _REQUIRED_NONEMPTY:
         module_key = dimensions.get(dim_key)
-        if not module_key:
+        # 2026-12-13：`none` 是显式「不注入」档位，不算正文缺口
+        if not module_key or module_key == 'none':
             continue
         tpl = _get_module_template(dim_key, module_key, overrides)
         if not tpl.strip():

@@ -82,3 +82,17 @@ def test_precheck_is_fast_for_huge_text():
     started = time.perf_counter()
     precheck.run_precheck(get_default_dimensions(), text_chars=500_000)
     assert time.perf_counter() - started < 2.0
+
+
+def test_none_dimensions_are_explicit_skip_not_missing():
+    """2026-12-13：`none`＝显式不注入，不能按「正文为空」拦下阅读类配方"""
+    dims = get_default_dimensions()
+    dims.update({'role': 'none', 'rules': 'none', 'depth': 'none', 'word_count': 'none'})
+    report = precheck.run_precheck(dims, text_chars=12000)
+    assert report['ok'] is True
+    assert not any(i['code'] in ('empty_template', 'invalid_module') for i in report['items'])
+    # depth=none 时 auto 不再被当成 normal/full
+    assert precheck.effective_word_count(dims) == 'none'
+    dims_auto = dict(dims, word_count='auto')
+    assert precheck.effective_word_count(dims_auto) == 'none'
+    assert 'inflation_risk' not in _codes(precheck.run_precheck(dims_auto, text_chars=2000))

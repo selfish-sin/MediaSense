@@ -6,6 +6,7 @@ from services.ai_processor import (
     _build_batch_digest_prompt,
     _digest_sample,
 )
+from services.prompt_builder import output_batch_plan
 
 HEAD = '开头内容'
 TAIL = '结尾修正：第三点应改为不能排除该解释。'
@@ -55,3 +56,59 @@ def test_assemble_marks_missing_sections():
 
 def test_default_limit_unchanged():
     assert _BATCH_DIGEST_LIMIT == 40000
+
+
+# ── 2026-12-13：全篇栏目改为显式声明 ──
+def test_plan_excludes_example_chapter_titles():
+    """回归：模板里的「## 第一部分 [MM:SS]…」是示例大章，不是全篇栏目。
+    旧实现从模板抓 `## ` 行会把它们装进装配，产出「…（本栏目未生成）」而任务仍 complete。"""
+    plan = output_batch_plan({'output': 'chapters', 'rules': 'standard'})
+    assert plan['titles'] == ['## 整体综述', '## 整体评价']
+    assert not any('第一部分' in t for t in plan['titles'])
+    assert plan['container'] == ''
+    assert plan['numbering'] == 'chapter'
+
+
+def test_plan_drops_evaluation_section_under_no_eval_stance():
+    """禁评立场下，形态自带的评价栏目整节不写，装配时也不能等它、不能报缺。"""
+    plan = output_batch_plan({'output': 'chapters', 'rules': 'descriptive'})
+    assert plan['titles'] == ['## 整体综述']
+    recorder = output_batch_plan({'output': 'chapters', 'rules': 'standard', 'role': 'recorder'})
+    assert recorder['titles'] == ['## 整体综述']
+
+
+def test_reading_forms_have_container_and_optional_titles():
+    close = output_batch_plan({'output': 'close_reading', 'rules': 'descriptive'})
+    assert close['container'] == '## 跟着原片展开'
+    assert close['numbering'] == 'ordinal'
+    assert close['titles'] == ['## 这段内容在追问什么', '## 前后照应']
+    assert '## 前后照应' in close['optional']
+
+    case = output_batch_plan({'output': 'case_review', 'rules': 'descriptive'})
+    assert case['container'] == '## 病程与判断'
+    assert case['titles'] == ['## 这一案的关键', '## 讲者事后的复盘', '## 未确定之处']
+    assert '## 讲者事后的复盘' in case['optional']
+
+
+def test_non_chapter_form_has_no_plan():
+    assert output_batch_plan({'output': 'summary'}) is None
+    assert output_batch_plan({'output': 'bullets'}) is None
+
+
+def test_assembly_keeps_container_and_skips_missing_optional():
+    assembled = _assemble_batched(
+        '### 1. 甲段\n正文', '## 这段内容在追问什么\n起点',
+        ['## 这段内容在追问什么', '## 前后照应'],
+        container='## 跟着原片展开', optional_titles={'## 前后照应'})
+    assert '（本栏目未生成）' not in assembled
+    assert '## 跟着原片展开' in assembled
+    assert (assembled.index('## 这段内容在追问什么')
+            < assembled.index('## 跟着原片展开')
+            < assembled.index('### 1. 甲段'))
+
+
+def test_assembly_keeps_placeholder_for_required_section():
+    assembled = _assemble_batched(
+        '### 1. 甲段', '', ['## 这一案的关键'], optional_titles=set())
+    assert '## 这一案的关键' in assembled
+    assert '（本栏目未生成）' in assembled
