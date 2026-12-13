@@ -376,7 +376,7 @@ class TestReadingRecipes:
         assert "【分析立场】" not in prompt
 
     def test_case_review_recipe(self):
-        """🩺 医案思维复盘：以矛盾/转折为骨架，先框架、再过程、最后补有出处的基础知识"""
+        """🩺 医案思维复盘：先框架、再按时间还原、最后补有出处的基础知识"""
         r = next(x for x in RECIPES if x["key"] == "tcm_case_review")
         assert r["name"] == "🩺 医案思维复盘"
         assert r["dimensions"]["output"] == "case_review"
@@ -384,23 +384,21 @@ class TestReadingRecipes:
             assert r["dimensions"][dim] == "none", dim
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "医案素材")
-        for kw in ("陪初学者读医案的临床带教编辑", "【读案前】",
-                   "## 这一案难在哪里", "这一案的诊治框架",
-                   "## 判断是怎样一步步改的", "## 可以迁移的辨证框架",
-                   "## 需要补的基础知识", "【格式】",
+        for kw in ("陪初学者读医案的临床带教编辑", "【怎么读】",
+                   "## 这一案的诊治框架", "## 按时间还原诊治过程",
+                   "## 可以带走的辨证思路", "## 需要补的基础知识", "【格式】",
                    "识证 → 审机 → 立法 → 用方 → 转方",
-                   "现在进行时", "整理者补", "本片未给出出处",
-                   "以方测证", "效不更方", "误治是一等材料"):
+                   "可以按时间复述病例", "整理者补", "本片未给出出处"):
             assert kw in prompt, kw
         # 基础知识必须放在最后
         assert (prompt.index("## 需要补的基础知识")
-                > prompt.index("## 可以迁移的辨证框架")
-                > prompt.index("## 判断是怎样一步步改的"))
-        # 自带纪律：不再叠 2k 字公共块，也不出现旧稿四块与自相矛盾
+                > prompt.index("## 可以带走的辨证思路")
+                > prompt.index("## 按时间还原诊治过程"))
+        # 自带纪律；不再强制矛盾骨架/现在进行时/转方四况
         assert "【输出纪律】" not in prompt
         assert "【分析立场】" not in prompt
-        for old in ("## 这一案的关键", "## 病程与判断", "## 讲者事后的复盘",
-                    "第一句说明", "哪两个条件"):
+        for old in ("## 这一案难在哪里", "现在进行时", "效不更方",
+                    "误治是一等材料", "不提前揭晓", "第一句说明"):
             assert old not in prompt, old
         assert "## 整体评价" not in prompt
         assert "## 医理辨析" not in prompt
