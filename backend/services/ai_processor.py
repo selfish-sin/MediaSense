@@ -1011,9 +1011,14 @@ async def ai_process(
             await emit_log(sio, job_id, f'full_override 模式：整文送入（{len(text)} 字符），不分块')
     else:
         # 分批处理（自适应 chunk 大小：根据目标字数调整，避免小目标浪费 token 或大目标截断）
+        # 2026-12-14：篇幅并入 depth；历史任务残留的 word_count 键仍作兜底，
+        # 新维度组合按 depth 语义档推导切块阈值（quick≈brief / standard≈normal / deep≈full）。
+        _DEPTH_CHUNK = {"quick": "brief", "standard": "normal", "deep": "full", "none": "none"}
         word_count_raw = None
         if dimensions and isinstance(dimensions, dict):
-            word_count_raw = dimensions.get("word_count")
+            word_count_raw = dimensions.get("word_count")  # 历史键
+            if not word_count_raw:
+                word_count_raw = _DEPTH_CHUNK.get(str(dimensions.get("depth") or "").strip())
         if not word_count_raw and opts and isinstance(opts, dict):
             word_count_raw = opts.get("word_count")
         # 2026-10-22：篇幅档换代（语义档），切块阈值跟着补；旧数字档保留给历史任务。

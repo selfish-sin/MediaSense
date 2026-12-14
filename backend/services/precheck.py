@@ -15,6 +15,7 @@ from services.prompt_builder import (
     PROMPT_DIMENSIONS,
     _get_module_template,
     _load_module_overrides,
+    normalize_dimensions,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,14 +28,15 @@ INFO = 'info'
 REGISTERED_CONFLICTS: List[Dict[str, Any]] = [
     {
         'code': 'tcm_vs_standard',
-        'when': {'mode': ['tcm'], 'rules': ['standard']},
+        # 2026-12-14：mode 并入 role，原 mode=tcm 现在是 role=tcm
+        'when': {'role': ['tcm'], 'rules': ['standard']},
         'level': WARN,
-        'message': '中医模式的「允许补全出处/引入学科通识」与 standard 立场「不添加未提及的信息」互相矛盾',
+        'message': '中医人设的「允许补全出处/引入学科通识」与 standard 立场「不添加未提及的信息」互相矛盾',
         'sides': [
-            {'dimension': 'mode', 'module': 'tcm', 'hint': '第 6 条：补全出处与原句、引入学科通识'},
+            {'dimension': 'role', 'module': 'tcm', 'hint': '认知框架第 6 条：补全出处与原句、引入学科通识'},
             {'dimension': 'rules', 'module': 'standard', 'hint': '第 1 条：不添加视频中未提及的信息'},
         ],
-        'action': '把分析立场改为 deep（推荐），或关闭中医模式的补注',
+        'action': '把分析立场改为 deep（推荐），或换用不补注的角色',
     },
     {
         'code': 'descriptive_vs_chapter_eval',
@@ -50,7 +52,7 @@ REGISTERED_CONFLICTS: List[Dict[str, Any]] = [
     },
 ]
 
-# 篇幅档的有效决策（auto 跟随 depth；depth=none 时不产生篇幅约束）
+# 篇幅并入 depth 后，有效篇幅档直接由 depth 决定（2026-12-14）
 _AUTO_BY_DEPTH = {'quick': 'brief', 'standard': 'normal', 'deep': 'full', 'none': 'none'}
 
 # 「full 档 + 素材过短」的注水预警阈值（与 full 档自身「素材不足 8000 字」一致）
@@ -69,10 +71,10 @@ def _item(level: str, code: str, message: str, **extra) -> Dict[str, Any]:
 
 
 def effective_word_count(dimensions: Dict[str, str]) -> str:
-    word_count = str(dimensions.get('word_count') or 'auto')
-    if word_count == 'auto':
-        return _AUTO_BY_DEPTH.get(str(dimensions.get('depth') or 'standard'), 'normal')
-    return word_count
+    """有效篇幅档：depth 为准；历史任务残留的 word_count 键静默忽略。"""
+    dims = normalize_dimensions(dimensions)
+    depth = str(dims.get('depth') or 'standard')
+    return _AUTO_BY_DEPTH.get(depth, 'normal')
 
 
 def _check_dimensions(dimensions: Dict[str, str],
@@ -101,7 +103,7 @@ def _check_dimensions(dimensions: Dict[str, str],
                 location=f'{dim_key}.{module_key}',
                 action='在模板中心补写正文，或恢复该模块默认值'))
     # 必用维度的正文为空要拦（代码被改坏时比静默退化好）；
-    # mode=general / content_type=general 这类「本来就是空模板」的档位不算缺口。
+    # content_type=general 这类「本来就是空模板」的档位不算缺口。
     for dim_key in _REQUIRED_NONEMPTY:
         module_key = dimensions.get(dim_key)
         # 2026-12-13：`none` 是显式「不注入」档位，不算正文缺口
@@ -147,7 +149,7 @@ def _check_length(dimensions: Dict[str, str],
         items.append(_item(
             WARN, 'inflation_risk',
             f'素材约 {text_chars} 字，篇幅档为详尽（不少于 12000 字），存在注水风险',
-            location=f'word_count={dimensions.get("word_count", "auto")}→{wc}',
+            location=f'depth={dimensions.get("depth", "standard")}→{wc}',
             action='建议改用 normal（3000–5000 字）或 brief（≤500 字）'))
     if text_chars > BATCH_CHARS:
         items.append(_item(
@@ -172,7 +174,8 @@ def run_precheck(dimensions: Dict[str, str], *, text_chars: Optional[int] = None
 
     异常直接抛给调用方（路由层转 500），不返回「通过」。
     """
-    dims = dict(dimensions or {})
+    # 历史 8 维键（mode/word_count/tone/language）静默归一，不产生 unknown_dimension 告警
+    dims = normalize_dimensions(dimensions)
     overrides = _load_module_overrides()
 
     items = _check_dimensions(dims, overrides)
