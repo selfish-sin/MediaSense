@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Optional, List, Dict, Literal
 
@@ -108,6 +109,17 @@ HISTORY_MESSAGE_MAX = int(os.getenv("CHAT_HISTORY_MESSAGE_MAX", "20000"))
 # 行数上限只兜"短消息多轮"场景（每条几十字时字符预算用不完）；主约束始终是上面的字符预算。
 # 两处默认值必须一致，否则 _history_for_prompt 会用它自己的值去调 _get_session_history。
 HISTORY_LIMIT_ROWS = int(os.getenv("CHAT_HISTORY_LIMIT_ROWS", "40"))
+
+# 失败轮次的占位回答（chat_stream 超时/异常分支落库的文案，见下方两处 _insert_chat）：
+# 它们是给用户看的记录，**不是有效回答**。原样进下一轮上下文会变成
+# 「上一轮我答了：(生成出错)」的噪声；HTTP 非 200 分支甚至不落 assistant 行，
+# 只剩一条有问无答的孤提问，同样会让模型误判上一轮还没答。
+# 口径参考 DeepSeek 开源 chat-demo 的 getContextRounds / isUsableReply：
+# 只把「提问 + 可用回答」成对的轮次送进上下文。
+FAILED_ANSWER_TEXTS = ("(回答超时)", "(生成出错)")
+
+# 年月日与星期固定中文（本项目输出语言固定简体中文），供 _today_line 使用
+_WEEKDAY_CN = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 
 
 class ChatMessage(BaseModel):
@@ -325,14 +337,56 @@ def _trim_history_by_budget(rows, max_chars=None, message_max=None):
     return [m for u in kept_units for m in u], meta
 
 
+def _drop_failed_history(rows):
+    """剔除失败轮次（提问 + 占位回答整轮），返回 `(rows, dropped)`（纯函数，便于单测）。
+
+    只保留「提问 + 可用回答」成对的轮次：
+      - 超时/异常分支落库的 `(回答超时)` / `(生成出错)` 不是有效回答（见 FAILED_ANSWER_TEXTS）；
+      - HTTP 非 200 分支不落 assistant 行，只剩孤提问——同样整轮丢弃，
+        否则模型会看到「上一轮提问没人回答」，误判该问题仍然待答。
+    非提问行（历史遗留的孤儿 assistant 行）原样保留，不在此处做额外推断。
+    """
+    kept = []
+    dropped = 0
+    i = 0
+    total = len(rows)
+    while i < total:
+        row = rows[i]
+        if row.get("role") != "user":
+            kept.append(row)
+            i += 1
+            continue
+        # 收集本轮提问之后的应答行，直到下一条提问
+        j = i + 1
+        answers = []
+        while j < total and rows[j].get("role") != "user":
+            answers.append(rows[j])
+            j += 1
+        usable = [m for m in answers
+                  if (m.get("content") or "").strip() not in FAILED_ANSWER_TEXTS]
+        if usable:
+            kept.append(row)
+            kept.extend(usable)
+        else:
+            dropped += 1
+        i = j
+    return kept, dropped
+
+
 def _history_for_prompt(job_id, session_id, limit=HISTORY_LIMIT_ROWS, before_id=None):
-    """模型上下文用历史（按轮 + 字符预算裁剪）：返回 `(messages, meta)`。
+    """模型上下文用历史（剔除失败轮 → 按轮 + 字符预算裁剪）：返回 `(messages, meta)`。
 
     `_get_session_history` 的契约（签名/返回值/排序）保持不变——现有测试与调用方
-    直接消费它；预算只是外面加的一层。
+    直接消费它；剔除失败轮与预算都是外面加的层。前端渲染历史走的是
+    `get_session_history` 端点（直接查库），因此这里的剔除**不会**让用户看不到失败记录。
     """
     rows = _get_session_history(job_id, session_id, limit=limit, before_id=before_id)
-    return _trim_history_by_budget(rows, max_chars=HISTORY_MAX_CHARS, message_max=HISTORY_MESSAGE_MAX)
+    rows, failed_dropped = _drop_failed_history(rows)
+    kept, meta = _trim_history_by_budget(
+        rows, max_chars=HISTORY_MAX_CHARS, message_max=HISTORY_MESSAGE_MAX)
+    if failed_dropped:
+        meta["failed_turns_dropped"] = failed_dropped
+    return kept, meta
 
 
 def _maybe_rename_session(job_id, session_id, question):
@@ -648,6 +702,19 @@ def build_stream_payload(model_cfg: dict, model_key: str, messages: list) -> dic
     return payload
 
 
+def _today_line(now=None):
+    """当前日期行（拼进 system prompt）：模型不知道「今天」是哪天，
+    涉及「最新 / 现在 / 目前」这类时效性问题时只能拿训练截止时间瞎猜。
+    纯函数收 now 入参，单测可定值；格式与输出语言一致（固定简体中文）。
+    """
+    now = now or datetime.now()
+    return (
+        f"当前日期：{now.year}年{now.month}月{now.day}日（{_WEEKDAY_CN[now.weekday()]}）。"
+        "回答涉及『最新 / 现在 / 目前』等时效性问题时，以此为时间基准；"
+        "背景资料若带明确的发布/录制日期，以资料自身的日期为准。"
+    )
+
+
 def _build_messages(original_ctx, result_ctx, history, question, search_text, regenerate,
                     search_mode="off"):
     ctx = [
@@ -684,6 +751,8 @@ def _build_messages(original_ctx, result_ctx, history, question, search_text, re
                 "并在回答末尾以『## 参考来源』列出对应链接。"
             )
 
+    # 日期行只**追加**在既有纪律之后，不改动上面的提示词正文（用户资产）
+    system = system + "\n\n" + _today_line()
     messages = [{"role": "system", "content": system + "\n\n# 背景资料\n" + "\n".join(ctx)}]
     for h in history:
         messages.append({"role": h["role"], "content": h["content"]})

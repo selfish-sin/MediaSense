@@ -17,6 +17,8 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from services import ctx_select  # noqa: E402  (须在 sys.path 调整之后导入)
+from routers import chat  # noqa: E402
+from datetime import datetime  # noqa: E402
 
 
 def _transcript(n_lines=3000, marker_a="第2000段讲的是占位内容", a="第2000段讲的是占位内容",
@@ -303,3 +305,84 @@ class TestChatMaterialWiring:
             "重生成时应按目标轮的提问选片段；用空提问取料等于退化成均匀取样")
 
         tmp_txt.unlink(missing_ok=True)
+
+
+# ── 失败轮次剔除（2026-12-14，口径同 DeepSeek chat-demo 的 isUsableReply） ──
+
+class TestDropFailedHistory:
+    def test_failed_answer_round_is_dropped_with_question(self):
+        """失败轮整轮丢弃：占位文案不是有效回答，孤提问也不再留给模型"""
+        rows = [
+            {"role": "user", "content": "第一问"},
+            {"role": "assistant", "content": "第一答"},
+            {"role": "user", "content": "失败的一问"},
+            {"role": "assistant", "content": "(生成出错)"},
+            {"role": "user", "content": "第三问"},
+            {"role": "assistant", "content": "第三答"},
+        ]
+        kept, dropped = chat._drop_failed_history(rows)
+
+        assert [m["content"] for m in kept] == ["第一问", "第一答", "第三问", "第三答"]
+        assert dropped == 1
+
+    def test_timeout_placeholder_also_dropped(self):
+        rows = [
+            {"role": "user", "content": "问"},
+            {"role": "assistant", "content": "(回答超时)"},
+        ]
+        kept, dropped = chat._drop_failed_history(rows)
+
+        assert kept == []
+        assert dropped == 1
+
+    def test_dangling_question_without_answer_is_dropped(self):
+        """HTTP 非 200 分支不落 assistant 行，只剩孤提问——不能让模型以为它还在待答"""
+        rows = [
+            {"role": "user", "content": "上一问"},
+            {"role": "assistant", "content": "上一答"},
+            {"role": "user", "content": "这次请求直接 500 了"},
+        ]
+        kept, dropped = chat._drop_failed_history(rows)
+
+        assert [m["content"] for m in kept] == ["上一问", "上一答"]
+        assert dropped == 1
+
+    def test_real_content_mentioning_placeholder_is_kept(self):
+        """只有**整条就是**占位文案才丢；正文里提到这几个字不算"""
+        rows = [
+            {"role": "user", "content": "问"},
+            {"role": "assistant", "content": "上次出现 (生成出错) 的原因是超时"},
+        ]
+        kept, dropped = chat._drop_failed_history(rows)
+
+        assert len(kept) == 2
+        assert dropped == 0
+
+    def test_history_for_prompt_reports_dropped_turns(self, monkeypatch):
+        monkeypatch.setattr(chat, "_get_session_history", lambda *a, **k: [
+            {"role": "user", "content": "问"},
+            {"role": "assistant", "content": "(生成出错)"},
+        ])
+        kept, meta = chat._history_for_prompt("j1", "s1")
+
+        assert kept == []
+        assert meta["failed_turns_dropped"] == 1
+
+
+# ── 日期注入（2026-12-14） ──
+
+class TestTodayLine:
+    def test_formats_fixed_date_and_weekday(self):
+        line = chat._today_line(datetime(2026, 12, 14, 9, 30))
+
+        assert "2026年12月14日" in line
+        assert "星期一" in line
+        assert "时效性" in line
+
+    def test_system_prompt_carries_date_and_question_once(self):
+        """日期行必须进 system；当前提问只出现一次（历史取在插入之前，不能重复追加）"""
+        messages = chat._build_messages(
+            "原文", "结果", [{"role": "user", "content": "旧问"}], "新问", "", False)
+
+        assert "当前日期：" in messages[0]["content"]
+        assert [m["content"] for m in messages if m["role"] == "user"] == ["旧问", "新问"]
