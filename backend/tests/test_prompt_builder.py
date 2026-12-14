@@ -18,15 +18,14 @@ class TestDimensions:
     def test_has_8_dims(self):
         """2026-10-11 删「输出语言」10 → 9；2026-10-17 删「语气」9 → 8
         （语言固定简体中文；表达风格由 role 承担）"""
-        assert len(PROMPT_DIMENSIONS) == 8
+        assert len(PROMPT_DIMENSIONS) == 6
 
     def test_dimension_order_is_declared_order(self):
         """展示顺序 = DIMENSION_ORDER（前端 DIMENSION_KEYS 与之对齐）；
         注意它只决定展示顺序，**不影响 build_modular_prompt 的段序**"""
         assert list(PROMPT_DIMENSIONS) == DIMENSION_ORDER
         assert DIMENSION_ORDER == [
-            "role", "content_type", "mode", "rules",
-            "depth", "output", "word_count", "speech_fix",
+            "role", "content_type", "rules", "depth", "output", "speech_fix",
         ]
 
     def test_language_dimension_removed(self):
@@ -55,19 +54,17 @@ class TestDimensions:
 
     def test_get_default_dimensions(self):
         defaults = get_default_dimensions()
-        assert len(defaults) == 8
+        assert len(defaults) == 6
         for dim_key, dim_cfg in PROMPT_DIMENSIONS.items():
             assert defaults[dim_key] == dim_cfg["default"]
 
     def test_default_dimensions_values(self):
         d = get_default_dimensions()
         assert d["role"] == "general"
-        assert d["mode"] == "general"
         assert d["rules"] == "standard"
         assert d["output"] == "summary"
         assert d["depth"] == "standard"
         # 2026-10-22：篇幅维度的默认档改「随深度」（不再固定数字）
-        assert d["word_count"] == "auto"
         assert d["speech_fix"] == "balanced"
         assert "language" not in d
         assert "tone" not in d
@@ -119,7 +116,7 @@ class TestRecipes:
             assert "key" in r
             assert "name" in r
             assert "dimensions" in r
-            assert len(r["dimensions"]) == 8
+            assert len(r["dimensions"]) == 6
 
     def test_recipe_dimensions_valid(self):
         for r in RECIPES:
@@ -151,7 +148,6 @@ class TestRecipes:
         assert r["dimensions"]["rules"] == "descriptive"
         assert r["dimensions"]["output"] == "process_ledger"
         # 不注入认知模式（mode）与类型预设（content_type）空模板，避免引入额外判断口径
-        assert r["dimensions"]["mode"] == "general"
         assert r["dimensions"]["content_type"] == "general"
 
     def test_descriptive_rule_allows_reasons_bans_judgement(self):
@@ -201,11 +197,9 @@ class TestRecipes:
         assert r["dimensions"]["rules"] == "affirmative"
         assert r["dimensions"]["output"] == "viewpoints"
         # 不注入认知模式（mode）与类型预设（content_type）空模板，避免引入额外判断口径
-        assert r["dimensions"]["mode"] == "general"
         assert r["dimensions"]["content_type"] == "general"
         # 篇幅克制：standard + 3000 字，避免触发 ai_process 分批（分批=串行长请求，无汇总阶段）
         assert r["dimensions"]["depth"] == "standard"
-        assert r["dimensions"]["word_count"] == "normal"
         assert "critical" not in r["dimensions"].values()
 
     def test_affirmative_rule_allows_praise_and_natural_limits(self):
@@ -256,7 +250,6 @@ class TestRecipes:
         能力锁改为锁「拼装后的提示词」，不再锁某一段文本的措辞。"""
         r = next(x for x in RECIPES if x["key"] == "tcm_lecture")
         assert r["dimensions"]["role"] == "tcm"
-        assert r["dimensions"]["mode"] == "tcm"
         assert r["dimensions"]["content_type"] == "lecture"
         role_mods = [m["key"] for m in PROMPT_DIMENSIONS["role"]["modules"]]
         assert "tcm" in role_mods
@@ -264,8 +257,8 @@ class TestRecipes:
             prompt = build_modular_prompt(r["dimensions"], "中医讲座素材")
         for kw in ("术语", "原貌", "剂量", "辨析", "补注"):
             assert kw in prompt, kw
-        # 人设侧不再重复整套引文/异体字纪律
-        assert "恬惔" not in _get_module_template("role", "tcm")
+        # 2026-12-14：原 mode=tcm 的引文/异体字纪律已并入 role=tcm 一段正文
+        assert "恬惔" in _get_module_template("role", "tcm")
 
     def test_tcm_discern_merged_no_separate_recipe(self):
         """医理辨析已融入中医讲堂：单一配方、单一 tcm 角色/认知模块，无对比表格、无独立辨析配方"""
@@ -274,21 +267,18 @@ class TestRecipes:
         assert r["dimensions"]["output"] == "tcm_chapters"
         assert r["dimensions"]["rules"] == "deep"
         role_mods = [m["key"] for m in PROMPT_DIMENSIONS["role"]["modules"]]
-        mode_mods = [m["key"] for m in PROMPT_DIMENSIONS["mode"]["modules"]]
         assert "tcm_analyst" not in role_mods
-        assert "tcm_discern" not in mode_mods
-        mode_tpl = _get_module_template("mode", "tcm")
-        assert "不下定论" in mode_tpl
+        assert "tcm_discern" not in role_mods
+        tcm_tpl = _get_module_template("role", "tcm")
+        assert "不下定论" in tcm_tpl
 
     def test_tcm_mode_module(self):
-        """中医认知模式：mode=tcm 模块存在，选中时框架注入提示词"""
-        mode_mods = [m["key"] for m in PROMPT_DIMENSIONS["mode"]["modules"]]
-        assert "tcm" in mode_mods
-        tpl = _get_module_template("mode", "tcm")
+        """2026-12-14：中医认知框架已并入 role=tcm，选中该档即注入提示词"""
+        tpl = _get_module_template("role", "tcm")
         assert "引文分级" in tpl
         assert "辨证链" in tpl
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
-            prompt = build_modular_prompt({"mode": "tcm"}, "content")
+            prompt = build_modular_prompt({"role": "tcm"}, "content")
             assert "【中医特化·认知模式】" in prompt
 
 
@@ -300,7 +290,7 @@ class TestReadingRecipes:
     """
 
     def test_none_modules_exist_and_are_empty(self):
-        for dim in ("role", "rules", "depth", "word_count", "speech_fix"):
+        for dim in ("role", "rules", "depth", "speech_fix"):
             keys = [m["key"] for m in PROMPT_DIMENSIONS[dim]["modules"]]
             assert "none" in keys, dim
             if dim != "word_count":            # word_count 不是模板维度
@@ -310,13 +300,13 @@ class TestReadingRecipes:
     def test_none_dimensions_skip_sections(self):
         """跳过档位必须让整段消失，而不是留下空标题"""
         dims = {
-            "role": "none", "mode": "general", "rules": "none",
+            "role": "none", "rules": "none",
             "content_type": "general", "depth": "none", "output": "freeform",
             "word_count": "none", "speech_fix": "none",
         }
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(dims, "素材")
-        for title in ("【分析立场】", "【深度】", "【口误与转写纠错】"):
+        for title in ("【分析立场】", "【深度与篇幅】", "【口误与转写纠错】"):
             assert title not in prompt, title
         # 篇幅段没有拼进来（公共纪律里的「篇幅」二字不算篇幅档描述）
         assert "篇幅跟随「深度」档" not in prompt
@@ -329,7 +319,7 @@ class TestReadingRecipes:
         """depth=none + word_count=auto：不能引用一个不存在的深度档"""
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(
-                {"depth": "none", "word_count": "auto"}, "素材")
+                {"depth": "none"}, "素材")
         assert "篇幅跟随「深度」档" not in prompt
 
     def test_word_count_none_removes_dangling_quota_clause(self):
@@ -337,24 +327,24 @@ class TestReadingRecipes:
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             reading = build_modular_prompt(
                 {"role": "editor", "rules": "descriptive", "output": "close_reading",
-                 "depth": "none", "word_count": "none", "speech_fix": "balanced"},
+                 "depth": "none", "speech_fix": "balanced"},
                 "素材")
             standard = build_modular_prompt(
                 {"role": "tcm", "mode": "tcm", "rules": "deep", "output": "tcm_chapters",
-                 "content_type": "lecture", "depth": "deep", "word_count": "auto",
+                 "content_type": "lecture", "depth": "deep",
                  "speech_fix": "balanced"},
                 "素材")
-        assert "篇幅按「篇幅」档" not in reading
+        assert "篇幅按「深度与篇幅」档" not in reading
         assert "篇幅不设档位与字数约束" in reading
         # 其余档位逐字保留原句（既有配方与既有形态正文零改动）
-        assert "篇幅按「篇幅」档给出的区间或底线分配" in standard
+        assert "篇幅按「深度与篇幅」档给出的区间或底线分配" in standard
         assert "篇幅不设档位与字数约束" not in standard
 
     def test_close_reading_recipe(self):
         """📖 原片精读：边界/保真内嵌形态；无评价栏、无扩写下限、不补隐含前提"""
         r = next(x for x in RECIPES if x["key"] == "close_reading")
         assert r["name"] == "📖 原片精读"
-        for dim in ("role", "rules", "speech_fix", "depth", "word_count"):
+        for dim in ("role", "rules", "speech_fix", "depth"):
             assert r["dimensions"][dim] == "none", dim
         assert r["dimensions"]["output"] == "close_reading"
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
@@ -380,7 +370,7 @@ class TestReadingRecipes:
         r = next(x for x in RECIPES if x["key"] == "tcm_case_review")
         assert r["name"] == "🩺 医案思维复盘"
         assert r["dimensions"]["output"] == "case_review"
-        for dim in ("role", "rules", "speech_fix", "depth", "word_count"):
+        for dim in ("role", "rules", "speech_fix", "depth"):
             assert r["dimensions"][dim] == "none", dim
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             prompt = build_modular_prompt(r["dimensions"], "医案素材")
@@ -412,9 +402,9 @@ class TestReadingRecipes:
 
     def test_case_review_standalone_only_when_other_dims_empty(self):
         """自带纪律只在其余维度全空/none 时启用；改任一维度就回常规拼装，不留死控件。"""
-        base = {"role": "none", "mode": "general", "rules": "none",
+        base = {"role": "none", "rules": "none",
                 "content_type": "general", "depth": "none", "output": "case_review",
-                "word_count": "none", "speech_fix": "none"}
+                "speech_fix": "none"}
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
             standalone = build_modular_prompt(base, "素材")
             changed = build_modular_prompt({**base, "role": "editor"}, "素材")
@@ -427,7 +417,7 @@ class TestReadingRecipes:
         """🌿 中医讲堂（试读）：先辨讲法，再写理解改变与判断过程；不设字数章数"""
         r = next(x for x in RECIPES if x["key"] == "tcm_guided")
         assert r["name"] == "🌿 中医讲堂精编（试读）"
-        for dim in ("role", "rules", "speech_fix", "depth", "word_count"):
+        for dim in ("role", "rules", "speech_fix", "depth"):
             assert r["dimensions"][dim] == "none", dim
         assert r["dimensions"]["output"] == "tcm_guided"
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
@@ -448,7 +438,7 @@ class TestReadingRecipes:
         """🧠 理论深度（试读）：先还原问题转换与例证作用，再谈解释力边界"""
         r = next(x for x in RECIPES if x["key"] == "theory_guided")
         assert r["name"] == "🧠 理论深度研究（试读）"
-        for dim in ("role", "rules", "speech_fix", "depth", "word_count"):
+        for dim in ("role", "rules", "speech_fix", "depth"):
             assert r["dimensions"][dim] == "none", dim
         assert r["dimensions"]["output"] == "theory_guided"
         with patch("services.prompt_builder._load_module_overrides", return_value={}):
@@ -520,7 +510,7 @@ class TestGetDimensionsWithOverrides:
     def test_returns_all_dims(self):
         with patch("services.prompt_builder._load_override_rows", return_value=[]):
             result = get_dimensions_with_overrides()
-            assert len(result) == 8
+            assert len(result) == 6
             assert list(result) == DIMENSION_ORDER
 
     def test_marks_customized(self):
@@ -679,11 +669,11 @@ class TestDimensionsToLegacy:
 
 class TestOutputLanguageFixed:
     def test_default_prompt_contains_chinese_discipline(self):
-        """默认拼装必带简体中文纪律，位置在字数之后（语气维度 2026-10-17 已删除）"""
+        """默认拼装必带简体中文纪律，位置在深度与篇幅段之后（2026-12-14 篇幅并入 depth）"""
         prompt = build_modular_prompt({}, "素材内容")
         assert "输出语言：" in prompt
         assert "简体中文" in prompt
-        assert prompt.index("输出语言：") > prompt.index("篇幅跟随")
+        assert prompt.index("输出语言：") > prompt.index("【深度与篇幅】")
         assert "语气：" not in prompt
 
     def test_language_key_from_history_is_ignored(self):
@@ -772,20 +762,20 @@ class TestPromptTextRestored:
                        # 2026-12-13 阅读类配方
                        "close_reading", "case_review",
                        "process_ledger", "viewpoints", "steps", "freeform"},
-            "mode": {"general", "social_science", "tcm", "reality"},
+            # 2026-12-14：mode 三档正文已并入 role 的 academic/tcm/analyst
+            "role": {"general", "academic", "tcm", "analyst"},
         }
         for dim_key, keys in expected.items():
             actual = {m["key"] for m in PROMPT_DIMENSIONS[dim_key]["modules"]}
             assert keys <= actual, f"{dim_key} 有档位被删：{keys - actual}"
 
-    def test_depth_has_no_hardcoded_word_counts(self):
-        """depth 只管分析粒度，不写死字数（2026-10-11 用户要求：模板里写死字数会与「字数」维度
-        的真实下限冲突，篇幅一律由 word_count 维度控制）"""
-        banned = ("500字", "500 字", "3000字", "3000 字", "10000字", "10000 字", "800-1500")
-        for m in PROMPT_DIMENSIONS["depth"]["modules"]:
-            blob = m["desc"] + m["template"]
-            for b in banned:
-                assert b not in blob, f"depth={m['key']} 仍写死字数：{b}"
+    def test_depth_carries_merged_word_counts(self):
+        """2026-12-14：篇幅并入 depth，各档正文带对应语义档字数（不再是独立维度）。
+        历史禁写死数字的前提已失效——现在粒度与篇幅本就是同一档。"""
+        assert "500 字" in _get_module_template("depth", "quick")
+        assert "3000–5000" in _get_module_template("depth", "standard")
+        assert "12000" in _get_module_template("depth", "deep")
+        assert _get_module_template("depth", "none") == ""
 
     def test_deep_research_recipe_uses_study_chapters(self):
         """「🧠 理论深度研究」输出形态 = 理论深度 · 深度文章（study_chapters）；
@@ -910,7 +900,7 @@ class TestPromptTextRestored:
         assert "## 整体评价" in _get_module_template("output", "chapters")
         assert "## 整体评价" in _get_module_template("output", "briefing_report")
         # mode=tcm 里指向评价段的那句话要跟着改名，否则模型找不到落点
-        assert "医理辨析一节" in _get_module_template("mode", "tcm")
+        assert "医理辨析一节" in _get_module_template("role", "tcm")
 
     def test_output_discipline_has_tag_table_and_no_meta_talk(self):
         """标签收口 + 元话术禁令 + 长视频时间戳（2026-10-18）"""
@@ -935,7 +925,7 @@ class TestPromptTextRestored:
 
     def test_social_science_mode_thickens_intellectual_history(self):
         """思想史维度加厚：谱系关系之外须含论敌语境与概念史变化（2026-10-11 用户要求）"""
-        tpl = _get_module_template("mode", "social_science")
+        tpl = _get_module_template("role", "academic")
         for kw in ("思想史与学科史定位", "回应的问题与论敌", "含义变化", "不以今度古"):
             assert kw in tpl, kw
 
@@ -962,7 +952,7 @@ class TestSpeechFix:
         assert "【口误与转写纠错】" in prompt
         # 拼装顺序：规则（【分析立场】）→ 口误与转写纠错 → 深度（【深度】）→ 内容
         assert prompt.index("【口误与转写纠错】") > prompt.index("【分析立场】")
-        assert prompt.index("【口误与转写纠错】") < prompt.index("【深度】")
+        assert prompt.index("【口误与转写纠错】") < prompt.index("【深度与篇幅】")
         assert prompt.index("【口误与转写纠错】") < prompt.index("【待处理内容】")
 
     def test_unknown_value_omits_section(self):
@@ -1024,7 +1014,7 @@ class TestOutputDiscipline:
     def test_common_block_sits_between_depth_and_output(self):
         prompt = build_modular_prompt({"output": "chapters"}, "素材内容")
         assert "【输出纪律】" in prompt
-        assert prompt.index("【深度】") < prompt.index("【输出纪律】")
+        assert prompt.index("【深度与篇幅】") < prompt.index("【输出纪律】")
         assert prompt.index("【输出纪律】") < prompt.index("【输出形态】")
 
     def test_every_shared_format_injects_it_exactly_once(self):
@@ -1036,7 +1026,7 @@ class TestOutputDiscipline:
         """与 mode/rules 自带标签体系冲突时以模式为准（reality 归属分层、tcm 引文分级）"""
         block = _get_module_template("output", "chapters")  # 触发一次模板读取，确认形态不含重复纪律
         assert "标注让位" not in block
-        prompt = build_modular_prompt({"mode": "reality", "output": "chapters"}, "素材内容")
+        prompt = build_modular_prompt({"role": "analyst", "output": "chapters"}, "素材内容")
         assert "标注让位" in prompt
         assert "定位符与引述按【输出纪律】执行" in prompt
 
@@ -1066,7 +1056,7 @@ class TestOutputDiscipline:
         assert "落到具体章节；" in tpl
         assert "落到具体章节或时间戳" not in tpl
         assert "标注时间戳" not in _get_module_template("content_type", "lecture")
-        assert "不逐句贴标签" in _get_module_template("mode", "social_science")
+        assert "不逐句贴标签" in _get_module_template("role", "academic")
 
     def test_math_only_inside_dollar_delimiters(self):
         """2026-10-17（第五批，用户授权）：界面接 KaTeX、HTML 导出转 MathML 后，
@@ -1134,12 +1124,12 @@ class TestOutputDiscipline:
     def test_word_count_is_semantic_tiers(self):
         """篇幅维度不再露数字：五档语义 + 旧数字档仅作兼容
         2026-12-13：新增 `none`（不注入）档，阅读类配方用它去掉篇幅压力。"""
-        keys = [m["key"] for m in PROMPT_DIMENSIONS["word_count"]["modules"]]
-        assert keys == ["auto", "brief", "normal", "full", "unlimited", "none"]
-        assert "500 字" in _get_word_count_desc("brief")
-        assert "3000–5000" in _get_word_count_desc("normal")
-        assert "12000" in _get_word_count_desc("full")
-        assert _get_word_count_desc("none") == ""
+        keys = [m["key"] for m in PROMPT_DIMENSIONS["depth"]["modules"]]
+        assert keys == ["quick", "standard", "deep", "none"]
+        assert "500 字" in _get_module_template("depth", "quick")
+        assert "3000–5000" in _get_module_template("depth", "standard")
+        assert "12000" in _get_module_template("depth", "deep")
+        assert _get_module_template("depth", "none") == ""
         # 历史任务/旧自定义配方里的数字档映射到语义档，重跑走新规则
         assert "不少于 12000" in _get_word_count_desc("10000")
 
@@ -1153,16 +1143,11 @@ class TestOutputDiscipline:
     def test_roles_keep_identity_not_mechanics(self):
         """2026-10-17：人设只留身份与姿态，具体纪律交给 mode/rules
         （tcm/academic/analyst/appreciator 原本把同一套纪律说了两遍）"""
-        assert "来源层级" not in _get_module_template("role", "academic")
-        tpl_tcm = _get_module_template("role", "tcm")
-        assert "恬惔" not in tpl_tcm
-        assert "辨析者按" not in tpl_tcm
-        tpl_analyst = _get_module_template("role", "analyst")
-        assert "不是写学术综述" not in tpl_analyst
-        assert "辅助研判" in tpl_analyst
-        # 纪律仍在，只是挪到唯一的归属处
-        assert "辨析者按" in _get_module_template("mode", "tcm")
-        assert "不是写学术综述" in _get_module_template("mode", "reality")
+        # 2026-12-14：认知纪律并入 role 同一档，只写一次（人设句 + 框架正文）
+        assert "辅助研判" in _get_module_template("role", "analyst")
+        assert "辨析者按" in _get_module_template("role", "tcm")
+        assert "不是写学术综述" in _get_module_template("role", "analyst")
+        assert "四层认知标准" in _get_module_template("role", "academic")
 
     def test_removed_low_usage_formats_are_really_gone(self):
         """2026-10-18 缩减回归锁：qa/timeline/comparison/dialogue 已删，
@@ -1183,14 +1168,14 @@ class TestRealityBriefing:
 
     def test_mode_module_exists(self):
         """认知模式新增 reality 档位，与「社科深度特化」平级"""
-        mods = [m["key"] for m in PROMPT_DIMENSIONS["mode"]["modules"]]
-        assert "reality" in mods
-        assert PROMPT_DIMENSIONS["mode"]["modules"][mods.index("reality")]["name"] == "现实研判"
+        mods = {m["key"]: m for m in PROMPT_DIMENSIONS["role"]["modules"]}
+        assert "analyst" in mods
+        assert mods["analyst"]["name"] == "智库分析师"
 
     def test_mode_template_covers_key_points(self):
         """正文必须覆盖：观察视角 → 遮蔽分寸 → 当下形势 → 研判与推理考究 →
         外部不联网深挖/内部证据质量必评 → 层次跟随（2026-10-11 v3：两例实测后修订）"""
-        tpl = _get_module_template("mode", "reality")
+        tpl = _get_module_template("role", "analyst")
         for kw in ("观察视角", "遮蔽", "当下的现实情况", "研判与辅助研判",
                    "推理有没有跳步", "不联网", "证据质量", "层次跟随内容"):
             assert kw in tpl, kw
@@ -1215,7 +1200,6 @@ class TestRealityBriefing:
         """预设配方「🎯 现实研判」：角色=智库分析师 + 认知模式=现实研判 + 章节分析"""
         r = next(x for x in RECIPES if x["key"] == "reality_briefing")
         assert r["dimensions"]["role"] == "analyst"
-        assert r["dimensions"]["mode"] == "reality"
         assert r["dimensions"]["output"] == "briefing_report"
         assert r["dimensions"]["depth"] == "deep"
         # 分析立场必须是 deep：standard 含"不添加视频中未提及的信息"，会与 reality 的 [延伸] 授权冲突
@@ -1381,7 +1365,7 @@ class TestSectionTitleMatchesDimensionLabel:
             key for key, cfg in PROMPT_DIMENSIONS.items()
             if any(self._title(m.get("template")) for m in cfg["modules"])
         }
-        assert titled == {"content_type", "mode", "rules", "depth", "output", "speech_fix"}, titled
+        assert titled == {"content_type", "rules", "depth", "output", "speech_fix"}, titled
 
     def test_every_title_contains_dimension_label(self):
         offenders = []
@@ -1413,7 +1397,7 @@ class TestCrossDimensionArbitration:
         """reality 第 8 条原本把 chapters 写死的「本章要点/核心观点」判成自设栏目，
         而 reality 只在 reality_briefing 一个配方里被引用 → 纪律在唯一场景里自我架空。
         2026-10-22：分章改两级、删「核心观点」后，这里同步为「每节栏目（原文复述/本节要点）」。"""
-        tpl = _get_module_template("mode", "reality")
+        tpl = _get_module_template("role", "analyst")
         assert "输出形态明确要求的每节栏目" in tpl
         assert "原文复述、本节要点" in tpl
         assert "核心观点" not in tpl

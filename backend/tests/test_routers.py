@@ -1070,11 +1070,10 @@ class TestSummaryRouter:
         resp = client.get("/api/summary/dimensions")
         assert resp.status_code == 200
         dims = resp.json()["dimensions"]
-        # 2026-10-11 删「输出语言」→ 9 维；2026-10-17 删「语气」→ 8 维
-        assert len(dims) == 8
+        # 2026-12-14：mode 并入 role、word_count 并入 depth，8 → 6 维
+        assert len(dims) == 6
         assert list(dims) == [
-            "role", "content_type", "mode", "rules",
-            "depth", "output", "word_count", "speech_fix",
+            "role", "content_type", "rules", "depth", "output", "speech_fix",
         ]
         assert "language" not in dims
         assert "tone" not in dims
@@ -1934,9 +1933,14 @@ class TestChatContextBudget:
         monkeypatch.setattr("starlette.requests.Request.is_disconnected", _not_disconnected)
 
     def test_stream_emits_context_event_when_trimmed(self, client, monkeypatch):
-        """★ 回归锚点：历史被裁剪要经 SSE 透出（否则用户不知道模型"没看到"旧对话）"""
+        """★ 回归锚点：历史被裁剪要经 SSE 透出（否则用户不知道模型"没看到"旧对话）
+
+        2026-12-14 起 `_history_for_prompt` 会先剔除「有问无答」的失败轮，
+        故 fixture 的最后一轮必须是完整的一问一答（真实的失败轮不会进上下文）。
+        """
         self._stub_stream(monkeypatch, self._rows(
-            ("user", "老问题" * 50), ("assistant", "老回答" * 50), ("user", "上一轮提问")))
+            ("user", "老问题" * 50), ("assistant", "老回答" * 50),
+            ("user", "上一轮提问"), ("assistant", "上一轮回答")))
         monkeypatch.setattr(routers_chat, "HISTORY_MAX_CHARS", 20)
 
         resp = client.post("/api/jobs/j1/chat/sessions/s1/stream", json={"content": "这次的问题"})

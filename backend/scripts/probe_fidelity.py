@@ -53,11 +53,12 @@ from services.transcript_fidelity import (  # noqa: E402  （路径设置必须�
 )
 
 # 文档计数断言：与 docs/prompt-architecture.md、CONTEXT.md 同步（6.1 用）
-# 2026-12-13：新增 editor 角色、5 个 none 跳过档、4 个阅读形态（原片精读/医案/中医试读/理论试读）
-# 与 4 条阅读配方；既有 7 配方不动 → 配方合计 11
+# 2026-12-14：8→6 维——原 mode 的三档正文并入 role 的 academic/tcm/analyst（role 仍 8 档），
+# 原 word_count 的篇幅并入 depth（depth 仍 4 档）；两键不再是独立维度。
+# 2026-12-13：新增 editor 角色、5 个 none 跳过档、4 个阅读形态与 4 条阅读配方 → 配方合计 11
 EXPECTED_COUNTS = {
-    'role': 8, 'content_type': 3, 'mode': 4, 'rules': 7,
-    'depth': 4, 'output': 14, 'word_count': 6, 'speech_fix': 2,
+    'role': 8, 'content_type': 3, 'rules': 7,
+    'depth': 4, 'output': 14, 'speech_fix': 2,
 }
 EXPECTED_RECIPES = 11
 
