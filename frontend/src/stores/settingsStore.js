@@ -133,18 +133,21 @@ export const useSettingsStore = defineStore('settings', () => {
       })
       .map(({ recipe }) => recipe)
   })
-  // 当前选择的 8 个维度值（key → module_key）；键集/顺序与 utils/recipes.js 的 DIMENSION_KEYS 一致
+  // 当前选择的 6 个维度值（key → module_key）；键集/顺序与 utils/recipes.js 的 DIMENSION_KEYS 一致
+  // 2026-12-14：mode 正文并入 role、word_count 正文并入 depth，8 → 6 维。
   // 注：这只是首屏占位，loadDeepConfig() 会用后端 defaults 整体覆盖
   const selectedDimensions = ref({
-    role: 'general',
+    role: 'general',          // 角色与认知（原 role + mode）
     content_type: 'general',
-    mode: 'general',          // 认知模式：通用 / 社科深度特化 / 中医特化
     rules: 'standard',        // 分析立场（原「认知规则」）
-    depth: 'standard',
+    depth: 'standard',        // 深度与篇幅（原 depth + word_count）
     output: 'summary',        // 输出形态（原「输出格式」）
-    word_count: '3000',
     speech_fix: 'balanced',   // 口误与转写纠错
   })
+  // 兼容字段 word_count 由 depth 派生，仅作后端历史兜底，不再是可选维度
+  function wcFromDepth(depth) {
+    return ({ quick: 'brief', standard: 'normal', deep: 'full', none: 'none' })[depth] || 'normal'
+  }
   // ★ 维度级自定义文本（dimKey → 自定义文本，作为追加指引）
   const customDimensions = ref({})
   // ★ 完全自定义提示词（非空时覆盖一切维度拼装）
@@ -167,7 +170,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const advancedOptions = ref({
     // 模块化提示词维度直接嵌在 advancedOptions 中，便于 handleSubmit 一次性提交
     dimensions: { ...selectedDimensions.value },
-    word_count: '3000',  // 兼容字段（从 dimensions.word_count 派生）
+    word_count: 'normal',  // 兼容字段（由 dimensions.depth 派生，见 wcFromDepth）
     format: 'Markdown',
     purpose: '学习笔记',
     speaker_diarization: false,
@@ -269,7 +272,7 @@ export const useSettingsStore = defineStore('settings', () => {
     if (Object.keys(dims).length) {
       selectedDimensions.value = { ...selectedDimensions.value, ...dims }
       advancedOptions.value.dimensions = { ...selectedDimensions.value }
-      advancedOptions.value.word_count = selectedDimensions.value.word_count || advancedOptions.value.word_count
+      advancedOptions.value.word_count = wcFromDepth(selectedDimensions.value.depth)
     }
     if (prefs.selectedSummaryType) selectedSummaryType.value = prefs.selectedSummaryType
     if (Array.isArray(prefs.outputOptions) && prefs.outputOptions.length) {
@@ -310,7 +313,7 @@ export const useSettingsStore = defineStore('settings', () => {
     if (defaults && Object.keys(defaults).length) {
       selectedDimensions.value = { ...defaults }
       advancedOptions.value.dimensions = { ...defaults }
-      advancedOptions.value.word_count = defaults.word_count || '3000'
+      advancedOptions.value.word_count = wcFromDepth(defaults.depth)
     }
     doSummary.value = true
     previewBeforeSummary.value = false
@@ -340,7 +343,7 @@ export const useSettingsStore = defineStore('settings', () => {
         // 同步到 advancedOptions.dimensions
         advancedOptions.value.dimensions = { ...res.defaults }
         // 派生兼容字段
-        advancedOptions.value.word_count = res.defaults.word_count || '3000'
+        advancedOptions.value.word_count = wcFromDepth(res.defaults.depth)
       }
       configError.value = ''
     } catch (err) {
@@ -402,8 +405,8 @@ export const useSettingsStore = defineStore('settings', () => {
     selectedDimensions.value[dimKey] = moduleKey
     // 同步到 advancedOptions
     advancedOptions.value.dimensions = { ...selectedDimensions.value }
-    // 派生兼容字段
-    if (dimKey === 'word_count') advancedOptions.value.word_count = moduleKey
+    // 兼容字段随 depth 派生
+    if (dimKey === 'depth') advancedOptions.value.word_count = wcFromDepth(moduleKey)
   }
 
   // 设置维度级自定义文本（作为追加指引）
@@ -437,10 +440,10 @@ export const useSettingsStore = defineStore('settings', () => {
   // 应用预设配方
   function applyRecipe(recipe) {
     if (recipe?.dimensions) {
-      // ★ merge 而非整体替换：配方未定义的维度保留当前值（内置配方含全部 8 维）
+      // ★ merge 而非整体替换：配方未定义的维度保留当前值（内置配方含全部 6 维）
       selectedDimensions.value = { ...selectedDimensions.value, ...recipe.dimensions }
       advancedOptions.value.dimensions = { ...selectedDimensions.value }
-      advancedOptions.value.word_count = recipe.dimensions.word_count || '3000'
+      advancedOptions.value.word_count = wcFromDepth(recipe.dimensions.depth)
     }
   }
 
