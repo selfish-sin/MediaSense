@@ -754,7 +754,8 @@ class TestPromptTextRestored:
         expected = {
             # 2026-10-18 用户批准缩减：删 tech/journalist/creative、7 个内容类型档、
             # qa/timeline/comparison/dialogue、depth=research（都无配方引用且 0 使用）；
-            # steps/freeform 是用户点名保留的成块/自定义档
+            # steps/freeform 是用户点名保留的成块/自定义档；
+            # 2026-12-14 mode 三档正文并入 academic/tcm/analyst，档集不变
             "role": {"general", "appreciator", "recorder", "editor", "academic", "tcm", "analyst"},
             "content_type": {"general", "lecture", "academic_study"},
             "output": {"summary", "bullets", "chapters",
@@ -762,8 +763,6 @@ class TestPromptTextRestored:
                        # 2026-12-13 阅读类配方
                        "close_reading", "case_review",
                        "process_ledger", "viewpoints", "steps", "freeform"},
-            # 2026-12-14：mode 三档正文已并入 role 的 academic/tcm/analyst
-            "role": {"general", "academic", "tcm", "analyst"},
         }
         for dim_key, keys in expected.items():
             actual = {m["key"] for m in PROMPT_DIMENSIONS[dim_key]["modules"]}
