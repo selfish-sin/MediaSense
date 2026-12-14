@@ -182,11 +182,12 @@
                     <pre class="cp-thinking-text">{{ msg.thinking }}</pre>
                   </details>
 
-                  <!-- 正文（流式时尾部光标） -->
+                  <!-- 正文（流式时尾部光标）。[1][2] 角标可点：展开并定位对应来源卡片 -->
                   <div
                     v-if="msg.content"
                     class="cp-md markdown-body"
                     v-html="htmlOf(msg)"
+                    @click="onCitationClick($event, msg)"
                   />
                   <div v-else-if="msg === activeMsg" class="cp-stream-hint">
                     <span class="cp-dot" />{{ msg.thinking ? '思考中' : '生成中' }}
@@ -221,6 +222,7 @@
                   <div v-if="msg.sources && msg.sources.length && sourcesOpen(msg.id)" class="cp-sources">
                     <a
                       v-for="(s, i) in msg.sources"
+                      :data-src="i"
                       :key="i"
                       :href="s.url"
                       target="_blank"
@@ -391,7 +393,11 @@ const activeMsg = ref(null)
 const { htmlOf } = useMarkdownListCache(
   () => messages.value,
   (msg) => msg.content,
-  { shouldUseMath: (msg) => !(msg === activeMsg.value && streaming.value) },
+  {
+    shouldUseMath: (msg) => !(msg === activeMsg.value && streaming.value),
+    // 有来源的回答才把 [1]…[N] 渲染成可点角标；无来源的消息保持原文
+    getCiteMax: (msg) => (Array.isArray(msg.sources) ? msg.sources.length : 0),
+  },
 )
 let abortCtrl = null
 let historyTimer = null
@@ -407,6 +413,25 @@ function toggleSources(id) {
   const next = new Set(expandedSources.value)
   next.has(id) ? next.delete(id) : next.add(id)
   expandedSources.value = next
+}
+
+// 正文角标点击（事件委托）：v-html 注入的 DOM 绑不了 Vue 事件，只能由容器统一接——
+// 同 utils/codeCopy.js 的思路。点 [N] → 展开来源列表 → 滚到第 N 张卡片并闪一下。
+function onCitationClick(ev, msg) {
+  const el = ev.target && ev.target.closest ? ev.target.closest('.md-cite') : null
+  if (!el) return
+  const n = Number(el.dataset.cite)
+  if (!n) return
+  if (!sourcesOpen(msg.id)) toggleSources(msg.id)
+  nextTick(() => {
+    // 定位范围收在本条消息行内（不查全局 id：同一组件可能同时渲染多条回答）
+    const row = el.closest('.chat-row')
+    const card = row && row.querySelector(`.cp-source-card[data-src="${n - 1}"]`)
+    if (!card) return
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    card.classList.add('is-flash')
+    setTimeout(() => card.classList.remove('is-flash'), 1200)
+  })
 }
 
 // 空态建议（点击即发送；通用问法，不依赖任务内容）
@@ -1662,6 +1687,11 @@ button.cp-search-row:hover {
   border-color: rgba(var(--app-accent-1-rgb), 0.5);
   background: var(--app-chip-hover-bg, var(--app-hover-bg));
   transform: translateY(-1px);
+}
+/* 正文角标跳转后的落点提示：描边闪一下（1.2s 后由 onCitationClick 移除） */
+.cp-source-card.is-flash {
+  border-color: var(--app-accent-1);
+  background: var(--app-chip-hover-bg, var(--app-hover-bg));
 }
 .cp-source-idx {
   flex-shrink: 0;

@@ -180,3 +180,45 @@ describe('ChatPanel 流式正文渲染', () => {
     await flushPromises()
   })
 })
+
+describe('ChatPanel 引用角标', () => {
+  const HISTORY_WITH_SOURCES = {
+    messages: [
+      { id: 1, role: 'user', content: '来源是什么' },
+      {
+        id: 2,
+        role: 'assistant',
+        content: '结论见 [1]，补充见 [2]。',
+        sources: [
+          { title: '来源 A', url: 'https://a.example.com/x' },
+          { title: '来源 B', url: 'https://b.example.com/y' },
+        ],
+      },
+    ],
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    apiMocks.sessions.mockResolvedValue({ sessions: [SESSION] })
+    apiMocks.sessionHistory.mockResolvedValue(structuredClone(HISTORY_WITH_SOURCES))
+    // jsdom 没有 scrollIntoView；不桩掉会让点击角标后的定位逻辑抛 TypeError
+    Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  it('正文 [1] 渲染为可点角标，点击后展开来源并定位到对应卡片', async () => {
+    const wrapper = await mountPanel()
+    expect(wrapper.html()).toContain('md-cite')
+    expect(wrapper.html()).toContain('data-cite="1"')
+
+    // 默认折叠：来源卡片还没渲染
+    expect(wrapper.find('.cp-source-card').exists()).toBe(false)
+
+    await wrapper.find('.md-cite').trigger('click')
+    await flushPromises()
+
+    const cards = wrapper.findAll('.cp-source-card')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].attributes('data-src')).toBe('0')
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
+  })
+})

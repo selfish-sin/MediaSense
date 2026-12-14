@@ -181,4 +181,38 @@ describe('markdown utils', () => {
     const html = renderPlainText('**bold**')
     expect(html).toContain('<strong>')
   })
+
+  // ★ 引用角标（2026-12-14）：追问里带 sources 的回答把 [1] 渲染成可点上标
+  it('turns [N] into clickable badges only when citeMax is set', () => {
+    const html = renderMarkdown('结论见 [1]，旁证见 [2]。', { citeMax: 2 })
+
+    expect(html).toContain('class="md-cite"')
+    expect(html).toContain('data-cite="1"')
+    expect(html).toContain('data-cite="2"')
+    expect(html).toContain('>1</sup>')
+  })
+
+  it('leaves [N] as plain text without citeMax', () => {
+    const html = renderMarkdown('结论见 [1]。')
+
+    expect(html).not.toContain('md-cite')
+    expect(html).toContain('[1]')
+  })
+
+  it('keeps out-of-range citation numbers as plain text', () => {
+    // 模型幻觉出 [9]、但只有 2 条来源：保持原文，不做死链角标
+    const html = renderMarkdown('幻觉来源 [9]', { citeMax: 2 })
+
+    expect(html).not.toContain('md-cite')
+    expect(html).toContain('[9]')
+  })
+
+  it('does not touch [N] inside inline code or fenced code', () => {
+    const inline = renderMarkdown('数组 `a[1]` 与正文 [1]', { citeMax: 2 })
+    expect(inline).toContain('<code>a[1]</code>')
+    expect(inline.match(/md-cite/g)).toHaveLength(1)
+
+    const fenced = renderMarkdown('```\nx[1]\n```', { citeMax: 2 })
+    expect(fenced).not.toContain('md-cite')
+  })
 })

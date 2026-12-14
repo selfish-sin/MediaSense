@@ -1087,6 +1087,24 @@ h2, h3 { color: var(--app-text-heading) !important; }
   color: #34d399;
   border-color: #34d399;
 }
+
+/* 正文引用角标：`[1]` → 可点上标（渲染见 utils/markdown.js applyCitationRule，
+   点击行为见 ChatPanel 的事件委托）。强调色只落在这一小块文字上，不做色块。 */
+.markdown-body .md-cite {
+  margin-left: 1px;
+  padding: 0 2px;
+  font-size: 0.72em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 0;
+  color: var(--app-accent-1);
+  vertical-align: super;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.markdown-body .md-cite:hover {
+  text-decoration: underline;
+}
 .markdown-body .md-code-block > pre.md-code-pre {
   margin: 0;
   border-radius: 0 0 8px 8px;

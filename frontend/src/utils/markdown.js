@@ -36,11 +36,64 @@ function applyFenceRule(instance) {
   }
 }
 
+/**
+ * 引用角标：把正文里的 `[1]`、`[2]` 渲染成可点击的上标角标。
+ *
+ * 只在调用方给出「来源条数上限」（env.citeMax）时启用——只有追问里那些带 sources
+ * 的回答才这么做，结果区/思维导图等渲染路径行为完全不变。无对应链接定义时
+ * markdown-it 把 `[1]` 当纯文本，这里在 core 阶段改写 inline 子 token；
+ * 代码块与行内代码不走 text token 这条路径，天然免疫。
+ * 超出上限的编号（模型幻觉出 [9]）保持原文，避免点出死链。
+ *
+ * 点击行为由容器上的事件委托接（HTML 经 v-html 注入，绑不了 Vue 事件），
+ * 与 utils/codeCopy.js 同一套路。
+ */
+function applyCitationRule(instance) {
+  instance.core.ruler.push('md_citation_badges', (state) => {
+    const max = Number(state.env && state.env.citeMax) || 0
+    if (max <= 0) return
+    for (const block of state.tokens) {
+      if (block.type !== 'inline' || !block.children) continue
+      const children = block.children
+      // 倒序替换：splice 会让后面的下标失效
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        const child = children[i]
+        if (child.type !== 'text' || !child.content.includes('[')) continue
+        const replaced = []
+        let last = 0
+        for (const m of child.content.matchAll(/\[(\d{1,2})\]/g)) {
+          const n = Number(m[1])
+          if (n < 1 || n > max) continue
+          if (m.index > last) {
+            const text = new state.Token('text', '', 0)
+            text.content = child.content.slice(last, m.index)
+            replaced.push(text)
+          }
+          const badge = new state.Token('cite_badge', '', 0)
+          badge.meta = { n }
+          replaced.push(badge)
+          last = m.index + m[0].length
+        }
+        if (!replaced.length) continue
+        if (last < child.content.length) {
+          const tail = new state.Token('text', '', 0)
+          tail.content = child.content.slice(last)
+          replaced.push(tail)
+        }
+        children.splice(i, 1, ...replaced)
+      }
+    }
+  })
+  instance.renderer.rules.cite_badge = (tokens, idx) =>
+    `<sup class="md-cite" data-cite="${tokens[idx].meta.n}">${tokens[idx].meta.n}</sup>`
+}
+
 // 两个实例共用同一套配置与代码块规则，唯一差别是是否解析 $…$ / $$…$$：
 //  - mdMath：最终态（结果区、聊天的历史消息）用，公式渲染成 KaTeX；
 //  - md：流式输出期间用——token 追加中途 `$` 常未闭合，逐帧 KaTeX 全量重排既卡又闪。
 const md = new MarkdownIt(BASE_OPTIONS)
 applyFenceRule(md)
+applyCitationRule(md)
 
 /**
  * CJS/ESM 互操作：@vscode/markdown-it-katex 是 CommonJS 包，打包器（rolldown/vite）
@@ -63,6 +116,7 @@ const mdMath = new MarkdownIt(BASE_OPTIONS)
 //   先 applyFenceRule 再 use，插件的包装才会 fallback 到我们的代码块渲染；
 //   反过来会把插件包装覆盖掉，```math 又变回普通代码块。
 applyFenceRule(mdMath)
+applyCitationRule(mdMath)
 if (katexPlugin) {
   // enableFencedBlocks：```` ```math ```` 围栏内容本身是公式，不当代码块
   mdMath.use(katexPlugin, { throwOnError: false, enableFencedBlocks: true })
@@ -293,13 +347,16 @@ function unifyCodeSymbol(text) {
 /**
  * 渲染 Markdown
  * @param {string} text
- * @param {{ math?: boolean }} [options] math=false 时按纯文本保留 $…$（流式期间用）
+ * @param {{ math?: boolean, citeMax?: number }} [options]
+ *   math=false 时按纯文本保留 $…$（流式期间用）；
+ *   citeMax>0 时把 `[1]`…`[citeMax]` 渲染成可点击角标（追问的回答带 sources 时传）
  */
-export function renderMarkdown(text, { math = true } = {}) {
+export function renderMarkdown(text, { math = true, citeMax = 0 } = {}) {
   if (!text) return ''
   const src = fixCjkEmphasis(unifyCodeSymbol(normalizeMathDelimiters(text)))
-  if (!math) return stripZwsp(md.render(src))
-  return stripZwsp(mdMath.render(src))
+  const env = { citeMax }
+  if (!math) return stripZwsp(md.render(src, env))
+  return stripZwsp(mdMath.render(src, env))
 }
 
 // 渲染纯文本（转义HTML）

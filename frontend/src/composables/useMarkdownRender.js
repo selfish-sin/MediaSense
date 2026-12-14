@@ -47,13 +47,15 @@ export function useRafMarkdown(source, options = {}) {
  * 消息列表渲染缓存：内容未变的条目直接命中，变化条目按帧合并重渲染
  * @param {() => Array} items 列表来源（getter）
  * @param {(item: any) => string} getText 取条目文本
- * @param {{ shouldUseMath?: (item: any) => boolean }} [options]
- *   逐条判定是否启用公式渲染（流式中的那条消息先按纯文本走）
+ * @param {{ shouldUseMath?: (item: any) => boolean, getCiteMax?: (item: any) => number }} [options]
+ *   逐条判定是否启用公式渲染（流式中的那条消息先按纯文本走）；
+ *   getCiteMax 返回该条的引用角标上限（0=不处理，仅追问里带 sources 的回答传 >0）
  * @returns {{ htmlOf: (item: any) => string }} 模板里 v-html="htmlOf(msg)"
  */
 export function useMarkdownListCache(items, getText, options = {}) {
   const shouldUseMath = options.shouldUseMath || (() => true)
-  // item 对象引用 -> { text, math, html }；reactive 化让模板读取被依赖追踪
+  const getCiteMax = options.getCiteMax || (() => 0)
+  // item 对象引用 -> { text, math, citeMax, html }；reactive 化让模板读取被依赖追踪
   const cache = reactive(new Map())
   let rafId = null
 
@@ -67,10 +69,12 @@ export function useMarkdownListCache(items, getText, options = {}) {
       }
       const text = getText(item) || ''
       const math = shouldUseMath(item)
-      if (entry.text !== text || entry.math !== math) {
+      const citeMax = getCiteMax(item)
+      if (entry.text !== text || entry.math !== math || entry.citeMax !== citeMax) {
         entry.text = text
         entry.math = math
-        entry.html = renderMarkdown(text, { math })
+        entry.citeMax = citeMax
+        entry.html = renderMarkdown(text, { math, citeMax })
       }
     }
   }
@@ -83,19 +87,21 @@ export function useMarkdownListCache(items, getText, options = {}) {
   function htmlOf(item) {
     const text = getText(item) || ''
     const math = shouldUseMath(item)
+    const citeMax = getCiteMax(item)
     const hit = cache.get(item)
     if (!hit) {
       // 首次出现：同步渲染，避免新消息闪一帧空白
-      cache.set(item, { text, math, html: renderMarkdown(text, { math }) })
+      cache.set(item, { text, math, citeMax, html: renderMarkdown(text, { math, citeMax }) })
       return cache.get(item).html
     }
-    if (hit.text !== text || hit.math !== math) schedule() // 流式更新：帧内节流
+    if (hit.text !== text || hit.math !== math || hit.citeMax !== citeMax) schedule() // 流式更新：帧内节流
     return hit.html
   }
 
   watch(items, schedule)
-  // 流式结束只翻 streaming 标志、文本不再变化时，也必须重渲染一次（否则公式不出）
-  watch(() => (items() || []).map((item) => (shouldUseMath(item) ? 1 : 0)).join(''), schedule)
+  // 流式结束只翻 streaming 标志、文本不再变化时，也必须重渲染一次（否则公式不出）；
+  // 来源（citeMax）变化同样要重渲染一次，否则角标停在纯文本
+  watch(() => (items() || []).map((item) => `${shouldUseMath(item) ? 1 : 0}:${getCiteMax(item)}`).join(''), schedule)
   onUnmounted(() => {
     if (rafId !== null) {
       cancelAnimationFrame(rafId)
