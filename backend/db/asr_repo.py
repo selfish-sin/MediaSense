@@ -65,6 +65,17 @@ BUILTIN_PROVIDERS = (
      # 免费档公开限流：20 RPM / 7200 音频秒每小时 → 令牌桶压到 0.3 QPS（≈18 次/分钟）
      'limits': {'concurrency': 2, 'rate_limit_qps': 0.3,
                 'cooldown_seconds': 20, 'max_retries': 3}},
+    # 2026-12-14：天翼星辰 largeFileTrans 作为内置种子落库，目的只是让它在管理页"看得见"。
+    # 显式禁用 + 空 Key：not configured → 不进路由、不进默认引擎下拉、不会被自动选中；
+    # 用户要真正使用须在管理页填自己的 Key 与 extra_json 里的公网托管配置再启用。
+    # 场景初值来自 spec（api=teleai_async / 端点 / 模型 2202034）；这里只覆盖 enabled 与备注。
+    {'key': 'teleai', 'name': '天翼星辰 ASR（largeFileTrans）', 'engine': 'cloud', 'sort_order': 40,
+     'remark': ('算法 2202034；只收公网 file_link，需在「额外请求体」填 file_link_base + serve_dir'
+                '（本机 http.server + cloudflared 隧道）；回查地址由提交响应动态给出；'
+                '多账号 Key 逗号分隔，5 QPS 账号填到下方 QPS 限流'),
+     'enabled': False,
+     'extra_json': '{\n  "file_link_base": "https://你的公网基址",\n'
+                   '  "serve_dir": "D:/projects/youtube_tool_v2/backend/data/asr_public"\n}'},
 )
 
 # update_provider 允许写的列（白名单，防动态 SQL 注入到列名）
@@ -216,16 +227,21 @@ def _insert_builtin(item: Dict[str, Any]) -> bool:
 
     cfg = _config_provider_cfg(item['key'])
     limits = item.get('limits') or {}
+    # 内置声明可显式覆盖 enabled（如 teleai 种子：可见但默认停用、Key 为空，不参与路由）。
+    # 未声明时沿用 config.py 初值，保持既有内置 provider 行为逐字节不变。
+    enabled = item['enabled'] if 'enabled' in item else bool(cfg['enabled'])
     return add_provider(
         key=item['key'], name=item['name'], engine=item['engine'], api=cfg['api'],
         endpoint=cfg['endpoint'], api_key=cfg['api_key'], model=cfg['model'],
-        enabled=bool(cfg['enabled']), is_builtin=True,
+        enabled=bool(enabled), is_builtin=True,
         sort_order=item['sort_order'], remark=item['remark'],
         concurrency=limits.get('concurrency'),
         timeout=limits.get('timeout'),
         rate_limit_qps=limits.get('rate_limit_qps'),
         cooldown_seconds=limits.get('cooldown_seconds'),
         max_retries=limits.get('max_retries'),
+        # 内置种子可自带 extra_json 模板（如 teleai 的公网托管配置），让编辑弹窗开箱可填。
+        extra_json=item.get('extra_json', ''),
     )
 
 

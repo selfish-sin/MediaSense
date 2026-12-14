@@ -167,6 +167,13 @@ class TestSeedBuiltin:
         assert rows['groq']['sort_order'] > rows['xingchen']['sort_order']
         # 退役的 gitee / cloudflare / stepfun / stepfun3 不再播种（2026-12-02 用户要求删阶跃）
         assert not {'gitee', 'cloudflare', 'stepfun', 'stepfun3'} & set(rows)
+        # 天翼星辰：作为种子可见（is_builtin），但默认停用 + 空 Key，不进路由（2026-12-14）
+        teleai = rows['teleai']
+        assert teleai['is_builtin'] == 1 and teleai['engine'] == 'cloud'
+        assert teleai['api'] == 'teleai_async' and teleai['model'] == '2202034'
+        assert teleai['api_key'] == '' and teleai['enabled'] == 0
+        assert 'file_link_base' in teleai['extra_json'] and 'serve_dir' in teleai['extra_json']
+        assert asr_repo.get_provider_for_engine('cloud') != 'teleai'
 
     def test_free_providers_carry_rate_limit_presets(self):
         """免费档配额窄（Groq 20 RPM / 7200 音频秒每小时）：播种就带上限流初值。"""

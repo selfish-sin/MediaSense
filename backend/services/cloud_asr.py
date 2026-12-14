@@ -262,6 +262,17 @@ _PAID_PROVIDER_SPECS = {
         'default_model': 'stepaudio-3-asr-max',
         'api': 'stepfun_sse',
     },
+    # 2026-12-14：天翼星辰 largeFileTrans（算法 2202034）作为**内置种子**加入，
+    # 目的仅是让它在模型管理页 ASR 引擎列表里"看得见"（默认停用、Key 为空，不参与路由）。
+    # 真正启用仍需用户在管理页填自己的 Key + extra_json 里的公网托管配置。
+    # 只收公网 file_link，姿势 teleai_async；回查地址由提交响应动态给出，不写死。
+    'teleai': {
+        'enabled': 'ASR_TELEAI_ENABLED', 'endpoint': 'ASR_TELEAI_ENDPOINT',
+        'api_key': 'ASR_TELEAI_API_KEY', 'model': 'ASR_TELEAI_MODEL',
+        'default_endpoint': 'https://api-maas.teleai.com.cn/aipaas/voice/v1/tts/largeFileTrans',
+        'default_model': '2202034',
+        'api': 'teleai_async',
+    },
 }
 
 # multipart 姿势的**逐 provider 额外表单字段**（2026-11-17）：阶跃的 response_format 是
